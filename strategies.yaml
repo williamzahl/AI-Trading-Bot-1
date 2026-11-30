@@ -9,7 +9,7 @@
 #
 # Oppsett: 4 kontoer, 4 strategier (én strategi per konto).
 #   1. x1r  -> ftmo1   (SMT-X1R, FTMO demo 50k)   AKTIV
-#   2. s2   -> konto2  (ikke bestemt)             mal nederst
+#   2. nyod -> konto2  (NYSE Opening Drive, 62161676) AKTIV, EA handler selv
 #   3. s3   -> konto3  (ikke bestemt)             mal nederst
 #   4. s4   -> konto4  (ikke bestemt)             mal nederst
 # ===================================================================
@@ -37,6 +37,15 @@ accounts:
       flatten_daily_pct: 4.5         # lukk ALLE posisjoner her (foer FTMO-grensen)
       flatten_max_pct: 9.5
 
+  konto2:
+    name: NYSE-OD1
+    ea_key_env: EA_KEY_KONTO2        # lag en ny tilfeldig noekkel i Render, lim samme inn i NYSE-OD-EA-en
+    login: "62161676"
+    day_tz: Europe/Oslo
+    max_open_positions: 2            # NYSE-OD kan legge til en halv posisjon ved +2R
+    symbols: {NAS100: NAS100, US500: US500}
+    guards: {}                       # EA-en har egen hard-stopp
+
 # ------------------------------------------------------------------
 # STRATEGIER: hver strategi handler paa én konto.
 # match = navnet TradingView sender i "strategy" eller "indicator".
@@ -58,6 +67,21 @@ strategies:
     sl_mode: level                   # SL noeyaktig paa smt_level fra varselet (buffer er alt med)
     max_losses_per_day: 3
     max_sl_pct: 1.0                  # hopp over hvis SL er lenger unna enn 1 %
+    # Fra v3: EA-en SMT_X1R.mq5 finner signalene selv i MT5 og melder hit
+    # (/mt5/heartbeat, /mt5/opened, /mt5/closed). TradingView-varselet skal da av.
+
+  nyod:
+    name: NYSE-OD
+    account: konto2
+    match: [NYSE-OD]
+    enabled: true
+    mode: auto
+    magic: 260930                    # samme som i NYSE_OpeningDrive.mq5
+    symbols: [NAS100]
+    entry_events: [entry]
+    risk_pct: 0.6
+    rr: 8
+    sl_mode: level
 
 # ------------------------------------------------------------------
 # MAL for strategi 2-4. Fjern # foran linjene og fyll inn.

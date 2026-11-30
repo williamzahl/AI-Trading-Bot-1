@@ -194,3 +194,54 @@ def test_registry_validation_errors():
         mutate(d)
         with pytest.raises(registry.RegistryError, match=msg):
             registry.parse(d)
+
+
+# ---------------- frittstaaende EA (SMT_X1R.mq5) ----------------
+
+def hb(c, balance=50000, equity=None, pos=0, strategy="x1r"):
+    equity = balance if equity is None else equity
+    return c.get("/mt5/heartbeat", params={"key": "ftmo-key", "strategy": strategy, "account": "1515452918",
+                                           "algo": "1", "vps": "1", "balance": balance, "equity": equity,
+                                           "pos": pos, "ver": "3.00"})
+
+
+def test_standalone_ea_heartbeat_open_close_reaches_telegram_and_counts(setup):
+    c = setup
+    assert hb(c).text == "NONE"
+    r = c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash", "side": "SELL",
+                                      "position": "777", "price": "26000.0", "sl": "26065.0", "tp": "25837.5",
+                                      "lot": "3.8", "risk": "247", "strength": "72", "sweeper": "US500"})
+    assert r.text.startswith("id=")
+    sig_id = int(r.text[3:])
+    # samme handel meldt paa nytt -> ingen dobbel
+    r2 = c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash", "side": "SELL",
+                                       "position": "777", "price": "26000.0"})
+    assert r2.text == f"id={sig_id}"
+    assert any("TRADE TATT" in m and "(EA)" in m for m in SENT)
+    c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "price": "26065", "profit": "-247",
+                                  "reason": "SL", "position": "777"})
+    assert any("TRADE LUKKET" in m and "1 tap" in m for m in SENT)
+    with SessionLocal() as s:
+        sig = s.get(Signal, sig_id)
+        assert sig.strategy_id == "x1r" and sig.instrument == "NAS100" and sig.close_profit == -247
+
+
+def test_standalone_ea_heartbeat_guard_and_pause(setup):
+    c = setup
+    hb(c, balance=50000)
+    assert hb(c, balance=50000, equity=47700, pos=1).text.startswith("cmd=close_all")
+    assert "block=" in hb(c, balance=47700, equity=47700, pos=0).text  # dagsstopp
+    c2 = c
+    c2.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r", "text": "Hoppet over: 3 tap i dag"})
+    assert any("Hoppet over" in m for m in SENT)
+
+
+def test_standalone_ea_strategy_pause_blocks(setup):
+    from app import guards
+    c = setup
+    hb(c)
+    guards.set_paused("strat", "x1r", True)
+    assert hb(c).text.startswith("block=")
+    guards.set_paused("strat", "x1r", False)
+    assert hb(c).text == "NONE"
+    assert c.get("/mt5/heartbeat", params={"key": "feil"}).status_code == 401

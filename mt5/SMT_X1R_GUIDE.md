@@ -1,0 +1,42 @@
+# SMT-X1R som frittstående EA: installasjon
+
+EA-en `SMT_X1R.mq5` finner SMT-signalene selv i MT5 og handler med en gang. Den trenger verken TradingView eller Render for å handle. Render brukes bare til Telegram, `/status` og risikovaktene.
+
+## Før du starter
+- Render må ha den nye versjonen (den kommer automatisk når pull requesten er merget).
+- Du trenger EA-nøkkelen til FTMO-kontoen. Det er den samme som du limte inn i bridge-EA-en (`EA_KEY_FTMO1` i Render).
+
+## 1. Slå av det gamle oppsettet (viktig, ellers kan du få doble handler)
+1. **TradingView:** åpne Alerts, finn SMT-X1R-varselet og slå det av (pause eller slett).
+2. **MT5 «Strategi 1» på VPS-en:** høyreklikk på chartet der `SMT_Render_Bridge` kjører, velg *Expert list*, marker den og trykk *Remove*.
+3. Sjekk at det ikke ligger en åpen X1R-handel du ikke vet om. En åpen handel med magic 26113001 blir behandlet som «handel pågår», så EA-en venter til den er lukket.
+
+## 2. Legg inn EA-en
+1. I MT5: *File > Open Data Folder > MQL5 > Experts*. Legg `SMT_X1R.mq5` der.
+2. Trykk **F4** (MetaEditor), åpne filen og trykk **F7 (Compile)**. Det skal stå *0 errors*. Får du feil, send meg teksten.
+3. I MT5: høyreklikk i Navigator og velg *Refresh*.
+4. Sjekk at **US100.cash** og **US500.cash** står i Market Watch (Ctrl+M). Mangler en av dem, høyreklikk og velg *Show All*.
+5. *Tools > Options > Expert Advisors*: «Allow algorithmic trading» skal være på, og under «Allow WebRequest for listed URL» skal `https://smt-webhook-4dgq.onrender.com` stå. Den står der allerede fra bridge-EA-en.
+
+## 3. Start den
+1. Åpne et **US100.cash**-chart (tidsrammen spiller ingen rolle, EA-en leser 1M selv).
+2. Dra **SMT_X1R** inn på chartet.
+3. Under *Common*: huk av «Allow Algo Trading».
+4. Under *Inputs*: lim EA-nøkkelen inn i **InpKey**. Resten skal stå som det er.
+5. Trykk OK og sjekk at den grønne **Algo Trading**-knappen øverst er på.
+
+## 4. Sjekk at alt virker
+- *Toolbox > Experts* skal vise «X1R v3.00 startet. US100.cash mot US500.cash …», og så «Leste … 1M-bars».
+- Telegram skal få meldingen «X1R v3.00 startet på konto 1515452918».
+- `/status` i Telegram skal vise **EA v3.00 🟢 VPS Algo PÅ**.
+- Når en handel tas, kommer «✅ TRADE TATT … (EA)» i Telegram, og «TRADE LUKKET» når den lukkes, akkurat som før.
+
+## Hvis Render er nede
+EA-en handler som normalt. Meldingene legges i kø og sendes når Render svarer igjen. Egen tapsgrense gjelder alltid: ingen nye handler ved 4 % dagstap eller 9 % totaltap, og alt lukkes ved 4,5 % / 9,5 %. Dagen følger FTMO (midnatt Praha-tid).
+
+## NYSE Opening Drive (Strategi 2, konto 62161676)
+1. I Render: *Environment*, legg til `EA_KEY_KONTO2` med en ny tilfeldig nøkkel (for eksempel 32 tegn). Lagre.
+2. I MT5 for NYSE-OD: bytt ut `NYSE_OpeningDrive.mq5` i *MQL5 > Experts* med den nye filen (v4.10) og trykk F7.
+3. Legg `https://smt-webhook-4dgq.onrender.com` til under *Tools > Options > Expert Advisors > Allow WebRequest*.
+4. Fjern EA-en fra chartet og dra den inn igjen. Lim nøkkelen inn i **InpKey** og trykk OK.
+5. `/status` viser nå «NYSE-OD1» med EA-status, og handlene kommer i Telegram.
