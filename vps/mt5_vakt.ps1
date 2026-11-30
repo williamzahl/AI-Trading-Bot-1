@@ -13,6 +13,7 @@ foreach ($navn in $snarveier) {
     $lnk = $skrivebord | ForEach-Object { Join-Path $_ "$navn.lnk" } | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $lnk) { Add-Content $logg "$(Get-Date -Format s)  Fant ikke snarveien '$navn' paa skrivebordet"; continue }
     $s = $shell.CreateShortcut($lnk)
+    if (-not (Test-Path $s.TargetPath)) { Add-Content $logg "$(Get-Date -Format s)  FEIL: '$navn' peker paa $($s.TargetPath), som ikke finnes"; continue }
     if ($kjorer -notcontains $s.TargetPath) {
         $dir = if ($s.WorkingDirectory) { $s.WorkingDirectory } else { Split-Path $s.TargetPath }
         if ($s.Arguments) { Start-Process -FilePath $s.TargetPath -ArgumentList $s.Arguments -WorkingDirectory $dir }
