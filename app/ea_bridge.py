@@ -409,4 +409,6 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
     """Fri tekst fra EA-en (oppstart, hoppet over signal, egen tapsgrense ...) til Telegram."""
     strat = _strat_for(acc, strategy)
     head = tag(strat, acc) if strat else f"[{acc.name}]"
-    await _tell(f"{head} {_norsk(text)}"[:1000])
+    icon = "📭 " if text.startswith("Ingen") else "⏭ " if text.startswith("Signal hoppet over") else \
+        "⚠️ " if text.startswith("Ordre feilet") else "🛑 " if text.startswith("Hard-stopp") else ""
+    await _tell(f"{icon}{head} {_norsk(text)}"[:1000])
