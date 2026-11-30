@@ -179,70 +179,91 @@ async def _queue_and_report(sig_id: int, reply_to: int | None) -> None:
 
 # ---------------- status / pnl ----------------
 
-def _ea_line(st: AccountState | None) -> str:
+NUM = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
+LINE = "━━━━━━━━━━━━━━━"
+
+
+def _ea_status(st: AccountState | None) -> str:
     age = guards.ea_age_seconds(st)
     if age is None:
-        return "EA: 🔴 aldri sett"
-    where = {"1": "VPS", "0": "PC"}.get(st.vps or "", "")
-    algo = {"1": "Algo PÅ ✅", "0": "Algo AV ❌"}.get(st.algo or "", "Algo ?")
+        return "🔴 EA: aldri sett"
     ver = f" v{st.ea_version}" if st.ea_version else ""
     if age > config.EA_STALE_SECONDS:
         ago = f"{age / 60:.0f} min" if age < 3600 else f"{age / 3600:.1f} t"
-        return f"EA{ver}: 🔴 ikke sett på {ago}"
-    return f"EA{ver}: 🟢 {where} {algo}".replace("  ", " ")
+        return f"🔴 EA{ver}: ikke sett på {ago}"
+    where = {"1": "VPS", "0": "PC"}.get(st.vps or "", "?")
+    algo = {"1": "Algo PÅ", "0": "Algo AV ❌"}.get(st.algo or "", "Algo ?")
+    return f"🟢 EA{ver}: {where} · {algo}"
 
 
-def account_text(acc: registry.Account) -> str:
+def strategy_block(n: int, strat: registry.Strategy, acc: registry.Account) -> str:
     st = guards.get_state(acc.id)
     lv = guards.levels(acc, st)
-    block = guards.account_block(acc)
-    head = f"🏦 <b>{html.escape(acc.name)}</b> ({acc.id}{', ' + acc.login if acc.login else ''})"
-    lines = [head, ("Handel: PÅ ✅" if not block else f"Handel: ⛔ {html.escape(block)}"), _ea_line(st)]
+    why = guards.account_block(acc) or guards.strategy_block(strat, acc)
+    num = NUM[n - 1] if 0 < n <= len(NUM) else f"{n}."
+    lines = [f"{num} <b>{html.escape(strat.name)}</b>",
+             f"🏦 {html.escape(acc.name)}" + (f" · {acc.login}" if acc.login else ""),
+             "",
+             "✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}",
+             _ea_status(st)]
     if st and st.login and acc.login and st.login != acc.login:
         lines.append(f"⚠️ EA kjører på feil konto ({st.login})")
     if st and st.balance is not None:
-        lines.append(f"Balanse {_money(st.balance)} | Equity {_money(lv.equity)} | Åpne {st.open_positions or 0}")
+        lines += ["",
+                  f"💰 Balanse: {_money(st.balance)} $",
+                  f"📈 Equity: {_money(lv.equity)} $",
+                  f"📂 Åpne posisjoner: {st.open_positions or 0}"]
+    trades, losses, pnl = guards.strategy_counts(strat, acc)
+    cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
+    lines += ["", "📅 <b>I dag</b>",
+              f"   Trades: {trades}",
+              f"   Tap: {losses}{cap}",
+              f"   Resultat: {_money(pnl, True)} $"]
     if lv.day_pnl is not None:
         pct = f" ({lv.day_pnl / lv.initial * 100:+.2f} %)" if lv.initial else ""
-        lines.append(f"I dag: {_money(lv.day_pnl, True)} ${pct}")
+        lines.append(f"   Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
     g = acc.guards
-    if g.daily_loss_pct is not None:
-        lines.append(f"Dagstap: {lv.day_loss_pct:.2f} % av {g.daily_loss_pct:g} % "
-                     f"(stopp {g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else
-                     f"Dagstap: {lv.day_loss_pct:.2f} % av {g.daily_loss_pct:g} %")
-    if g.max_loss_pct is not None:
-        tot = f"{lv.total_pnl:+.0f} $, " if lv.total_pnl is not None else ""
-        lines.append(f"Totalt: {tot}tap {lv.total_loss_pct:.2f} % av {g.max_loss_pct:g} %")
-    for strat in registry.get().strategies_for(acc.id):
-        lines.append(strategy_line(strat, acc))
+    if g.daily_loss_pct is not None or g.max_loss_pct is not None:
+        lines += ["", "🛡 <b>Tapsgrenser</b>"]
+        if g.daily_loss_pct is not None:
+            stop = f" (stopp {g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else ""
+            lines.append(f"   Dag: {lv.day_loss_pct:.2f} % av {g.daily_loss_pct:g} %{stop}")
+        if g.max_loss_pct is not None:
+            stop = f" (stopp {g.stop_max_pct:g} %)" if g.stop_max_pct is not None else ""
+            lines.append(f"   Totalt: {lv.total_loss_pct:.2f} % av {g.max_loss_pct:g} %{stop}")
     return "\n".join(lines)
 
 
-def strategy_line(strat: registry.Strategy, acc: registry.Account) -> str:
-    why = guards.strategy_block(strat, acc)
-    trades, losses, pnl = guards.strategy_counts(strat, acc)
-    state = "✅" if not why else f"⛔ {html.escape(why)}"
-    cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
-    return f" • <b>{html.escape(strat.name)}</b> ({strat.id}) {state}\n   i dag: {trades} trades, {losses}{cap} tap, {_money(pnl, True)} $"
+def account_text(acc: registry.Account) -> str:
+    strats = registry.get().strategies_for(acc.id)
+    if not strats:
+        return f"🏦 <b>{html.escape(acc.name)}</b>: ingen strategier"
+    return f"\n\n{LINE}\n\n".join(strategy_block(i, s, acc) for i, s in enumerate(strats, 1))
 
 
 def status_text(target: str | None = None) -> str:
     reg = registry.get()
     if target:
+        strat = reg.strategy(target)
+        if strat:
+            return strategy_block(1, strat, reg.account(strat.account_id))
         acc = reg.account(target)
         if not acc:
-            strat = reg.strategy(target)
-            if not strat:
-                return f"Fant ingen konto eller strategi «{html.escape(target)}». Se /strategier."
-            acc = reg.account(strat.account_id)
+            return f"Fant ingen konto eller strategi «{html.escape(target)}». Se /strategier."
         return account_text(acc)
-    lines = []
+    head = [f"📋 <b>STATUS</b> · {datetime.now(OSLO).strftime('%d.%m %H:%M')}"]
     if not config.EXECUTION_ENABLED:
-        lines.append("⛔ EXECUTION_ENABLED er AV i Render: ingen ordre sendes\n")
+        head.append("⛔ EXECUTION_ENABLED er AV i Render: ingen ordre sendes")
     elif guards.is_paused("all"):
-        lines.append("⛔ ALT ER PAUSET (/resume alle)\n")
-    lines += [account_text(a) for a in reg.accounts.values()]
-    return "\n\n".join(lines) if lines else "Ingen kontoer i strategies.yaml."
+        head.append("⛔ ALT ER PAUSET (/resume alle)")
+    blocks = []
+    for strat in reg.strategies.values():
+        acc = reg.account(strat.account_id)
+        if acc:
+            blocks.append(strategy_block(len(blocks) + 1, strat, acc))
+    if not blocks:
+        return "Ingen strategier i strategies.yaml."
+    return "\n".join(head) + f"\n\n{LINE}\n\n" + f"\n\n{LINE}\n\n".join(blocks)
 
 
 def pnl_rows(start: datetime, end: datetime) -> dict[str, tuple[int, int, int, float]]:
