@@ -39,6 +39,7 @@ DAILY_SUMMARY_TIME = os.getenv("DAILY_SUMMARY_TIME", "23:00").strip()
 
 # EA regnes som frakoblet naar den ikke har spurt paa saa mange sekunder
 EA_STALE_SECONDS = 120
+EA_DOWN_ALERT_SECONDS = int(os.getenv("EA_DOWN_ALERT_SECONDS", "300"))  # varsel når EA-en er borte
 
 # TradingView-navn -> felles navn brukt i strategies.yaml
 SYMBOL_ALIASES = {"US100": "NAS100", "USTEC": "NAS100", "NAS100USD": "NAS100", "US100.CASH": "NAS100",

@@ -32,8 +32,10 @@ async def lifespan(_: FastAPI):
     except Exception:  # Telegram-feil skal aldri stoppe mottakeren
         log.exception("Kunne ikke sette opp Telegram")
     summary = asyncio.create_task(telegram_bot.daily_summary_loop())
+    watchdog = asyncio.create_task(ea_bridge.ea_watchdog_loop())
     yield
     summary.cancel()
+    watchdog.cancel()
 
 
 app = FastAPI(title="SMT Bot", lifespan=lifespan)

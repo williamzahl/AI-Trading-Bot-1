@@ -36,7 +36,7 @@ EA-en handler som normalt. Meldingene legges i kø og sendes når Render svarer 
 
 ## NYSE Opening Drive (Strategi 2, konto 62161676)
 1. I Render: *Environment*, legg til `EA_KEY_KONTO2` med en ny tilfeldig nøkkel (for eksempel 32 tegn). Lagre.
-2. I MT5 for NYSE-OD: bytt ut `NYSE_OpeningDrive.mq5` i *MQL5 > Experts* med den nye filen (v4.10) og trykk F7.
+2. I MT5 for NYSE-OD: bytt ut `NYSE_OpeningDrive.mq5` i *MQL5 > Experts* med den nye filen (v4.11) og trykk F7.
 3. Legg `https://smt-webhook-4dgq.onrender.com` til under *Tools > Options > Expert Advisors > Allow WebRequest*.
 4. Fjern EA-en fra chartet og dra den inn igjen. Lim nøkkelen inn i **InpKey** og trykk OK.
 5. `/status` viser nå «NYSE-OD1» med EA-status, og handlene kommer i Telegram.
