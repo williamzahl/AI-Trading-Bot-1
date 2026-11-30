@@ -276,3 +276,14 @@ def test_early_loss_warning_algo_off_and_ea_down(setup):
     hb(c, balance=50000, equity=48400)
     assert any("EA-en er tilbake" in m for m in SENT)
     assert any("Algo Trading er på igjen" in m for m in SENT)
+
+
+def test_nyod_trade_message_has_setup_info(setup):
+    c = setup
+    r = c.post("/mt5/opened", params={"key": "nyod-key", "strategy": "nyod", "symbol": "NAS100", "side": "BUY",
+                                      "position": "555", "price": "27000", "sl": "26900", "tp": "27800", "lot": "1",
+                                      "risk": "300", "rs_bp": "7.2", "risk_pct": "0.30", "halved": "1",
+                                      "range_lo": "26900.0", "range_hi": "26990.0"})
+    assert r.text.startswith("id=")
+    msg = SENT[-1]
+    assert "TRADE TATT" in msg and "Range: 26900.0 – 26990.0" in msg and "+7.2 bp" in msg and "halvert" in msg
