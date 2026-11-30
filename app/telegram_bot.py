@@ -202,7 +202,8 @@ def strategy_block(n: int, strat: registry.Strategy, acc: registry.Account) -> s
     why = guards.account_block(acc) or guards.strategy_block(strat, acc)
     num = NUM[n - 1] if 0 < n <= len(NUM) else f"{n}."
     lines = [f"{num} <b>{html.escape(strat.name)}</b>",
-             f"🏦 {html.escape(acc.name)}" + (f" · {acc.login}" if acc.login else ""),
+             f"🏦 {html.escape(acc.name)}" + (f" · {html.escape(acc.broker)}" if acc.broker else "")
+             + (f" {acc.login}" if acc.broker and acc.login else f" · {acc.login}" if acc.login else ""),
              "",
              "✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}",
              _ea_status(st)]

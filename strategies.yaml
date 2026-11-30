@@ -41,6 +41,7 @@ accounts:
     name: NYSE-OD1
     ea_key_env: EA_KEY_KONTO2        # lag en ny tilfeldig noekkel i Render, lim samme inn i NYSE-OD-EA-en
     login: "62161676"
+    broker: Pepperstone              # vises foer login-nummeret i /status
     day_tz: Europe/Oslo
     max_open_positions: 2            # NYSE-OD kan legge til en halv posisjon ved +2R
     symbols: {NAS100: NAS100, US500: US500}
