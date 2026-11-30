@@ -12,7 +12,7 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from app import guards, registry, telegram_bot
+from app import config, guards, registry, telegram_bot
 from app.db import SessionLocal, get_setting, set_setting
 from app.executor import Skip, check_all, tag
 from app.models import AccountState, Signal
@@ -42,22 +42,71 @@ def _smt_level(sig: Signal) -> str:
     return repr(v) if v else ""
 
 
-async def _ea_seen(acc: Account, old_algo: str | None, algo: str) -> None:
-    """Varsle når EA-en kommer tilbake etter brudd, eller Algo Trading slås av/på."""
+# MQL5 OnDeinit-grunner. True = EA-en starter igjen av seg selv med en gang.
+DEINIT = {
+    "0": ("EA-en stoppet seg selv", False),
+    "1": ("EA-en ble fjernet fra chartet", False),
+    "2": ("EA-en ble kompilert på nytt", True),
+    "3": ("symbol eller tidsramme på chartet ble byttet", True),
+    "4": ("chartet med EA-en ble lukket", False),
+    "5": ("innstillingene til EA-en ble endret", True),
+    "6": ("MT5 byttet konto eller logget inn på nytt", False),
+    "7": ("en ny mal ble lagt på chartet", False),
+    "8": ("EA-en klarte ikke å starte", False),
+    "9": ("MT5 ble lukket", False),
+}
+
+
+def _ago(seconds: float) -> str:
+    return f"{seconds / 60:.0f} min" if seconds < 3600 else f"{seconds / 3600:.1f} t"
+
+
+async def _ea_seen(acc: Account, old_algo: str | None, algo: str, conn: str = "") -> None:
+    """Varsle når EA-en kommer tilbake, Algo Trading slås av/på, eller MT5 mister megleren."""
     if get_setting(f"ea_down:{acc.id}") == "1":
         set_setting(f"ea_down:{acc.id}", "0")
-        await _tell(f"🟢 [{acc.name}] EA-en er tilbake og sender igjen.")
+        set_setting(f"ea_bye:{acc.id}", "")
+        await _tell(f"🟢 [{acc.name}] EA-en er tilbake og kjører igjen.")
     if algo in ("0", "1") and old_algo in ("0", "1") and algo != old_algo:
         if algo == "0":
             await _tell(f"⚠️ [{acc.name}] Algo Trading er slått AV i MT5. EA-en kan ikke handle før den slås på igjen.")
         else:
             await _tell(f"✅ [{acc.name}] Algo Trading er på igjen.")
+    now = guards.now_utc().timestamp()
+    lost_key = f"conn_lost:{acc.id}"
+    since = get_setting(lost_key) or ""
+    if conn == "0":
+        if not since:
+            set_setting(lost_key, str(int(now)))
+        elif not since.endswith("!") and now - float(since) >= config.CONN_LOST_ALERT_SECONDS:
+            set_setting(lost_key, since + "!")
+            await _tell(f"🔴 [{acc.name}] MT5 har mistet forbindelsen til megleren ({_ago(now - float(since))}). "
+                        "Grunn: serveren til megleren svarer ikke, eller nettet på VPS-en er nede. "
+                        "Ingen nye handler før den er tilbake. Åpne handler har SL/TP hos megleren.")
+    elif conn == "1" and since:
+        set_setting(lost_key, "")
+        if since.endswith("!"):
+            await _tell(f"🟢 [{acc.name}] Forbindelsen til megleren er tilbake "
+                        f"(borte i {_ago(now - float(since.rstrip('!')))}).")
+
+
+async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
+    """EA-en sier fra i OnDeinit at den stopper, med grunnen fra MT5."""
+    text, restarts = DEINIT.get(reason, (f"ukjent grunn ({reason})", False))
+    set_setting(f"ea_bye:{acc.id}", text)
+    if restarts:
+        return  # starter igjen med en gang; ingen grunn til å varsle
+    set_setting(f"ea_down:{acc.id}", "1")
+    strat = _strat_for(acc, strategy)
+    head = tag(strat, acc) if strat else f"[{acc.name}]"
+    extra = " MT5-vakta på VPS-en starter den igjen innen 5 min." if reason == "9" else \
+        " Den må startes igjen manuelt." if reason in ("1", "4", "7", "8") else ""
+    await _tell(f"🛑 {head} EA-en stoppet: {text}. Ingen nye handler.{extra}")
 
 
 async def ea_watchdog_loop() -> None:
     """Varsle hvis en EA slutter å sende i mer enn EA_DOWN_ALERT_SECONDS."""
     import asyncio
-    from app import config
     while True:
         try:
             for acc in registry.get().accounts.values():
@@ -68,8 +117,10 @@ async def ea_watchdog_loop() -> None:
                     continue
                 if get_setting(f"ea_down:{acc.id}") != "1":
                     set_setting(f"ea_down:{acc.id}", "1")
-                    await _tell(f"🔴 [{acc.name}] EA-en har ikke meldt seg på {age / 60:.0f} min. "
-                                "Sjekk at MT5 kjører og har nett. Handler som er åpne har fortsatt SL/TP hos megleren.")
+                    await _tell(f"🔴 [{acc.name}] EA-en har ikke meldt seg på {_ago(age)}. "
+                                "Grunn: ingen beskjed fra EA-en, så trolig har MT5 eller VPS-en krasjet, "
+                                "VPS-en startet på nytt, eller nettet på VPS-en er nede. "
+                                "Åpne handler har fortsatt SL/TP hos megleren.")
         except Exception:
             log.exception("EA-vakt feilet")
         await asyncio.sleep(60)
@@ -254,14 +305,15 @@ async def record_close(acc: Account, sig_id: int | None, price: str, profit: str
 # ---------------------------------------------------------------------------
 
 async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: str = "", vps: str = "",
-                    balance: str = "", equity: str = "", positions: str = "", version: str = "") -> str:
+                    balance: str = "", equity: str = "", positions: str = "", version: str = "",
+                    conn: str = "") -> str:
     """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler)."""
     reg = registry.get()
     old = guards.get_state(acc.id)
     old_algo = old.algo if old else None
     st = guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
                              algo=algo, vps=vps, version=version)
-    await _ea_seen(acc, old_algo, algo)
+    await _ea_seen(acc, old_algo, algo, conn)
     if acc.login and login and login != acc.login:
         if not st.login_warned:
             with SessionLocal() as s:

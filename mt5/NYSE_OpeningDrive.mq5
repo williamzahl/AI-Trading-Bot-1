@@ -20,8 +20,8 @@
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NYSE Opening Drive v4"
-#property description "NYSE Opening Drive v4.11: NAS100 breakout ved NY open (15:30) med US500-filter, melder til Telegram. Magic 260930."
-#property version   "4.11"
+#property description "NYSE Opening Drive v4.12: NAS100 breakout ved NY open (15:30) med US500-filter, melder til Telegram. Magic 260930."
+#property version   "4.12"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -80,11 +80,11 @@ int OnInit()
    if(!GlobalVariableCheck(GV_START)) GlobalVariableSet(GV_START, InpStartBalance > 0 ? InpStartBalance : bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NYSE-OD v4.11 startet paa konto %I64d. Risiko %.2f %%, NY = server - %d t.", login, InpRiskPct, InpServerMinusNY));
+   Say(StringFormat("NYSE-OD v4.12 startet paa konto %I64d. Risiko %.2f %%, NY = server - %d t.", login, InpRiskPct, InpServerMinusNY));
    return(INIT_SUCCEEDED);
   }
 
-void OnDeinit(const int reason) { EventKillTimer(); }
+void OnDeinit(const int reason) { EventKillTimer(); SendBye(reason); }
 void OnTimer() { Step(); NetPump(); }
 void OnTick()  { Step(); }
 
@@ -453,7 +453,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&ver=4.11";
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.12";
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
@@ -490,3 +490,14 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
            "&profit=" + DoubleToString(profit, 2) + "&reason=" + reason + "&position=" + IntegerToString(posId));
   }
 //+------------------------------------------------------------------+
+
+// Si fra til Render at EA-en stopper, med grunnen fra MT5 (fjernet, MT5 lukket, konto byttet ...).
+void SendBye(const int reason)
+  {
+   if(StringLen(InpKey) == 0 || MQLInfoInteger(MQL_TESTER)) return;
+   string url = InpBaseUrl + "/mt5/bye?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId) +
+                "&reason=" + IntegerToString(reason);
+   char d[], r[];
+   string h;
+   WebRequest("POST", url, "Content-Type: text/plain\r\n", 1500, d, r, h);
+  }

@@ -30,7 +30,7 @@
 //+------------------------------------------------------------------+
 #property copyright "SMT-X1R"
 #property description "SMT-X1R v3: SMT NAS100/US500 paa 1M, handler selv i MT5 (ingen TradingView). Magic 26113001."
-#property version   "3.00"
+#property version   "3.01"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -96,7 +96,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.00";
+const string VER = "3.01";
 
 bool IsNA(const double x) { return x == NA; }
 
@@ -592,7 +592,7 @@ int OnInit()
    return(INIT_SUCCEEDED);
   }
 
-void OnDeinit(const int reason) { EventKillTimer(); }
+void OnDeinit(const int reason) { EventKillTimer(); SendBye(reason); }
 void OnTick() { Pump(); }
 void OnTimer() { Pump(); ManageOpen(); Guard(); NetPump(); }
 
@@ -1001,7 +1001,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&ver=" + VER;
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=" + VER;
    int code = Http("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
@@ -1049,3 +1049,14 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
            "&profit=" + DoubleToString(profit, 2) + "&reason=" + reason + "&position=" + IntegerToString(posId));
   }
 //+------------------------------------------------------------------+
+
+// Si fra til Render at EA-en stopper, med grunnen fra MT5 (fjernet, MT5 lukket, konto byttet ...).
+void SendBye(const int reason)
+  {
+   if(StringLen(InpKey) == 0 || MQLInfoInteger(MQL_TESTER)) return;
+   string url = InpBaseUrl + "/mt5/bye?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId) +
+                "&reason=" + IntegerToString(reason);
+   char d[], r[];
+   string h;
+   WebRequest("POST", url, "Content-Type: text/plain\r\n", 1500, d, r, h);
+  }
