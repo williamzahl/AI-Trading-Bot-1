@@ -287,3 +287,23 @@ def test_nyod_trade_message_has_setup_info(setup):
     assert r.text.startswith("id=")
     msg = SENT[-1]
     assert "TRADE TATT" in msg and "Range: 26900.0 – 26990.0" in msg and "+7.2 bp" in msg and "halvert" in msg
+
+
+def test_ea_bye_reason_and_broker_connection(setup, monkeypatch):
+    from app import config
+    c = setup
+    hb(c)
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "5"})  # innstillinger endret
+    assert not any("EA-en stoppet" in m for m in SENT)
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "1"})
+    assert any("EA-en stoppet: EA-en ble fjernet fra chartet" in m for m in SENT)
+    hb(c)
+    assert any("EA-en er tilbake" in m for m in SENT)
+    monkeypatch.setattr(config, "CONN_LOST_ALERT_SECONDS", 0)
+    p = {"key": "ftmo-key", "strategy": "x1r", "account": "1515452918", "algo": "1", "vps": "1",
+         "balance": 50000, "equity": 50000, "pos": 0, "conn": "0"}
+    c.get("/mt5/heartbeat", params=p)
+    c.get("/mt5/heartbeat", params=p)
+    assert sum("mistet forbindelsen til megleren" in m for m in SENT) == 1
+    c.get("/mt5/heartbeat", params=dict(p, conn="1"))
+    assert any("Forbindelsen til megleren er tilbake" in m for m in SENT)

@@ -20,8 +20,8 @@
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NYSE Opening Drive v4"
-#property description "NYSE Opening Drive v4.11: NAS100 breakout ved NY open (15:30) med US500-filter, melder til Telegram. Magic 260930."
-#property version   "4.11"
+#property description "NYSE Opening Drive v4.12: NAS100 breakout ved NY open (15:30) med US500-filter, melder til Telegram. Magic 260930."
+#property version   "4.12"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -80,11 +80,11 @@ int OnInit()
    if(!GlobalVariableCheck(GV_START)) GlobalVariableSet(GV_START, InpStartBalance > 0 ? InpStartBalance : bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NYSE-OD v4.11 startet paa konto %I64d. Risiko %.2f %%, NY = server - %d t.", login, InpRiskPct, InpServerMinusNY));
+   Say(StringFormat("NYSE-OD v4.12 startet paa konto %I64d. Risiko %.2f %%, NY = server - %d t.", login, InpRiskPct, InpServerMinusNY));
    return(INIT_SUCCEEDED);
   }
 
-void OnDeinit(const int reason) { EventKillTimer(); }
+void OnDeinit(const int reason) { EventKillTimer(); SendBye(reason); }
 void OnTimer() { Step(); NetPump(); }
 void OnTick()  { Step(); }
 
@@ -151,7 +151,7 @@ void OnClosedBar(datetime bt)
       if(m != openMin) { if(m > openMin) g_state = 3; return; }
       datetime a = SrvAtNYMin(bt, openMin - InpRangeMin), b = SrvAtNYMin(bt, openMin);
       if(!RangeOf(InpSymNas, a, b, g_rH, g_rL, g_n0) || !RangeOf(InpSymSpx, a, b, g_sH, g_sL, g_s0))
-        { Log("Ingen handel i dag: mangler premarket-data"); g_state = 3; return; }
+        { Say("Ingen NYSE-trade i dag: mangler premarket-data"); g_state = 3; return; }
       if(PositionsForMagic() > 0) { g_state = 3; return; }
       g_state = 1;
       Log(StringFormat("Range klar: NAS %.1f-%.1f, US500 %.1f-%.1f. Venter paa sweep.", g_rL, g_rH, g_sL, g_sH));
@@ -163,15 +163,15 @@ void OnClosedBar(datetime bt)
 
    if(g_state == 1)
      {
-      if(idx >= InpBreakWindow) { g_state = 3; Log("Ingen handel i dag: ingen sweep av range innen vinduet"); return; }
+      if(idx >= InpBreakWindow) { g_state = 3; Say("Ingen NYSE-trade i dag: ingen sweep av range innen vinduet"); return; }
       bool up = r.high > g_rH, dn = r.low < g_rL;
-      if(up && dn) { g_state = 3; Log("Ingen handel i dag: begge sider av range tatt i samme candle"); return; }
+      if(up && dn) { g_state = 3; Say("Ingen NYSE-trade i dag: begge sider av range tatt i samme candle"); return; }
       if(!up && !dn) return;
       g_side = up ? 1 : -1; g_k = idx; g_state = 2;
      }
    if(g_state == 2)
      {
-      if(idx > g_k + InpConfirmWait) { g_state = 3; Log("Ingen handel i dag: ingen close utenfor range"); return; }
+      if(idx > g_k + InpConfirmWait) { g_state = 3; Say("Ingen NYSE-trade i dag: ingen close utenfor range"); return; }
       bool ok = g_side > 0 ? r.close > g_rH : r.close < g_rL;
       if(!ok) return;
       g_state = 3;
@@ -190,13 +190,13 @@ void TryEnter(datetime bt, double nasClose)
          MqlRates u;
          if(!BarAt(InpSymSpx, SrvAtNYMin(bt, 570 + i), u)) continue;
          if((d > 0 && u.high > g_sH) || (d < 0 && u.low < g_sL))
-           { Log("Ingen handel i dag: US500 broet range foer NAS"); return; }
+           { Say("Ingen NYSE-trade i dag: US500 broet range foer NAS"); return; }
         }
    // regel 2: relativ styrke
    MqlRates s;
-   if(!BarAt(InpSymSpx, bt, s)) { Log("Ingen handel i dag: mangler US500-bar"); return; }
+   if(!BarAt(InpSymSpx, bt, s)) { Say("Ingen NYSE-trade i dag: mangler US500-bar"); return; }
    double rs = d * ((nasClose / g_n0 - 1.0) - (s.close / g_s0 - 1.0)) * 1e4;
-   if(rs <= InpMinRS_bp) { Log(StringFormat("Ingen handel i dag: NAS ikke sterk nok mot US500 (%.1f bp)", rs)); return; }
+   if(rs <= InpMinRS_bp) { Say(StringFormat("Ingen NYSE-trade i dag: NAS ikke sterk nok mot US500 (%.1f bp)", rs)); return; }
 
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double peak = MathMax(GlobalVariableGet(GV_PEAK), bal); GlobalVariableSet(GV_PEAK, peak);
@@ -212,14 +212,14 @@ void TryEnter(datetime bt, double nasClose)
 
    MqlTick tk; SymbolInfoTick(InpSymNas, tk);
    double spread = tk.ask - tk.bid;
-   if(spread > InpMaxSpreadPts) { Log(StringFormat("Signal hoppet over: spread %.1f er for hoey", spread)); return; }
+   if(spread > InpMaxSpreadPts) { Say(StringFormat("Signal hoppet over: spread %.1f er for hoey", spread)); return; }
    double e = d > 0 ? tk.ask : tk.bid;
    double sl = d > 0 ? g_rL : g_rH;
    double minD = e * InpMinSLPct / 100.0;
    if(d > 0) sl = MathMin(sl, e - minD); else sl = MathMax(sl, e + minD);
    double risk = MathAbs(e - sl);
    double lot = LotFor(bal * riskPct / 100.0, risk);
-   if(lot <= 0) { Log("Signal hoppet over: lot for liten/ugyldig"); return; }
+   if(lot <= 0) { Say("Signal hoppet over: lot for liten/ugyldig"); return; }
    double tp = e + d * InpTP_R * risk;
    int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
    sl = NormalizeDouble(sl, dg); tp = NormalizeDouble(tp, dg);
@@ -453,7 +453,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&ver=4.11";
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.12";
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
@@ -490,3 +490,14 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
            "&profit=" + DoubleToString(profit, 2) + "&reason=" + reason + "&position=" + IntegerToString(posId));
   }
 //+------------------------------------------------------------------+
+
+// Si fra til Render at EA-en stopper, med grunnen fra MT5 (fjernet, MT5 lukket, konto byttet ...).
+void SendBye(const int reason)
+  {
+   if(StringLen(InpKey) == 0 || MQLInfoInteger(MQL_TESTER)) return;
+   string url = InpBaseUrl + "/mt5/bye?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId) +
+                "&reason=" + IntegerToString(reason);
+   char d[], r[];
+   string h;
+   WebRequest("POST", url, "Content-Type: text/plain\r\n", 1500, d, r, h);
+  }

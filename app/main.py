@@ -222,11 +222,20 @@ async def mt5_closed(key: str = Query(...), id: str = Query(""), price: str = Qu
 @app.get("/mt5/heartbeat", response_class=PlainTextResponse)
 async def mt5_heartbeat(key: str = Query(...), strategy: str = Query(""), account: str = Query(""),
                         algo: str = Query(""), vps: str = Query(""), balance: str = Query(""),
-                        equity: str = Query(""), pos: str = Query(""), ver: str = Query("")):
+                        equity: str = Query(""), pos: str = Query(""), ver: str = Query(""),
+                        conn: str = Query("")):
     """Status fra en EA som handler selv. Svar: NONE, cmd=close_all;reason=.. eller block=<grunn>."""
     acc = ea_account(key)
     return await ea_bridge.heartbeat(acc, strategy=strategy, login=account, algo=algo, vps=vps,
-                                     balance=balance, equity=equity, positions=pos, version=ver)
+                                     balance=balance, equity=equity, positions=pos, version=ver, conn=conn)
+
+
+@app.post("/mt5/bye", response_class=PlainTextResponse)
+async def mt5_bye(key: str = Query(...), strategy: str = Query(""), reason: str = Query("")):
+    """EA-en stopper (OnDeinit). reason = MQL5 deinit-kode."""
+    acc = ea_account(key)
+    await ea_bridge.record_bye(acc, strategy=strategy, reason=reason)
+    return "OK"
 
 
 @app.post("/mt5/opened", response_class=PlainTextResponse)
