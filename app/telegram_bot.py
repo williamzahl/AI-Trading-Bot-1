@@ -191,7 +191,7 @@ def _ea_status(st: AccountState | None) -> str:
     if age > config.EA_STALE_SECONDS:
         ago = f"{age / 60:.0f} min" if age < 3600 else f"{age / 3600:.1f} t"
         return f"🔴 EA{ver}: ikke sett på {ago}"
-    where = {"1": "VPS", "0": "PC"}.get(st.vps or "", "?")
+    where = {"1": "MQL5-VPS", "0": "PC (VPS)"}.get(st.vps or "", "?")
     algo = {"1": "Algo PÅ", "0": "Algo AV ❌"}.get(st.algo or "", "Algo ?")
     return f"🟢 EA{ver}: {where} · {algo}"
 
