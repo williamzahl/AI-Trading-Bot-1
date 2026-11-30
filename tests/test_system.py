@@ -261,7 +261,7 @@ def test_early_loss_warning_algo_off_and_ea_down(setup):
     assert any("Dagens tap er 3.20 %" in m for m in SENT)
     c.get("/mt5/heartbeat", params={"key": "ftmo-key", "strategy": "x1r", "account": "1515452918",
                                     "algo": "0", "vps": "1", "balance": 50000, "equity": 48400, "pos": 0})
-    assert any("Algo Trading er slått AV" in m for m in SENT)
+    assert any("Algo Trading er slått AV i MT5" in m for m in SENT)
     with SessionLocal() as s:
         st = s.get(AccountState, "ftmo1")
         st.last_poll = guards.now_utc() - timedelta(minutes=10)
@@ -272,9 +272,9 @@ def test_early_loss_warning_algo_off_and_ea_down(setup):
         await aio.sleep(0.2)
         task.cancel()
     aio.run(one_round())
-    assert any("har ikke meldt seg" in m for m in SENT)
+    assert any("Ingen kontakt på" in m and "🔴 OFFLINE" in m for m in SENT)
     hb(c, balance=50000, equity=48400)
-    assert any("EA-en er tilbake" in m for m in SENT)
+    assert any("🟢 ONLINE" in m and "Var borte i" in m for m in SENT)
     assert any("Algo Trading er på igjen" in m for m in SENT)
 
 
@@ -294,11 +294,11 @@ def test_ea_bye_reason_and_broker_connection(setup, monkeypatch):
     c = setup
     hb(c)
     c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "5"})  # innstillinger endret
-    assert not any("EA-en stoppet" in m for m in SENT)
+    assert not any("🔴 OFFLINE" in m for m in SENT)
     c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "1"})
-    assert any("EA-en stoppet: EA-en ble fjernet fra chartet" in m for m in SENT)
+    assert any("Grunn: EA-en ble fjernet fra chartet" in m for m in SENT)
     hb(c)
-    assert any("EA-en er tilbake" in m for m in SENT)
+    assert any("🟢 ONLINE" in m and "Var borte i" in m for m in SENT)
     monkeypatch.setattr(config, "CONN_LOST_ALERT_SECONDS", 0)
     p = {"key": "ftmo-key", "strategy": "x1r", "account": "1515452918", "algo": "1", "vps": "1",
          "balance": 50000, "equity": 50000, "pos": 0, "conn": "0"}
@@ -307,3 +307,21 @@ def test_ea_bye_reason_and_broker_connection(setup, monkeypatch):
     assert sum("mistet forbindelsen til megleren" in m for m in SENT) == 1
     c.get("/mt5/heartbeat", params=dict(p, conn="1"))
     assert any("Forbindelsen til megleren er tilbake" in m for m in SENT)
+
+
+def test_startup_message_becomes_online_once(setup):
+    from datetime import timedelta
+    from app import guards
+    c = setup
+    hb(c)
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
+                                 "text": "X1R v3.01 startet paa konto 1515452918. Leste 5999/6000 1M-bars, siste x. Handler US100.cash."})
+    assert sum("🟢 ONLINE" in m and "Startet på nytt" in m for m in SENT) == 1
+    with SessionLocal() as s:
+        st = s.get(AccountState, "ftmo1")
+        st.last_poll = guards.now_utc() - timedelta(minutes=6)
+        s.commit()
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "9"})
+    hb(c)
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r", "text": "X1R v3.01 startet paa konto 1."})
+    assert sum("Var borte i" in m for m in SENT) == 1
