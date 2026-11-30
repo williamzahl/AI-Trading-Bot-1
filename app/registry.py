@@ -41,6 +41,7 @@ class Account:
     name: str
     ea_key_env: str
     login: str | None = None
+    broker: str | None = None
     initial_balance: float | None = None
     day_tz: str = "Europe/Oslo"
     max_open_positions: int = 1
@@ -182,6 +183,7 @@ def _parse_account(aid: str, d: dict) -> Account:
     return Account(
         id=aid, name=str(d.get("name") or aid), ea_key_env=str(d["ea_key_env"]),
         login=str(d["login"]) if d.get("login") not in (None, "") else None,
+        broker=str(d["broker"]) if d.get("broker") else None,
         initial_balance=_opt_float(d.get("initial_balance"), f"{where}.initial_balance"),
         day_tz=tz, max_open_positions=int(d.get("max_open_positions", 1)),
         symbols=syms, guards=guards, enabled=bool(d.get("enabled", True)),
