@@ -207,3 +207,103 @@ async def record_close(acc: Account, sig_id: int | None, price: str, profit: str
     text = "\n".join(lines)
     log.info("Lukket #%s: %s", sig.id, text.replace("\n", " | "))
     await _tell(text, reply_to)
+
+
+# ---------------------------------------------------------------------------
+# Frittstaaende EA-er (f.eks. SMT-X1R og NYSE-OD) finner signalene selv i MT5.
+# De henter ingen ordre fra Render, men melder status og handler hit slik at
+# Telegram, /status og risikovaktene fortsatt fungerer. Handelen avhenger ikke
+# av at Render svarer.
+# ---------------------------------------------------------------------------
+
+async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: str = "", vps: str = "",
+                    balance: str = "", equity: str = "", positions: str = "", version: str = "") -> str:
+    """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler)."""
+    reg = registry.get()
+    st = guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
+                             algo=algo, vps=vps, version=version)
+    if acc.login and login and login != acc.login:
+        if not st.login_warned:
+            with SessionLocal() as s:
+                s.get(AccountState, acc.id).login_warned = True
+                s.commit()
+            await _tell(f"⚠️ [{acc.name}] EA med nøkkelen for {acc.id} kjører på MT5-konto {login}, "
+                        f"men {acc.id} er {acc.login}.")
+        return "block=feil MT5-konto for denne noekkelen"
+    if positions == "0":
+        await _reconcile_closed(acc)
+    alerts, flatten = guards.evaluate_account(acc)
+    for a in alerts:
+        await _tell(f"[{acc.name}] {a}")
+    if flatten:
+        return "cmd=close_all;reason=risk"
+    why = guards.account_block(acc)
+    strat = reg.strategy(strategy)
+    if not why and strat:
+        if not strat.enabled:
+            why = "strategien er slaatt av i strategies.yaml"
+        elif guards.is_paused("strat", strat.id):
+            why = f"strategien er pauset (/resume {strat.id})"
+    return f"block={why}" if why else "NONE"
+
+
+def _strat_for(acc: Account, strategy: str):
+    strat = registry.get().strategy(strategy)
+    return strat if strat and strat.account_id == acc.id else None
+
+
+async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, position: str, price: str,
+                        sl: str, tp: str, lot: str, risk: str, extra: dict) -> int | None:
+    """EA-en har aapnet en handel paa egen hand. Lagres som et signal (FILLED) og vises i Telegram."""
+    strat = _strat_for(acc, strategy)
+    if not strat or not position:
+        return None
+    side = side.upper()
+    canon = next((k for k, v in acc.symbols.items() if v == symbol), None) or \
+        registry.canonical_symbol(symbol) or symbol
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as s:
+        old = (s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_order_id == position[:64])
+               .order_by(Signal.id.desc()).first())
+        if old:
+            return old.id  # meldt foer (EA-en proevde paa nytt)
+        sig = Signal(instrument=canon, indicator=strat.name, signal=side, price=_f(price), timeframe="1",
+                     bar_time=str(extra.get("bar_time") or ""), source_ip="mt5-ea", status="APPROVED",
+                     decided_at=now, raw=dict(extra, source="ea", strategy=strat.id, symbol=symbol),
+                     exec_status="FILLED", exec_order_id=position[:64], exec_at=now, exec_price=_f(price),
+                     exec_sl=_f(sl), exec_tp=_f(tp), exec_lot=_f(lot), exec_risk=_f(risk),
+                     strategy_id=strat.id, account_id=acc.id, event="entry", mt5_symbol=symbol, magic=strat.magic)
+        s.add(sig)
+        s.commit()
+        sig_id = sig.id
+        r = sig.exec_risk
+        icon = "🟢" if side == "BUY" else "🔴"
+        risk_line = f"Risiko: {r:.0f} $ → Mål: {r * strat.rr:.0f} $ (1:{strat.rr:g})\n" if r else ""
+        info = ""
+        if extra.get("strength"):
+            info += f"Styrke: {extra['strength']} %"
+        if extra.get("sweeper"):
+            info += f"{' | ' if info else ''}Sweep: {extra['sweeper']}"
+        text = (f"✅ {tag(strat, acc)} TRADE TATT #{sig_id} (EA)\n"
+                f"{icon} {side} {sig.exec_lot or 0:g} lot {symbol}\n"
+                f"Entry: {price}\nSL: {sl}\nTP: {tp}\n{risk_line}"
+                f"{info + chr(10) if info else ''}Ticket: {position}")
+        sig.exec_message = text[:500]
+        s.commit()
+    log.info("EA-handel #%s: %s", sig_id, text.replace("\n", " | "))
+    chat = telegram_bot.owner_chat_id()
+    if telegram_bot.enabled() and chat:
+        res = await telegram_bot.call("sendMessage", chat_id=chat, text=text)
+        if isinstance(res, dict) and res.get("ok"):
+            with SessionLocal() as s:
+                row = s.get(Signal, sig_id)
+                row.telegram_message_id = res["result"]["message_id"]
+                s.commit()
+    return sig_id
+
+
+async def record_event(acc: Account, *, strategy: str, text: str) -> None:
+    """Fri tekst fra EA-en (oppstart, hoppet over signal, egen tapsgrense ...) til Telegram."""
+    strat = _strat_for(acc, strategy)
+    head = tag(strat, acc) if strat else f"[{acc.name}]"
+    await _tell(f"{head} {_norsk(text)}"[:1000])

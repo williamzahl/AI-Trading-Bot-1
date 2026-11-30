@@ -213,3 +213,37 @@ async def mt5_closed(key: str = Query(...), id: str = Query(""), price: str = Qu
     sig_id = int(id) if id.isdigit() else None
     await ea_bridge.record_close(acc, sig_id, price, profit, reason, position)
     return "OK"
+
+
+# ---------------- frittstaaende EA-er (handler selv, melder hit) ----------------
+
+@app.get("/mt5/heartbeat", response_class=PlainTextResponse)
+async def mt5_heartbeat(key: str = Query(...), strategy: str = Query(""), account: str = Query(""),
+                        algo: str = Query(""), vps: str = Query(""), balance: str = Query(""),
+                        equity: str = Query(""), pos: str = Query(""), ver: str = Query("")):
+    """Status fra en EA som handler selv. Svar: NONE, cmd=close_all;reason=.. eller block=<grunn>."""
+    acc = ea_account(key)
+    return await ea_bridge.heartbeat(acc, strategy=strategy, login=account, algo=algo, vps=vps,
+                                     balance=balance, equity=equity, positions=pos, version=ver)
+
+
+@app.post("/mt5/opened", response_class=PlainTextResponse)
+async def mt5_opened(request: Request, key: str = Query(...), strategy: str = Query(...),
+                     symbol: str = Query(""), side: str = Query(""), position: str = Query(""),
+                     price: str = Query(""), sl: str = Query(""), tp: str = Query(""), lot: str = Query(""),
+                     risk: str = Query("")):
+    """EA-en har aapnet en handel selv. Ekstra felt (strength, level, sweeper, bar_time) lagres i raw."""
+    acc = ea_account(key)
+    known = {"key", "strategy", "symbol", "side", "position", "price", "sl", "tp", "lot", "risk"}
+    extra = {k: v[:64] for k, v in request.query_params.items() if k not in known}
+    sig_id = await ea_bridge.record_opened(acc, strategy=strategy, symbol=symbol, side=side, position=position,
+                                           price=price, sl=sl, tp=tp, lot=lot, risk=risk, extra=extra)
+    return f"id={sig_id}" if sig_id else "IGNORED"
+
+
+@app.post("/mt5/event", response_class=PlainTextResponse)
+async def mt5_event(key: str = Query(...), strategy: str = Query(""), text: str = Query(...)):
+    """Infomelding fra EA-en til Telegram."""
+    acc = ea_account(key)
+    await ea_bridge.record_event(acc, strategy=strategy, text=text[:800])
+    return "OK"
