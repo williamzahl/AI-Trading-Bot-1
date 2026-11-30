@@ -1,22 +1,37 @@
-"""Telegram: sender signaler med APPROVE/REJECT-knapper og tar imot svarene."""
+"""Telegram: varsler per strategi/konto, kommandoer og dagsrapport.
+
+Alle meldinger om en trade er merket [Strategi · Konto].
+"""
 import asyncio
 import hashlib
 import html
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
+from sqlalchemy import func
 
-from app import config, executor
+from app import config, executor, guards, registry
 from app.db import SessionLocal, get_setting, set_setting
-from app.models import Signal
+from app.models import AccountState, Signal
 
 log = logging.getLogger("smt-bot")
 _tasks: set = set()  # holder bakgrunnsjobber i live
 
 API = "https://api.telegram.org/bot{token}/{method}"
 WEBHOOK_PATH = "/telegram/webhook"
+OSLO = ZoneInfo(config.TIMEZONE)
+
+HELP = ("Kommandoer:\n"
+        "/status – alle kontoer og strategier\n"
+        "/status <id> – én konto eller strategi\n"
+        "/pnl – resultat i dag, 7 og 30 dager\n"
+        "/strategier – oppsettet fra strategies.yaml\n"
+        "/siste [strategi] – siste signaler\n"
+        "/pause <strategi|konto|alle> – stopp nye ordre\n"
+        "/resume <strategi|konto|alle> – start igjen (opphever også kontostopp)\n"
+        "/lukk <konto> ja – lukk alle posisjoner på kontoen")
 
 
 def enabled() -> bool:
@@ -42,6 +57,13 @@ def owner_chat_id() -> str | None:
     return config.TELEGRAM_CHAT_ID or get_setting("telegram_owner_chat_id")
 
 
+async def send(text: str, **extra) -> dict | None:
+    chat = owner_chat_id()
+    if not (enabled() and chat):
+        return None
+    return await call("sendMessage", chat_id=chat, text=text, **extra)
+
+
 async def setup_webhook() -> None:
     if not enabled():
         log.info("Telegram ikke konfigurert (TELEGRAM_BOT_TOKEN mangler)")
@@ -49,73 +71,61 @@ async def setup_webhook() -> None:
     if not config.PUBLIC_URL:
         log.warning("PUBLIC_URL/RENDER_EXTERNAL_URL mangler; kan ikke sette Telegram-webhook")
         return
-    res = await call(
-        "setWebhook",
-        url=config.PUBLIC_URL + WEBHOOK_PATH,
-        secret_token=webhook_secret(),
-        allowed_updates=["message", "callback_query"],
-    )
+    res = await call("setWebhook", url=config.PUBLIC_URL + WEBHOOK_PATH, secret_token=webhook_secret(),
+                     allowed_updates=["message", "callback_query"])
     log.info("Telegram-webhook satt: %s", res.get("ok"))
-
-
-OSLO = ZoneInfo("Europe/Oslo")
 
 
 def oslo(dt: datetime | None, fmt: str = "%d.%m.%Y %H:%M:%S") -> str:
     """Vis tid i norsk tid (tar hensyn til sommertid)."""
     if not dt:
         return "-"
-    if dt.tzinfo is None:  # databasen lagrer UTC
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(OSLO).strftime(fmt)
+    return guards.aware(dt).astimezone(OSLO).strftime(fmt)
+
+
+def _money(v, sign: bool = False) -> str:
+    if not isinstance(v, (int, float)):
+        return "-"
+    return (f"{v:+,.0f}" if sign else f"{v:,.0f}").replace(",", " ")
 
 
 def _fmt_price(p) -> str:
     return f"{p:,.2f}".replace(",", " ") if isinstance(p, (int, float)) else "-"
 
 
+# ---------------- signaler ----------------
+
 def signal_text(sig: Signal) -> str:
+    reg = registry.get()
+    strat, acc = reg.resolve(sig.strategy_id)
     side = (sig.signal or "").upper()
     icon = "🟢" if side in ("BUY", "LONG") else "🔴" if side in ("SELL", "SHORT") else "ℹ️"
-    t = oslo(sig.received_at)
-    lines = [
-        f"{icon} <b>{side or '?'}</b> {html.escape(sig.instrument or '?')}",
-        f"Indikator: {html.escape(sig.indicator or '-')}",
-        f"Pris: {_fmt_price(sig.price)}",
-        f"Timeframe: {sig.timeframe or '-'}",
-        f"Tid: {t}",
-        f"Signal #{sig.id}",
-    ]
-    msg = (sig.raw or {}).get("message") if isinstance(sig.raw, dict) else None
-    if msg:
-        lines.insert(2, f"Melding: {html.escape(msg[:500])}")
     raw = sig.raw if isinstance(sig.raw, dict) else {}
+    lines = [f"{icon} <b>{side or '?'}</b> {html.escape(sig.instrument or '?')}  "
+             f"{html.escape(executor.tag(strat, acc))}"]
+    if sig.event:
+        lines.append(f"Hendelse: {html.escape(sig.event)}")
+    if raw.get("message"):
+        lines.append(f"Melding: {html.escape(str(raw['message'])[:500])}")
+    lines += [f"Pris: {_fmt_price(sig.price)}", f"Tid: {oslo(sig.received_at)}", f"Signal #{sig.id}"]
     lvl = raw.get("smt_level")
     if isinstance(lvl, (int, float)):
-        lines.append(f"SMT-{'low' if side in ('BUY', 'LONG') else 'high'}: {_fmt_price(lvl)}")
+        lines.append(f"SL-nivå: {_fmt_price(lvl)}")
     if "bias" in raw:
         trend = {"UP": "OPP 📈", "DOWN": "NED 📉"}.get(raw["bias"], "INGEN ➖")
-        chg = raw.get("change_24h_pct")
-        chg_txt = f" ({chg:+.2f}% 24t)" if isinstance(chg, (int, float)) else ""
-        lines.append(f"Trend: {trend}{chg_txt}")
-        if raw.get("test_ignore_trend"):
-            lines.append("🧪 TEST (1M): trendfilter av, handles likevel")
-        elif raw.get("trend_aligned") is False:
-            lines.append("⚠️ Mot trend / ingen trend: kun info, ingen trade")
-    if sig.status not in ("NEW", "INFO"):
-        d = oslo(sig.decided_at, "%H:%M:%S") if sig.decided_at else ""
-        if sig.status == "APPROVED" and config.AUTO_TRADE:
-            lines.append("\n🤖 <b>Auto-handel:</b> sendes til MT5")
+        lines.append(f"Trend: {trend}")
+    if not strat:
+        lines.append(f"⚠️ Ukjent strategi «{html.escape(str(sig.indicator or '-'))}»: "
+                     "legg den inn i strategies.yaml for å handle den")
+    elif raw.get("info_reason"):
+        lines.append(f"ℹ️ {html.escape(raw['info_reason'])}")
+    if sig.status in ("APPROVED", "REJECTED"):
+        if sig.status == "APPROVED" and strat and strat.mode == "auto":
+            lines.append("\n🤖 <b>Auto-handel</b>")
         else:
             mark = "✅ GODKJENT" if sig.status == "APPROVED" else "❌ AVVIST"
-            lines.append(f"\n<b>{mark}</b> {d}")
+            lines.append(f"\n<b>{mark}</b> {oslo(sig.decided_at, '%H:%M:%S')}")
     return "\n".join(lines)
-
-
-def mode_text() -> str:
-    if config.AUTO_TRADE:
-        return "Modus: 🤖 Automatisk"
-    return "Modus: ✋ Manuell (APPROVE)"
 
 
 def _keyboard(sig_id: int) -> dict:
@@ -126,31 +136,206 @@ def _keyboard(sig_id: int) -> dict:
 
 
 async def notify_signal(sig_id: int) -> None:
-    """Kjoeres i bakgrunnen etter at TradingView har faatt svar."""
-    if not enabled():
-        return
-    chat = owner_chat_id()
-    if not chat:
-        log.warning("Ingen Telegram-eier registrert enda; send /start til boten")
-        return
+    """Kjoeres i bakgrunnen etter at TradingView har faatt svar.
+
+    NEW + auto   -> godkjennes og legges i koe (sjekker kjoeres), Telegram faar signal + resultat
+    NEW + manual -> APPROVE/REJECT-knapper
+    INFO         -> vises bare hvis strategien har notify_info, eller strategien er ukjent
+    """
+    reg = registry.get()
     with SessionLocal() as s:
         sig = s.get(Signal, sig_id)
         if not sig:
             return
-        auto = sig.status == "NEW" and config.AUTO_TRADE
+        strat = reg.strategy(sig.strategy_id)
+        auto = sig.status == "NEW" and strat is not None and strat.mode == "auto"
         if auto:
             sig.status = "APPROVED"
             sig.decided_at = datetime.now(timezone.utc)
             s.commit()
-        extra = {"reply_markup": _keyboard(sig.id)} if sig.status == "NEW" else {}
-        res = await call("sendMessage", chat_id=chat, text=signal_text(sig),
-                         parse_mode="HTML", **extra)
-        if res.get("ok"):
-            sig.telegram_message_id = res["result"]["message_id"]
-            s.commit()
+        show = sig.status != "INFO" or strat is None or strat.notify_info
+        msg_id = None
+        if show and enabled() and owner_chat_id():
+            extra = {"reply_markup": _keyboard(sig.id)} if sig.status == "NEW" else {}
+            res = await send(signal_text(sig), parse_mode="HTML", **extra)
+            if res and res.get("ok"):
+                msg_id = sig.telegram_message_id = res["result"]["message_id"]
+                s.commit()
     if auto:
-        await _execute_and_report(sig_id, chat, sig.telegram_message_id)
+        await _queue_and_report(sig_id, msg_id)
 
+
+async def _queue_and_report(sig_id: int, reply_to: int | None) -> None:
+    try:
+        status, text = await executor.queue_signal(sig_id)
+    except Exception as e:
+        log.exception("Ordre for #%s krasjet", sig_id)
+        status, text = "FAILED", f"⚠️ Ordre for #{sig_id} feilet: {e}"[:400]
+    if status == "QUEUED":
+        return  # EA-en melder "TRADE TATT" / "INGEN TRADE" om noen sekunder
+    extra = {"reply_to_message_id": reply_to} if reply_to else {}
+    await send(text, **extra)
+
+
+# ---------------- status / pnl ----------------
+
+def _ea_line(st: AccountState | None) -> str:
+    age = guards.ea_age_seconds(st)
+    if age is None:
+        return "EA: 🔴 aldri sett"
+    where = {"1": "VPS", "0": "PC"}.get(st.vps or "", "")
+    algo = {"1": "Algo PÅ ✅", "0": "Algo AV ❌"}.get(st.algo or "", "Algo ?")
+    ver = f" v{st.ea_version}" if st.ea_version else ""
+    if age > config.EA_STALE_SECONDS:
+        ago = f"{age / 60:.0f} min" if age < 3600 else f"{age / 3600:.1f} t"
+        return f"EA{ver}: 🔴 ikke sett på {ago}"
+    return f"EA{ver}: 🟢 {where} {algo}".replace("  ", " ")
+
+
+def account_text(acc: registry.Account) -> str:
+    st = guards.get_state(acc.id)
+    lv = guards.levels(acc, st)
+    block = guards.account_block(acc)
+    head = f"🏦 <b>{html.escape(acc.name)}</b> ({acc.id}{', ' + acc.login if acc.login else ''})"
+    lines = [head, ("Handel: PÅ ✅" if not block else f"Handel: ⛔ {html.escape(block)}"), _ea_line(st)]
+    if st and st.login and acc.login and st.login != acc.login:
+        lines.append(f"⚠️ EA kjører på feil konto ({st.login})")
+    if st and st.balance is not None:
+        lines.append(f"Balanse {_money(st.balance)} | Equity {_money(lv.equity)} | Åpne {st.open_positions or 0}")
+    if lv.day_pnl is not None:
+        pct = f" ({lv.day_pnl / lv.initial * 100:+.2f} %)" if lv.initial else ""
+        lines.append(f"I dag: {_money(lv.day_pnl, True)} ${pct}")
+    g = acc.guards
+    if g.daily_loss_pct is not None:
+        lines.append(f"Dagstap: {lv.day_loss_pct:.2f} % av {g.daily_loss_pct:g} % "
+                     f"(stopp {g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else
+                     f"Dagstap: {lv.day_loss_pct:.2f} % av {g.daily_loss_pct:g} %")
+    if g.max_loss_pct is not None:
+        tot = f"{lv.total_pnl:+.0f} $, " if lv.total_pnl is not None else ""
+        lines.append(f"Totalt: {tot}tap {lv.total_loss_pct:.2f} % av {g.max_loss_pct:g} %")
+    for strat in registry.get().strategies_for(acc.id):
+        lines.append(strategy_line(strat, acc))
+    return "\n".join(lines)
+
+
+def strategy_line(strat: registry.Strategy, acc: registry.Account) -> str:
+    why = guards.strategy_block(strat, acc)
+    trades, losses, pnl = guards.strategy_counts(strat, acc)
+    state = "✅" if not why else f"⛔ {html.escape(why)}"
+    cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
+    return f" • <b>{html.escape(strat.name)}</b> ({strat.id}) {state}\n   i dag: {trades} trades, {losses}{cap} tap, {_money(pnl, True)} $"
+
+
+def status_text(target: str | None = None) -> str:
+    reg = registry.get()
+    if target:
+        acc = reg.account(target)
+        if not acc:
+            strat = reg.strategy(target)
+            if not strat:
+                return f"Fant ingen konto eller strategi «{html.escape(target)}». Se /strategier."
+            acc = reg.account(strat.account_id)
+        return account_text(acc)
+    lines = []
+    if not config.EXECUTION_ENABLED:
+        lines.append("⛔ EXECUTION_ENABLED er AV i Render: ingen ordre sendes\n")
+    elif guards.is_paused("all"):
+        lines.append("⛔ ALT ER PAUSET (/resume alle)\n")
+    lines += [account_text(a) for a in reg.accounts.values()]
+    return "\n\n".join(lines) if lines else "Ingen kontoer i strategies.yaml."
+
+
+def pnl_rows(start: datetime, end: datetime) -> dict[str, tuple[int, int, int, float]]:
+    """{strategi: (trades lukket, vinn, tap, sum USD)}."""
+    with SessionLocal() as s:
+        rows = (s.query(Signal.strategy_id, func.count(Signal.id),
+                        func.sum(func.coalesce(Signal.close_profit, 0.0)))
+                .filter(Signal.closed_at >= start, Signal.closed_at < end, Signal.strategy_id.isnot(None))
+                .group_by(Signal.strategy_id).all())
+        out = {}
+        for sid, n, total in rows:
+            q = s.query(Signal).filter(Signal.strategy_id == sid, Signal.closed_at >= start, Signal.closed_at < end)
+            wins = q.filter(Signal.close_profit > 0).count()
+            losses = q.filter(Signal.close_profit < 0).count()
+            out[sid] = (n, wins, losses, float(total or 0))
+    return out
+
+
+def pnl_text() -> str:
+    reg = registry.get()
+    now = datetime.now(timezone.utc)
+    today0 = datetime.now(OSLO).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    periods = [("I dag", today0), ("7 dager", now - timedelta(days=7)), ("30 dager", now - timedelta(days=30))]
+    data = {label: pnl_rows(start, now + timedelta(seconds=1)) for label, start in periods}
+    lines = ["📊 <b>Resultat per strategi</b> (lukkede trades)"]
+    for strat in reg.strategies.values():
+        acc = reg.account(strat.account_id)
+        lines.append(f"\n<b>{html.escape(strat.name)}</b> · {html.escape(acc.name)}")
+        for label, _ in periods:
+            n, w, l, total = data[label].get(strat.id, (0, 0, 0, 0.0))
+            lines.append(f"  {label}: {_money(total, True)} $  ({n} trades, {w}V/{l}T)")
+    return "\n".join(lines)
+
+
+def strategies_text() -> str:
+    reg = registry.get()
+    lines = ["⚙️ <b>Oppsett</b> (strategies.yaml)"]
+    for acc in reg.accounts.values():
+        g = acc.guards
+        lim = (f", grenser {g.daily_loss_pct:g} %/dag, {g.max_loss_pct:g} % totalt"
+               if g.daily_loss_pct is not None and g.max_loss_pct is not None else "")
+        syms = ", ".join(f"{k}→{v}" for k, v in acc.symbols.items())
+        lines.append(f"\n🏦 <b>{html.escape(acc.name)}</b> ({acc.id}) login {acc.login or '-'}{lim}\n   {html.escape(syms)}")
+        for s in reg.strategies_for(acc.id):
+            risk = f"{s.risk_pct:g} %" if s.risk_pct is not None else f"{s.risk_usd:g} $"
+            on = "PÅ" if s.enabled else "AV"
+            extra = f", maks {s.max_losses_per_day} tap/dag" if s.max_losses_per_day else ""
+            lines.append(f" • <b>{html.escape(s.name)}</b> ({s.id}) {on}, {s.mode}: risiko {risk}, 1:{s.rr:g}, "
+                         f"SL {s.sl_mode}, magic {s.magic}{extra}")
+    return "\n".join(lines)
+
+
+def daily_summary_text() -> str:
+    reg = registry.get()
+    lines = [f"🗓 <b>Dagsrapport {datetime.now(OSLO).strftime('%d.%m.%Y')}</b>"]
+    for acc in reg.accounts.values():
+        st = guards.get_state(acc.id)
+        lv = guards.levels(acc, st)
+        day = f"{_money(lv.day_pnl, True)} $" if lv.day_pnl is not None else "-"
+        tot = f"{_money(lv.total_pnl, True)} $" if lv.total_pnl is not None else "-"
+        lines.append(f"\n🏦 <b>{html.escape(acc.name)}</b>: i dag {day}, totalt {tot}, "
+                     f"equity {_money(lv.equity)}")
+        if acc.guards.daily_loss_pct is not None:
+            lines.append(f"   Dagstap brukt: {lv.day_loss_pct:.2f} / {acc.guards.daily_loss_pct:g} %  ·  "
+                         f"totalt {lv.total_loss_pct:.2f} / {acc.guards.max_loss_pct or 0:g} %")
+        for strat in reg.strategies_for(acc.id):
+            trades, losses, pnl = guards.strategy_counts(strat, acc)
+            lines.append(f"   • {html.escape(strat.name)}: {trades} trades, {losses} tap, {_money(pnl, True)} $")
+    return "\n".join(lines)
+
+
+async def daily_summary_loop() -> None:
+    """Sender dagsrapporten én gang per dag kl. DAILY_SUMMARY_TIME (norsk tid)."""
+    if not config.DAILY_SUMMARY_TIME:
+        return
+    try:
+        hh, mm = (int(x) for x in config.DAILY_SUMMARY_TIME.split(":"))
+    except ValueError:
+        log.warning("Ugyldig DAILY_SUMMARY_TIME=%s", config.DAILY_SUMMARY_TIME)
+        return
+    while True:
+        try:
+            now = datetime.now(OSLO)
+            key = f"daily_summary:{now.date().isoformat()}"
+            if (now.hour, now.minute) >= (hh, mm) and get_setting(key) != "1":
+                set_setting(key, "1")
+                await send(daily_summary_text(), parse_mode="HTML")
+        except Exception:
+            log.exception("Dagsrapport feilet")
+        await asyncio.sleep(60)
+
+
+# ---------------- kommandoer ----------------
 
 async def handle_update(update: dict) -> None:
     if "callback_query" in update:
@@ -159,117 +344,102 @@ async def handle_update(update: dict) -> None:
         await _handle_message(update["message"])
 
 
+def _set_pause(target: str, value: bool) -> str:
+    reg = registry.get()
+    word = "PAUSET ⛔" if value else "STARTET ✅"
+    if target in ("alle", "all", ""):
+        guards.set_paused("all", "", value)
+        if not value:
+            for acc in reg.accounts.values():
+                guards.set_paused("acc", acc.id, False)
+            for s in reg.strategies.values():
+                guards.set_paused("strat", s.id, False)
+        return f"All handel {word}"
+    if acc := reg.account(target):
+        guards.set_paused("acc", acc.id, value)
+        if not value:
+            with SessionLocal() as s:
+                st = s.get(AccountState, acc.id)
+                if st and (st.halted_max or st.halted_day):
+                    st.halted_max, st.halted_day = False, None
+                    s.commit()
+        return f"Konto {acc.name} ({acc.id}) {word}"
+    if strat := reg.strategy(target):
+        guards.set_paused("strat", strat.id, value)
+        return f"Strategi {strat.name} ({strat.id}) {word}"
+    return f"Fant ingen konto eller strategi «{target}». Se /strategier."
+
+
+async def _reply(chat_id: str, text: str, html_mode: bool = False) -> None:
+    extra = {"parse_mode": "HTML"} if html_mode else {}
+    await call("sendMessage", chat_id=chat_id, text=text[:4000], **extra)
+
+
 async def _handle_message(msg: dict) -> None:
     chat_id = str(msg.get("chat", {}).get("id", ""))
     text = (msg.get("text") or "").strip()
     owner = owner_chat_id()
+    parts = text.split()
+    cmd = parts[0].split("@")[0].lower() if parts else ""
+    arg = parts[1].lower() if len(parts) > 1 else ""
 
-    if text.startswith("/start"):
+    if cmd == "/start":
         if not owner:
             set_setting("telegram_owner_chat_id", chat_id)
-            await call("sendMessage", chat_id=chat_id,
-                       text=f"✅ Du er registrert som eier av SMT-boten.\nChat-ID: {chat_id}\n"
-                            "Nye TradingView-signaler kommer hit med APPROVE/REJECT.")
+            await _reply(chat_id, f"✅ Du er registrert som eier av boten.\nChat-ID: {chat_id}\n\n{HELP}")
             log.info("Telegram-eier registrert: %s", chat_id)
         elif owner == chat_id:
-            await call("sendMessage", chat_id=chat_id, text="Boten er aktiv. Du er eier.\n/siste - siste signaler\n/status - handel og MT5-konto\n/stopp - nødstopp\n/handel_paa - start handel igjen")
+            await _reply(chat_id, f"Boten er aktiv. Du er eier.\n\n{HELP}")
         else:
             log.warning("Ukjent chat %s proevde /start", chat_id)
-            await call("sendMessage", chat_id=chat_id, text="Ingen tilgang.")
+            await _reply(chat_id, "Ingen tilgang.")
         return
 
     if owner != chat_id:
         return
 
-    if text.startswith("/stopp"):
-        executor.set_paused(True)
-        await call("sendMessage", chat_id=chat_id,
-                   text="⛔ Handel PAUSET. Ingen nye ordre sendes. Åpne posisjoner beholder sin SL/TP.\n"
-                        "Skriv /handel_paa for å starte igjen.")
-        return
-
-    if text.startswith("/handel_paa"):
-        executor.set_paused(False)
-        ok, why = executor.state()
-        await call("sendMessage", chat_id=chat_id, text=f"Handel: {why}\n{mode_text()}")
-        return
-
-    if text.startswith("/status"):
-        ok, why = executor.state()
-        handel = "PÅ ✅" if ok else f"⛔ {why}"
-        modus = "🤖 Automatisk" if config.AUTO_TRADE else "✋ Manuell (APPROVE)"
-        lines = [f"Handel: {handel}", f"Modus: {modus}", f"Strategi: {config.STRATEGY}", ""]
-        if config.TEST_IGNORE_TREND_1M:
-            lines.insert(-1, "🧪 Test 1M: PÅ (trendfilter av for 1M-signaler)")
-            with SessionLocal() as db_s:
-                last = (db_s.query(Signal).filter(Signal.indicator.ilike("%1M_TEST%"))
-                        .order_by(Signal.id.desc()).first())
-            if last:
-                res = {"FILLED": "tatt ✅", "QUEUED": "i kø", "SENDING": "sendes", "SKIPPED": "hoppet over",
-                       "FAILED": "feilet ⚠️", "NEW": "ny", "INFO": "kun info", "APPROVED": "godkjent"}.get(
-                    last.exec_status or last.status or "", last.exec_status or last.status or "-")
-                lines.insert(-1, f"   Siste test: #{last.id} {last.signal or ''} {oslo(last.received_at, '%d.%m %H:%M')} ({res})")
-            else:
-                lines.insert(-1, "   Ingen 1M-testsignaler mottatt ennå")
-        if executor.ea_mode() and config.RISK_USD > 0:
-            lines += [f"Risiko: {config.RISK_USD:g} $ → Mål: {config.RISK_USD * config.RISK_REWARD:g} $ "
-                      f"(1:{config.RISK_REWARD:g})",
-                      "SL: under SMT-low / over SMT-high, pluss",
-                      *[f"   {sym}: {config.sl_buffer(sym):g} pkt" for sym in config.ALLOWED_SYMBOLS],
-                      "Lot: regnes ut automatisk"]
+    if cmd in ("/hjelp", "/help"):
+        await _reply(chat_id, HELP)
+    elif cmd == "/status":
+        await _reply(chat_id, status_text(arg or None), True)
+    elif cmd == "/pnl":
+        await _reply(chat_id, pnl_text(), True)
+    elif cmd in ("/strategier", "/oppsett"):
+        await _reply(chat_id, strategies_text(), True)
+    elif cmd in ("/pause", "/stopp"):
+        if cmd == "/pause" and not arg:
+            await _reply(chat_id, "Skriv /pause <strategi|konto|alle>, f.eks. /pause x1r")
+            return
+        res = _set_pause(arg if cmd == "/pause" else "alle", True)
+        await _reply(chat_id, res + "\nÅpne posisjoner beholder SL/TP.")
+    elif cmd in ("/resume", "/handel_paa"):
+        if cmd == "/resume" and not arg:
+            await _reply(chat_id, "Skriv /resume <strategi|konto|alle>, f.eks. /resume x1r")
+            return
+        await _reply(chat_id, _set_pause(arg if cmd == "/resume" else "alle", False))
+    elif cmd == "/lukk":
+        acc = registry.get().account(arg)
+        if not acc:
+            await _reply(chat_id, "Skriv /lukk <konto> ja, f.eks. /lukk ftmo1 ja")
+        elif len(parts) < 3 or parts[2].lower() != "ja":
+            await _reply(chat_id, f"Dette lukker ALLE posisjoner på {acc.name}. Skriv /lukk {acc.id} ja for å bekrefte.")
         else:
-            lines += [f"Lot: {config.TRADE_LOT:g}",
-                      f"SL: {config.STOP_LOSS_PCT:g} %  |  TP: {config.TAKE_PROFIT_PCT:g} %"]
-        lines += ["", f"Symboler: {', '.join(config.ALLOWED_SYMBOLS)}",
-                  f"Maks åpne: {config.MAX_OPEN_POSITIONS}", ""]
-        if executor.ea_mode():
-            from app import ea_bridge
-            seen = ea_bridge.last_seen_seconds()
-            if seen is None:
-                lines.append("MT5-EA: 🔴 aldri sett")
-            elif seen < 60:
-                lines.append(f"MT5-EA: 🟢 ({seen:.0f} sek siden)")
-            else:
-                ago = f"{seen / 60:.0f} min" if seen < 3600 else f"{seen / 3600:.1f} t"
-                lines.append(f"MT5-EA: 🔴 ({ago} siden)")
-            terms = ea_bridge.terminals()
-            if terms:
-                for where, label in (("vps", "VPS"), ("pc", "PC")):
-                    if where not in terms:
-                        continue
-                    algo, ago = terms[where]
-                    if ago > 120:
-                        if where == "pc":
-                            continue  # PC-en er av: helt greit
-                        lines.append(f"Algo Trading ({label}): 🔴 EA ikke sett på {ago / 60:.0f} min")
-                    else:
-                        lines.append(f"Algo Trading ({label}): " + ("PÅ ✅" if algo == "1" else "AV ❌"))
-                if "vps" not in terms or terms["vps"][1] > 120:
-                    lines.append("⚠️ Ingen EA på VPS-en svarer")
-            else:
-                algo = ea_bridge.algo_state()
-                lines.append({"1": "Algo Trading: PÅ ✅", "0": "Algo Trading: AV ❌"}.get(
-                    algo or "", "Algo Trading: ukjent") + " (oppdater EA til v1.32 for VPS/PC)")
-        elif executor.configured():
-            try:
-                acc = await executor.account_info()
-                pos = await executor.open_positions()
-                lines.append(f"MT5: {acc.get('balance')} {acc.get('currency', '')}  |  Åpne: {len(pos)}")
-            except Exception as e:
-                lines.append(f"MT5: 🔴 ingen kontakt ({e})"[:200])
-        await call("sendMessage", chat_id=chat_id, text="\n".join(lines).strip())
-        return
-
-    if text.startswith("/siste"):
+            guards.request_flatten(acc)
+            await _reply(chat_id, f"🚨 {acc.name}: EA-en lukker alle posisjoner ved neste kontakt (innen sekunder).")
+    elif cmd == "/siste":
         with SessionLocal() as s:
-            rows = s.query(Signal).order_by(Signal.id.desc()).limit(5).all()
+            q = s.query(Signal)
+            if arg:
+                q = q.filter(Signal.strategy_id == arg)
+            rows = q.order_by(Signal.id.desc()).limit(8).all()
         if not rows:
             body = "Ingen signaler enda."
         else:
             body = "\n".join(
-                f"#{r.id} {oslo(r.received_at, '%d.%m %H:%M')} {r.instrument} {r.signal} "
-                f"{_fmt_price(r.price)} [{r.status}]" for r in rows)
-        await call("sendMessage", chat_id=chat_id, text=body)
+                f"#{r.id} {oslo(r.received_at, '%d.%m %H:%M')} {r.strategy_id or '?'} {r.signal} "
+                f"{r.event or ''} {_fmt_price(r.price)} [{r.exec_status or r.status}]".replace("  ", " ")
+                for r in rows)
+        await _reply(chat_id, body)
 
 
 async def _handle_callback(cq: dict) -> None:
@@ -289,8 +459,7 @@ async def _handle_callback(cq: dict) -> None:
             await call("answerCallbackQuery", callback_query_id=cq["id"], text="Fant ikke signalet")
             return
         if sig.status != "NEW":
-            await call("answerCallbackQuery", callback_query_id=cq["id"],
-                       text=f"Allerede {sig.status}")
+            await call("answerCallbackQuery", callback_query_id=cq["id"], text=f"Allerede {sig.status}")
             return
         sig.status = "APPROVED" if action == "approve" else "REJECTED"
         sig.decided_at = datetime.now(timezone.utc)
@@ -303,20 +472,6 @@ async def _handle_callback(cq: dict) -> None:
         approved = sig.status == "APPROVED"
 
     if approved:
-        task = asyncio.create_task(_execute_and_report(sig_id, chat_id, cq["message"]["message_id"]))
+        task = asyncio.create_task(_queue_and_report(sig_id, cq["message"]["message_id"]))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
-
-
-async def _execute_and_report(sig_id: int, chat_id: str, reply_to: int | None) -> None:
-    try:
-        text = await executor.execute_signal(sig_id)
-    except Exception as e:
-        log.exception("Ordre for #%s krasjet", sig_id)
-        text = f"⚠️ Ordre for #{sig_id} feilet: {e}"[:400]
-    with SessionLocal() as s:
-        sig = s.get(Signal, sig_id)
-        if sig and sig.exec_status == "QUEUED":
-            return  # EA-en henter ordren; resultatet meldes naar den er utfoert
-    extra = {"reply_to_message_id": reply_to} if reply_to else {}
-    await call("sendMessage", chat_id=chat_id, text=text, **extra)

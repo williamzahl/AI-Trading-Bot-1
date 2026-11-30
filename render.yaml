@@ -20,14 +20,15 @@ services:
         value: "on"
       - key: TELEGRAM_BOT_TOKEN
         sync: false
-      # Ordre til MT5 via MetaApi.cloud. Ingenting sendes foer EXECUTION_ENABLED=on
-      # settes i Render. Standardverdier (lot, SL/TP osv.) ligger i app/config.py.
-      - key: METAAPI_TOKEN
+      # Noedstopp for alle kontoer: ingen ordre foer denne er "on"
+      - key: EXECUTION_ENABLED
         sync: false
-      - key: METAAPI_ACCOUNT_ID
-        sync: false
-      - key: MT5_EA_KEY
-        sync: false
+      # Én EA-noekkel per konto (navnet staar som ea_key_env i strategies.yaml).
+      # Render lager en tilfeldig verdi; kopier den inn i EA-en (InpKey) paa den kontoen.
+      - key: EA_KEY_FTMO1
+        generateValue: true
+      - key: DAILY_SUMMARY_TIME
+        value: "23:00"
 
 databases:
   - name: smt-db

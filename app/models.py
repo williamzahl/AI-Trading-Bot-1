@@ -1,7 +1,7 @@
 """Databasetabeller."""
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Float, Integer, String
+from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -42,10 +42,20 @@ class Signal(Base):
     close_profit: Mapped[float | None] = mapped_column(Float)
     close_reason: Mapped[str | None] = mapped_column(String(32))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Ruting (strategies.yaml)
+    strategy_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    account_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    event: Mapped[str | None] = mapped_column(String(32))
+    mt5_symbol: Mapped[str | None] = mapped_column(String(32))
+    magic: Mapped[int | None] = mapped_column(Integer)
+    exec_risk: Mapped[float | None] = mapped_column(Float)  # risiko i USD (planlagt, saa faktisk)
 
     def to_dict(self) -> dict:
         return {
             "id": self.id,
+            "strategy_id": self.strategy_id,
+            "account_id": self.account_id,
+            "event": self.event,
             "received_at": self.received_at.isoformat() if self.received_at else None,
             "instrument": self.instrument,
             "indicator": self.indicator,
@@ -75,3 +85,27 @@ class Setting(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(String(512))
+
+
+class AccountState(Base):
+    """Siste tilstand per konto, meldt av EA-en hvert par sekund."""
+    __tablename__ = "account_state"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)  # konto-id fra strategies.yaml
+    login: Mapped[str | None] = mapped_column(String(32))
+    balance: Mapped[float | None] = mapped_column(Float)
+    equity: Mapped[float | None] = mapped_column(Float)
+    open_positions: Mapped[int | None] = mapped_column(Integer)
+    initial_balance: Mapped[float | None] = mapped_column(Float)
+    day_key: Mapped[str | None] = mapped_column(String(16))
+    day_start_balance: Mapped[float | None] = mapped_column(Float)
+    last_poll: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    algo: Mapped[str | None] = mapped_column(String(1))
+    vps: Mapped[str | None] = mapped_column(String(1))
+    ea_version: Mapped[str | None] = mapped_column(String(16))
+    # Risikovakter: stoppet for dagen (day_key) / stoppet til /resume (maks tap)
+    halted_day: Mapped[str | None] = mapped_column(String(16))
+    halted_max: Mapped[bool] = mapped_column(Boolean, default=False)
+    halt_reason: Mapped[str | None] = mapped_column(String(256))
+    flatten_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    login_warned: Mapped[bool] = mapped_column(Boolean, default=False)

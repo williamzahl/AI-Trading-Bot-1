@@ -1,74 +1,100 @@
-# SMT Bot
+# SMT Bot: flere kontoer, flere strategier
 
-Webhook-mottaker for TradingView-varsler. Kjoerer paa Render (Oregon) med PostgreSQL.
+TradingView → Render (FastAPI + PostgreSQL) → én EA per MT5-konto. Telegram for varsler og styring.
 
-## Endepunkter
-- `GET /health` - sjekker at tjenesten og databasen lever
-- `POST /webhook/tradingview` - tar imot JSON fra TradingView
-- `GET /signals?key=<WEBHOOK_SECRET>` - viser siste lagrede signaler
-- `POST /telegram/webhook` - tar imot knappetrykk og kommandoer fra Telegram
-
-## Telegram
-Med `AUTO_TRADE=on` (standard) handles trend-signaler automatisk, uten knapper. Telegram
-varsler: signal mottatt, trade tatt eller hoppet over (med grunn), entry/SL/TP, og
-resultatet naar traden lukkes. Sett `AUTO_TRADE=off` for aa faa APPROVE/REJECT tilbake.
-
-Sett `TELEGRAM_BOT_TOKEN` i Render. Foerste chat som sender `/start` til boten blir eier
-(eller sett `TELEGRAM_CHAT_ID`). Hvert signal sendes dit med APPROVE/REJECT; valget lagres
-i `status` og `decided_at`. `/siste` viser de 5 siste signalene.
-
-## Ordre til MetaTrader 5 (MetaApi.cloud)
-Naar du trykker APPROVE i Telegram sendes en markedsordre til MT5-kontoen via
-MetaApi.cloud, og resultatet kommer som svar i Telegram. Alt kjoerer i skyen.
-
-| Miljoevariabel | Standard | Betydning |
-|---|---|---|
-| `EXECUTION_ENABLED` | `off` | Noedstopp. Maa vaere `on` for at noe sendes |
-| `METAAPI_TOKEN` | - | API-token fra metaapi.cloud (hemmelig) |
-| `METAAPI_ACCOUNT_ID` | - | Konto-ID fra metaapi.cloud |
-| `METAAPI_REGION` | auto | Settes bare hvis auto-oppslag feiler |
-| `TRADE_LOT` | `0.1` | Fast lot per ordre |
-| `STOP_LOSS_PCT` | `0.25` | SL-avstand i % av prisen |
-| `TAKE_PROFIT_PCT` | `0.5` | TP-avstand i % av prisen |
-| `MAX_OPEN_POSITIONS` | `1` | Ingen ny ordre hvis flere er aapne |
-| `MAX_SIGNAL_AGE_MIN` | `15` | Ingen ordre paa gamle signaler |
-| `ALLOWED_SYMBOLS` | `NAS100,US500` | Kun disse handles |
-| `MT5_SYMBOL_SUFFIX` | tom | F.eks. `.a` hvis megleren bruker suffiks |
-
-Telegram: `/status` (konto og posisjoner), `/stopp` (pause), `/handel_paa`.
-
-## Alternativ: EA paa MetaQuotes VPS (`EXECUTION_MODE=ea`)
-I stedet for MetaApi kan MT5 selv hente ordrene. EA-en `mt5/SMT_Render_Bridge.mq5`
-spoer `GET /mt5/next?key=<MT5_EA_KEY>` hvert 3. sekund, utfoerer ordren med SL/TP og
-melder svaret til `POST /mt5/result`. Svaret kommer i Telegram. Kjoer MT5 med EA-en paa
-MetaQuotes VPS (Navigator > VPS), saa trengs ikke PC-en.
-
-| Miljoevariabel | Betydning |
-|---|---|
-| `EXECUTION_MODE` | `metaapi` (standard) eller `ea` |
-| `MT5_EA_KEY` | Egen hemmelig noekkel som limes inn i EA-en |
-
-`/status` i Telegram viser naar EA-en sist kontaktet Render.
-
-## JSON-format fra TradingView
-```json
-{
-  "secret": "<WEBHOOK_SECRET>",
-  "instrument": "{{ticker}}",
-  "indicator": "SMT-test",
-  "signal": "BUY",
-  "price": "{{close}}",
-  "timeframe": "{{interval}}",
-  "time": "{{timenow}}"
-}
+```
+TradingView-varsel ("strategy": "SMT-X1R", "event": "entry")
+        │
+        ▼
+Render: finner strategien i strategies.yaml → konto → sjekker risikovakter → kø
+        │                                    │
+        ▼                                    ▼
+EA på FTMO-terminalen (EA_KEY_FTMO1)       Telegram [SMT-X1R · FTMO 50k]
+  henter bare ordre for sin konto
+  melder balanse / equity / posisjoner hvert 3. sek
 ```
 
-## Struktur
-- `app/main.py` - API og sikkerhet (secret, IP-allowlist)
-- `app/signals.py` - signalbehandling og lagring
-- `app/telegram_bot.py` - Telegram-varsler og APPROVE/REJECT
-- `app/executor.py` - sender godkjente signaler som ordre til MT5 via MetaApi
-- `app/ea_bridge.py` + `mt5/SMT_Render_Bridge.mq5` - alternativ: EA i MT5 henter ordrene
-- `app/models.py` - databasetabeller
-- `app/db.py`, `app/config.py` - oppsett
-- `render.yaml` - oppretter web-tjeneste og database paa Render
+## Alt styres fra `strategies.yaml`
+
+| Hva | Hvor |
+|---|---|
+| Konto: navn, MT5-login, startbalanse, tidssone for "i dag" | `accounts.<id>` |
+| Symbolkart (TradingView-navn → MT5-navn, f.eks. NAS100 → US100.cash) | `accounts.<id>.symbols` |
+| Prop-firm-grenser og egne stoppgrenser | `accounts.<id>.guards` |
+| Strategi: konto, navn fra TradingView, risiko, RR, SL-modus, magic, maks tap/dag | `strategies.<id>` |
+
+**Ny strategi/konto** = kopier malen nederst i fila, gi nye id-er, nytt `magic`, ny `ea_key_env`.
+Legg til miljøvariabelen med EA-nøkkelen i Render. Ingen kodeendring.
+Fila sjekkes ved oppstart; er noe feil (ukjent konto, dobbelt magic, symbol som mangler i
+symbolkartet …) stopper deployen med en tydelig feilmelding, og forrige versjon kjører videre.
+
+### Risikovakter (per konto, i % av startbalansen)
+- `stop_daily_pct`: ingen nye ordre resten av dagen (FTMO: dagen starter midnatt Praha-tid).
+- `stop_max_pct`: ingen nye ordre før `/resume <konto>`.
+- `flatten_daily_pct` / `flatten_max_pct`: EA-en lukker alle posisjoner.
+- Før hver ordre: risikoen må få plass innenfor stoppgrensen, medregnet risiko i åpne handler.
+- Per strategi: `max_losses_per_day`, `max_trades_per_day`, `max_open`.
+- Per konto: `max_open_positions` (teller også manuelle posisjoner EA-en ser).
+
+### Hvilke varsler blir ordre?
+Bare varsler som (1) tilhører en strategi i fila, (2) er BUY/SELL, (3) har en `event` i
+`entry_events` (X1R: bare `entry`) og (4) går mot trend bare hvis `require_trend` er av.
+Exit-, flytt-SL- og ukjente varsler lagres som info og blir aldri nye ordre.
+
+## Telegram
+| Kommando | |
+|---|---|
+| `/status` | Alle kontoer: EA online, Algo, balanse/equity, dagstap mot grense, strategier |
+| `/status <id>` | Én konto eller strategi |
+| `/pnl` | Resultat per strategi i dag, 7 og 30 dager |
+| `/strategier` | Oppsettet fra `strategies.yaml` |
+| `/siste [strategi]` | Siste signaler |
+| `/pause <strategi\|konto\|alle>` | Stopp nye ordre (`/stopp` = alle) |
+| `/resume <strategi\|konto\|alle>` | Start igjen, opphever også kontostopp (`/handel_paa` = alle) |
+| `/lukk <konto> ja` | Lukk alle posisjoner på kontoen |
+
+Dagsrapport sendes kl. `DAILY_SUMMARY_TIME` (norsk tid, standard 23:00).
+
+## Miljøvariabler i Render
+| Variabel | |
+|---|---|
+| `WEBHOOK_SECRET` | Nøkkel i TradingView-URL-en (`?key=...`) |
+| `EXECUTION_ENABLED` | `on` = ordre sendes. Nødstopp for alt |
+| `EA_KEY_FTMO1` (osv.) | Én nøkkel per konto, samme som `InpKey` i EA-en på den kontoen |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram |
+| `DAILY_SUMMARY_TIME` | `HH:MM`, tom = ingen dagsrapport |
+
+## Oppsett av en ny konto i MT5 (f.eks. FTMO)
+1. Installer en **egen** MT5 for kontoen (egen mappe), f.eks. FTMOs MT5-installer, eller kopier
+   MT5-mappen og start med `terminal64.exe /portable`. Én terminal kan bare være logget inn på én
+   konto om gangen, så hver konto trenger sin egen terminal.
+2. Logg inn på kontoen (FTMO: login 1515452918, server FTMO-Demo).
+3. Tools → Options → Expert Advisors: huk av *Allow algorithmic trading* og
+   *Allow WebRequest for listed URL*, legg til Render-adressen.
+4. Kopier `mt5/SMT_Render_Bridge.mq5` (v2.00) til `MQL5/Experts`, kompiler, dra den på et
+   US100.cash-chart. `InpKey` = verdien av `EA_KEY_FTMO1` fra Render.
+5. Skriv `/status` i Telegram: kontoen skal vise `EA v2.00: 🟢` og riktig balanse.
+   Kjører EA-en på feil konto (annet login enn i fila), får den ingen ordre og du får varsel.
+
+## TradingView-varsel (SMT-X1R)
+Alert på `SMT-X1R` med *Any alert() function call*. Webhook-URL:
+`https://<render-adresse>/webhook/tradingview?key=<WEBHOOK_SECRET>`.
+Indikatoren sender selv JSON med `"strategy":"SMT-X1R"`, `"event":"entry"` og `smt_level`
+(SL-nivået inkludert buffer). Alternativt kan strategien velges i URL-en med `&strategy=x1r`.
+
+## Endepunkter
+- `POST /webhook/tradingview` – TradingView
+- `GET /mt5/next`, `POST /mt5/result`, `POST /mt5/closed` – EA-ene
+- `GET /accounts?key=<WEBHOOK_SECRET>` – kontoer, risikostatus og strategier som JSON
+- `GET /signals?key=<WEBHOOK_SECRET>` – siste signaler
+- `GET /health`, `POST /telegram/webhook`, `GET /telegram/status`, `GET /telegram/reset`
+
+## Kode
+- `strategies.yaml` – kontoer og strategier
+- `app/registry.py` – leser og validerer `strategies.yaml`
+- `app/signals.py` – lagrer varsler og knytter dem til strategi
+- `app/guards.py` – risikovakter per konto og strategi
+- `app/executor.py` – sjekker og legger ordre i kø for riktig konto
+- `app/ea_bridge.py` + `mt5/SMT_Render_Bridge.mq5` – EA-ene
+- `app/telegram_bot.py` – varsler, kommandoer, dagsrapport
+- `tests/` – `pip install pytest && pytest`
