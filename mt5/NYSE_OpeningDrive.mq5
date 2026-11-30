@@ -151,10 +151,10 @@ void OnClosedBar(datetime bt)
       if(m != openMin) { if(m > openMin) g_state = 3; return; }
       datetime a = SrvAtNYMin(bt, openMin - InpRangeMin), b = SrvAtNYMin(bt, openMin);
       if(!RangeOf(InpSymNas, a, b, g_rH, g_rL, g_n0) || !RangeOf(InpSymSpx, a, b, g_sH, g_sL, g_s0))
-        { Say("Ingen handel i dag: mangler premarket-data"); g_state = 3; return; }
+        { Log("Ingen handel i dag: mangler premarket-data"); g_state = 3; return; }
       if(PositionsForMagic() > 0) { g_state = 3; return; }
       g_state = 1;
-      Say(StringFormat("Range klar: NAS %.1f-%.1f, US500 %.1f-%.1f. Venter paa sweep.", g_rL, g_rH, g_sL, g_sH));
+      Log(StringFormat("Range klar: NAS %.1f-%.1f, US500 %.1f-%.1f. Venter paa sweep.", g_rL, g_rH, g_sL, g_sH));
      }
 
    int idx = m - openMin;
@@ -163,15 +163,15 @@ void OnClosedBar(datetime bt)
 
    if(g_state == 1)
      {
-      if(idx >= InpBreakWindow) { g_state = 3; Say("Ingen handel i dag: ingen sweep av range innen vinduet"); return; }
+      if(idx >= InpBreakWindow) { g_state = 3; Log("Ingen handel i dag: ingen sweep av range innen vinduet"); return; }
       bool up = r.high > g_rH, dn = r.low < g_rL;
-      if(up && dn) { g_state = 3; Say("Ingen handel i dag: begge sider av range tatt i samme candle"); return; }
+      if(up && dn) { g_state = 3; Log("Ingen handel i dag: begge sider av range tatt i samme candle"); return; }
       if(!up && !dn) return;
       g_side = up ? 1 : -1; g_k = idx; g_state = 2;
      }
    if(g_state == 2)
      {
-      if(idx > g_k + InpConfirmWait) { g_state = 3; Say("Ingen handel i dag: ingen close utenfor range"); return; }
+      if(idx > g_k + InpConfirmWait) { g_state = 3; Log("Ingen handel i dag: ingen close utenfor range"); return; }
       bool ok = g_side > 0 ? r.close > g_rH : r.close < g_rL;
       if(!ok) return;
       g_state = 3;
@@ -190,13 +190,13 @@ void TryEnter(datetime bt, double nasClose)
          MqlRates u;
          if(!BarAt(InpSymSpx, SrvAtNYMin(bt, 570 + i), u)) continue;
          if((d > 0 && u.high > g_sH) || (d < 0 && u.low < g_sL))
-           { Say("Ingen handel i dag: US500 broet range foer NAS"); return; }
+           { Log("Ingen handel i dag: US500 broet range foer NAS"); return; }
         }
    // regel 2: relativ styrke
    MqlRates s;
-   if(!BarAt(InpSymSpx, bt, s)) { Say("Ingen handel i dag: mangler US500-bar"); return; }
+   if(!BarAt(InpSymSpx, bt, s)) { Log("Ingen handel i dag: mangler US500-bar"); return; }
    double rs = d * ((nasClose / g_n0 - 1.0) - (s.close / g_s0 - 1.0)) * 1e4;
-   if(rs <= InpMinRS_bp) { Say(StringFormat("Ingen handel i dag: NAS ikke sterk nok mot US500 (%.1f bp)", rs)); return; }
+   if(rs <= InpMinRS_bp) { Log(StringFormat("Ingen handel i dag: NAS ikke sterk nok mot US500 (%.1f bp)", rs)); return; }
 
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double peak = MathMax(GlobalVariableGet(GV_PEAK), bal); GlobalVariableSet(GV_PEAK, peak);
@@ -207,19 +207,19 @@ void TryEnter(datetime bt, double nasClose)
    if(InpDDHalvePct > 0 && bal < peak * (1.0 - InpDDHalvePct / 100.0))
      {
       riskPct *= 0.5;
-      Say(StringFormat("Risiko halvert til %.2f %%: balansen er over %.1f %% under toppen.", riskPct, InpDDHalvePct));
+      Log(StringFormat("Risiko halvert til %.2f %%: balansen er over %.1f %% under toppen.", riskPct, InpDDHalvePct));
      }
 
    MqlTick tk; SymbolInfoTick(InpSymNas, tk);
    double spread = tk.ask - tk.bid;
-   if(spread > InpMaxSpreadPts) { Say(StringFormat("Signal hoppet over: spread %.1f er for hoey", spread)); return; }
+   if(spread > InpMaxSpreadPts) { Log(StringFormat("Signal hoppet over: spread %.1f er for hoey", spread)); return; }
    double e = d > 0 ? tk.ask : tk.bid;
    double sl = d > 0 ? g_rL : g_rH;
    double minD = e * InpMinSLPct / 100.0;
    if(d > 0) sl = MathMin(sl, e - minD); else sl = MathMax(sl, e + minD);
    double risk = MathAbs(e - sl);
    double lot = LotFor(bal * riskPct / 100.0, risk);
-   if(lot <= 0) { Say("Signal hoppet over: lot for liten/ugyldig"); return; }
+   if(lot <= 0) { Log("Signal hoppet over: lot for liten/ugyldig"); return; }
    double tp = e + d * InpTP_R * risk;
    int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
    sl = NormalizeDouble(sl, dg); tp = NormalizeDouble(tp, dg);
@@ -232,7 +232,7 @@ void TryEnter(datetime bt, double nasClose)
    g_entry = e; g_risk = MathAbs(e - sl); g_tp = tp; g_dir = d; g_lot1 = lot; g_added = false;
    GlobalVariableSet("NYSE_OD_risk_" + IntegerToString((long)g_ticket1), g_risk);
    PrintFormat("NYSE-OD: %s %.2f lot @ %.1f SL %.1f TP %.1f (risiko %.2f %%, RS %.1f bp)", d > 0 ? "LONG" : "SHORT", lot, e, sl, tp, riskPct, rs);
-   ReportOpened(g_ticket1, d, e, sl, tp, lot, LotRisk(lot, g_risk), StringFormat("rs_bp=%.1f&risk_pct=%.2f", rs, riskPct));
+   ReportOpened(g_ticket1, d, e, sl, tp, lot, LotRisk(lot, g_risk), StringFormat("rs_bp=%.1f&risk_pct=%.2f&halved=%d&range_lo=%.1f&range_hi=%.1f", rs, riskPct, riskPct < InpRiskPct ? 1 : 0, g_rL, g_rH));
   }
 
 double LotFor(double money, double dist)
@@ -391,7 +391,8 @@ void Notify(const string text)
    Enqueue(InpBaseUrl + "/mt5/event?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId) + "&text=" + UrlEncode(text));
   }
 
-void Say(const string text) { Print("NYSE-OD: ", text); Notify(text); }
+void Say(const string text) { Print("NYSE-OD: ", text); Notify(text); }   // logg + Telegram
+void Log(const string text) { Print("NYSE-OD: ", text); }                  // bare MT5-loggen
 
 // extra: ferdige URL-felt, f.eks. "rs_bp=7.2&risk_pct=0.60"
 void ReportOpened(ulong pos, int dir, double price, double sl, double tp, double lot, double riskUsd, string extra)

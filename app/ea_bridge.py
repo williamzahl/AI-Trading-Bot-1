@@ -318,12 +318,23 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         sig_id = sig.id
         r = sig.exec_risk
         icon = "🟢" if side == "BUY" else "🔴"
-        risk_line = f"Risiko: {r:.0f} $ → Mål: {r * strat.rr:.0f} $ (1:{strat.rr:g})\n" if r else ""
+        rr = strat.rr
+        e_, sl_, tp_ = _f(price), _f(sl), _f(tp)
+        if e_ and sl_ and tp_ and abs(e_ - sl_) > 0:
+            rr = round(abs(tp_ - e_) / abs(e_ - sl_), 1)  # faktisk RR fra EA-ens SL/TP
+        risk_line = f"Risiko: {r:.0f} $ → Mål: {r * rr:.0f} $ (1:{rr:g})\n" if r else ""
         info = ""
         if extra.get("strength"):
             info += f"Styrke: {extra['strength']} %"
         if extra.get("sweeper"):
             info += f"{' | ' if info else ''}Sweep: {extra['sweeper']}"
+        if extra.get("range_lo") and extra.get("range_hi"):
+            info += f"{chr(10) if info else ''}Range: {extra['range_lo']} – {extra['range_hi']}"
+        if extra.get("rs_bp"):
+            info += f"{chr(10) if info else ''}NAS vs US500: {float(extra['rs_bp']):+.1f} bp"
+        if extra.get("risk_pct"):
+            half = " (halvert etter drawdown)" if extra.get("halved") == "1" else ""
+            info += f"{chr(10) if info else ''}Risiko: {extra['risk_pct']} % av balansen{half}"
         text = (f"✅ {tag(strat, acc)} TRADE TATT #{sig_id} (EA)\n"
                 f"{icon} {side} {sig.exec_lot or 0:g} lot {symbol}\n"
                 f"Entry: {price}\nSL: {sl}\nTP: {tp}\n{risk_line}"
