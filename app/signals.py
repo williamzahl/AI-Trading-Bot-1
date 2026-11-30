@@ -1,19 +1,18 @@
-"""Signalbehandling: gjoer om et TradingView-varsel til en lagret Signal-rad.
+"""Signalbehandling: gjoer om et TradingView-varsel til en lagret Signal-rad
+og knytter det til en strategi (og dermed en konto) fra strategies.yaml.
 
-Nye indikatorer trenger ingen kodeendring saa lenge varselet sender JSON med
-feltene under. Ekstra felt lagres uansett i `raw`.
+Status etter lagring:
+- NEW  : inngangssignal for en kjent strategi (auto-handel eller APPROVE/REJECT)
+- INFO : alt annet (ukjent strategi, exit/flytt-SL, mot trend, INFO-meldinger)
 """
-from app import config
+import re
+
+from app import registry
 from app.db import SessionLocal
 from app.models import Signal
 
-
-import re
-
 _BUY = re.compile(r"\b(buy|long|bull|bullish)\b", re.I)
 _SELL = re.compile(r"\b(sell|short|bear|bearish)\b", re.I)
-
-
 _BIAS = re.compile(r"bias=(UP|DOWN|NONE)", re.I)
 _CHG = re.compile(r"24t:\s*([+-]?\d+(?:\.\d+)?)%")
 _PRICE = re.compile(r"[–-]\s*(\d+(?:\.\d+)?)\s*(?:\||$)")
@@ -59,11 +58,7 @@ def _to_float(value):
 
 
 def normalize(data: dict) -> dict:
-    """Fyll inn trend-felt som noen indikatorversjoner sender under andre navn.
-
-    Uten `trend_aligned` ville et signal mot trenden faatt APPROVE/REJECT-knapper,
-    saa den regnes ut fra `bias` og retningen naar den mangler.
-    """
+    """Fyll inn trend-felt som noen indikatorversjoner sender under andre navn."""
     if "change_24h_pct" not in data and "bias_24h_pct" in data:
         data["change_24h_pct"] = _to_float(data["bias_24h_pct"])
     elif "change_24h_pct" in data:
@@ -78,29 +73,29 @@ def normalize(data: dict) -> dict:
     return data
 
 
-def is_test_1m(data: dict) -> bool:
-    """Signal fra 1M-testindikatoren (f.eks. SMT_PEPPERSTONE_1M_TEST, timeframe 1)."""
-    ind = str(_first(data, "indicator", "strategy") or "").upper()
-    tf = str(_first(data, "timeframe", "interval") or "").strip()
-    return "1M_TEST" in ind or (tf == "1" and "TEST" in ind)
+def classify(data: dict, strat) -> tuple[str, str | None]:
+    """(status, grunn hvis INFO)."""
+    side = str(_first(data, "signal", "action", "side") or "").upper()
+    if strat is None:
+        return "INFO", "ukjent strategi (ikke i strategies.yaml)"
+    if side not in ("BUY", "SELL"):
+        return "INFO", None
+    event = str(data.get("event") or "").lower()
+    if strat.entry_events is not None and event not in strat.entry_events:
+        what = f"«{event}»" if event else "uten event"
+        return "INFO", f"varsel {what} er ikke en inngang, ingen ordre"
+    if strat.require_trend and data.get("trend_aligned") is not True:
+        return "INFO", "mot trend / ingen trend: kun info"
+    return "NEW", None
 
 
-def _initial_status(data: dict) -> str:
-    """NEW = faar APPROVE/REJECT-knapper. INFO = bare informasjon."""
-    if str(_first(data, "signal", "action", "side") or "").upper() == "INFO":
-        return "INFO"
-    if data.get("trend_aligned") is False:  # signal mot trend / ingen trend
-        if config.TEST_IGNORE_TREND_1M and is_test_1m(data):
-            data["test_ignore_trend"] = True
-            return "NEW"
-        return "INFO"
-    return "NEW"
-
-
-def save_signal(data: dict, source_ip: str | None) -> Signal:
+def save_signal(data: dict, source_ip: str | None, url_strategy: str | None = None) -> Signal:
     data = normalize(data)
-    status = _initial_status(data)  # kan legge til test_ignore_trend i data
+    strat = registry.get().find_strategy(data, url_strategy)
+    status, why = classify(data, strat)
     clean = {k: v for k, v in data.items() if k != "secret"}  # lagre aldri noekkelen
+    if why:
+        clean["info_reason"] = why
     sig = Signal(
         instrument=_first(data, "instrument", "ticker", "symbol"),
         indicator=_first(data, "indicator", "strategy"),
@@ -110,6 +105,9 @@ def save_signal(data: dict, source_ip: str | None) -> Signal:
         bar_time=_first(data, "time", "bar_time"),
         source_ip=source_ip,
         status=status,
+        strategy_id=strat.id if strat else None,
+        account_id=strat.account_id if strat else None,
+        event=(str(data.get("event"))[:32] if data.get("event") else None),
         raw=clean,
     )
     with SessionLocal() as s:

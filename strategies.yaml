@@ -1,0 +1,90 @@
+# ===================================================================
+# Kontoer og strategier. Dette er den ENESTE fila du endrer for aa
+# legge til en ny konto eller strategi. Render leser den ved oppstart
+# (hver deploy). Feil i fila stopper deployen, saa den gamle versjonen
+# fortsetter aa kjoere til feilen er rettet.
+#
+# Hemmeligheter (EA-noekler) staar ALDRI her, bare navnet paa
+# miljoevariabelen i Render som holder dem (ea_key_env).
+#
+# Oppsett: 4 kontoer, 4 strategier (én strategi per konto).
+#   1. x1r  -> ftmo1   (SMT-X1R, FTMO demo 50k)   AKTIV
+#   2. s2   -> konto2  (ikke bestemt)             mal nederst
+#   3. s3   -> konto3  (ikke bestemt)             mal nederst
+#   4. s4   -> konto4  (ikke bestemt)             mal nederst
+# ===================================================================
+
+# ------------------------------------------------------------------
+# KONTOER: én MT5-terminal (én EA, egen installasjonsmappe) per konto.
+# ------------------------------------------------------------------
+accounts:
+
+  ftmo1:
+    name: FTMO 50k
+    ea_key_env: EA_KEY_FTMO1         # lag en ny tilfeldig noekkel i Render, lim samme inn i EA-en
+    login: "1515452918"              # FTMO-Demo. EA paa feil konto faar ingen ordre
+    initial_balance: 50000           # FTMO Free Trial 2-Step 50k
+    day_tz: Europe/Prague            # FTMO nullstiller dagen ved midnatt CE(S)T
+    max_open_positions: 1            # aapne + ventende ordre paa kontoen
+    symbols:                         # TradingView-navn -> MT5-navn paa denne kontoen
+      NAS100: US100.cash
+      US500: US500.cash
+    guards:
+      daily_loss_pct: 5              # FTMO-regel: maks tap per dag (% av startbalanse)
+      max_loss_pct: 10               # FTMO-regel: maks tap totalt
+      stop_daily_pct: 4              # ingen nye ordre naar dagens tap naar dette
+      stop_max_pct: 9                # ingen nye ordre naar totaltapet naar dette
+      flatten_daily_pct: 4.5         # lukk ALLE posisjoner her (foer FTMO-grensen)
+      flatten_max_pct: 9.5
+
+# ------------------------------------------------------------------
+# STRATEGIER: hver strategi handler paa én konto.
+# match = navnet TradingView sender i "strategy" eller "indicator".
+# magic = unikt tall per strategi (MT5 bruker det til aa skille ordre).
+# ------------------------------------------------------------------
+strategies:
+
+  x1r:
+    name: SMT-X1R
+    account: ftmo1
+    match: [SMT-X1R]
+    enabled: true
+    mode: auto                       # auto = handles uten knapper, manual = APPROVE/REJECT
+    magic: 26113001
+    symbols: [NAS100]
+    entry_events: [entry]            # bare "entry"-varsler blir ordre; exit/flytt-SL er info
+    risk_pct: 0.5                    # % av balansen per trade
+    rr: 2.5
+    sl_mode: level                   # SL noeyaktig paa smt_level fra varselet (buffer er alt med)
+    max_losses_per_day: 3
+    max_sl_pct: 1.0                  # hopp over hvis SL er lenger unna enn 1 %
+
+# ------------------------------------------------------------------
+# MAL for strategi 2-4. Fjern # foran linjene og fyll inn.
+# Husk: ny konto under accounts (ny ea_key_env + login), og ny
+# miljoevariabel med EA-noekkelen i Render.
+# ------------------------------------------------------------------
+#
+#  konto2:                           # (under accounts:)
+#    name: Konto 2
+#    ea_key_env: EA_KEY_KONTO2
+#    login: "12345678"
+#    initial_balance: 100000
+#    day_tz: Europe/Oslo
+#    max_open_positions: 1
+#    symbols: {NAS100: NAS100, US500: US500}
+#    guards: {}                      # tom = ingen prop-firm-grenser
+#
+#  s2:                               # (under strategies:)
+#    name: Strategi 2
+#    account: konto2
+#    match: [STRATEGI-2]             # samme navn som "strategy" i TradingView-varselet
+#    enabled: true
+#    mode: auto
+#    magic: 26113002
+#    symbols: [NAS100]
+#    entry_events: [entry]
+#    risk_pct: 0.5                   # eller risk_usd: 250
+#    rr: 2
+#    sl_mode: level                  # level | level_buffer (+ sl_buffer: {NAS100: 7}) | lookback
+#    max_losses_per_day: 3

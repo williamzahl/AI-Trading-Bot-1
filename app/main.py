@@ -1,4 +1,5 @@
 """SMT-bot: webhook-mottaker for TradingView."""
+import asyncio
 import json
 import logging
 import secrets
@@ -8,7 +9,7 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Requ
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import text
 
-from app import config, ea_bridge, executor, telegram_bot
+from app import config, ea_bridge, registry, telegram_bot
 from app.db import engine, init_db
 from app.signals import latest_signals, parse_text, save_signal
 
@@ -18,13 +19,21 @@ log = logging.getLogger("smt-bot")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    reg = registry.get()  # feil i strategies.yaml stopper oppstarten her
+    log.info("Kontoer: %s | strategier: %s", ", ".join(reg.accounts),
+             ", ".join(f"{s.id}->{s.account_id}" for s in reg.strategies.values()))
+    for acc in reg.accounts.values():
+        if not acc.ea_key():
+            log.warning("Konto %s: %s er ikke satt i Render, EA-en kan ikke koble til", acc.id, acc.ea_key_env)
     init_db()
     log.info("Database klar. IP-allowlist=%s", config.TV_IP_ALLOWLIST)
     try:
         await telegram_bot.setup_webhook()
     except Exception:  # Telegram-feil skal aldri stoppe mottakeren
         log.exception("Kunne ikke sette opp Telegram")
+    summary = asyncio.create_task(telegram_bot.daily_summary_loop())
     yield
+    summary.cancel()
 
 
 app = FastAPI(title="SMT Bot", lifespan=lifespan)
@@ -85,16 +94,38 @@ async def tradingview_webhook(request: Request, background: BackgroundTasks):
             data[k] = params[k]
 
     check_secret(data.get("secret") or params.get("key"))
-    sig = save_signal(data, ip)
+    sig = save_signal(data, ip, params.get("strategy"))
     background.add_task(telegram_bot.notify_signal, sig.id)
-    log.info("SIGNAL #%s %s %s %s @ %s", sig.id, sig.instrument, sig.indicator, sig.signal, sig.price)
-    return {"ok": True, "id": sig.id}
+    log.info("SIGNAL #%s [%s] %s %s %s %s @ %s", sig.id, sig.strategy_id or "?", sig.instrument,
+             sig.indicator, sig.signal, sig.event or "", sig.price)
+    return {"ok": True, "id": sig.id, "strategy": sig.strategy_id, "status": sig.status}
 
 
 @app.get("/signals")
 def signals(key: str = Query(...), limit: int = Query(20, ge=1, le=200)):
     check_secret(key)
     return latest_signals(limit)
+
+
+@app.get("/accounts")
+def accounts(key: str = Query(...)):
+    """Kontoer, strategier og risikostatus som JSON (feilsoeking)."""
+    check_secret(key)
+    from app import guards
+    reg = registry.get()
+    out = []
+    for acc in reg.accounts.values():
+        st = guards.get_state(acc.id)
+        lv = guards.levels(acc, st)
+        out.append({
+            "id": acc.id, "name": acc.name, "login": acc.login, "ea_key_satt": bool(acc.ea_key()),
+            "ea_sist_sett_sek": guards.ea_age_seconds(st), "balance": st.balance if st else None,
+            "equity": lv.equity, "dag_pnl": lv.day_pnl, "dagstap_pct": round(lv.day_loss_pct, 3),
+            "totaltap_pct": round(lv.total_loss_pct, 3), "blokkert": guards.account_block(acc),
+            "strategier": [{"id": s.id, "name": s.name, "magic": s.magic,
+                            "blokkert": guards.strategy_block(s, acc)} for s in reg.strategies_for(acc.id)],
+        })
+    return out
 
 
 @app.post(telegram_bot.WEBHOOK_PATH)
@@ -145,27 +176,22 @@ async def telegram_reset(key: str = Query(...)):
     return await telegram_status(key)
 
 
-@app.get("/metaapi/status")
-async def metaapi_status(key: str = Query(...)):
-    """Feilsoeking: viser hva MetaApi sier om MT5-kontoen og hvorfor den evt. ikke er tilkoblet."""
-    check_secret(key)
-    try:
-        return await executor.diagnose()
-    except Exception as e:
-        return {"feil": f"{type(e).__name__}: {e}"[:500]}
-
-
-def check_ea_key(value: str | None) -> None:
-    if not config.MT5_EA_KEY or not value or not secrets.compare_digest(str(value), config.MT5_EA_KEY):
+def ea_account(key: str | None):
+    """EA-noekkelen avgjoer hvilken konto EA-en tilhoerer."""
+    acc = registry.get().account_for_key(key)
+    if not acc:
         raise HTTPException(status_code=401, detail="Feil EA-noekkel")
+    return acc
 
 
 @app.get("/mt5/next", response_class=PlainTextResponse)
 async def mt5_next(key: str = Query(...), account: str = Query(""), algo: str = Query(""),
-                   vps: str = Query("")):
-    """EA-en i MT5 henter neste godkjente ordre her. algo=1/0: Algo Trading på/av i MT5."""
-    check_ea_key(key)
-    return await ea_bridge.next_order(account, algo, vps)
+                   vps: str = Query(""), balance: str = Query(""), equity: str = Query(""),
+                   pos: str = Query(""), ver: str = Query("")):
+    """EA-en henter neste ordre for sin konto og melder balanse/equity/posisjoner."""
+    acc = ea_account(key)
+    return await ea_bridge.next_order(acc, login=account, algo=algo, vps=vps, balance=balance,
+                                      equity=equity, positions=pos, version=ver)
 
 
 @app.post("/mt5/result", response_class=PlainTextResponse)
@@ -174,15 +200,16 @@ async def mt5_result(key: str = Query(...), id: int = Query(...), ok: int = Quer
                      tp: str = Query(""), msg: str = Query(""), lot: str = Query(""),
                      risk: str = Query("")):
     """EA-en melder resultatet av en ordre her."""
-    check_ea_key(key)
-    await ea_bridge.record_result(id, bool(ok), ticket, price, sl, tp, msg[:300], lot, risk)
+    acc = ea_account(key)
+    await ea_bridge.record_result(acc, id, bool(ok), ticket, price, sl, tp, msg[:300], lot, risk)
     return "OK"
 
 
 @app.post("/mt5/closed", response_class=PlainTextResponse)
-async def mt5_closed(key: str = Query(...), id: int = Query(...), price: str = Query(""),
-                     profit: str = Query(""), reason: str = Query("")):
+async def mt5_closed(key: str = Query(...), id: str = Query(""), price: str = Query(""),
+                     profit: str = Query(""), reason: str = Query(""), position: str = Query("")):
     """EA-en melder at en trade er lukket (TP/SL/manuelt)."""
-    check_ea_key(key)
-    await ea_bridge.record_close(id, price, profit, reason)
+    acc = ea_account(key)
+    sig_id = int(id) if id.isdigit() else None
+    await ea_bridge.record_close(acc, sig_id, price, profit, reason, position)
     return "OK"

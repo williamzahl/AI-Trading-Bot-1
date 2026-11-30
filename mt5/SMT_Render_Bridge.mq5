@@ -1,22 +1,25 @@
 //+------------------------------------------------------------------+
 //| SMT_Render_Bridge.mq5                                            |
 //| Henter godkjente ordre fra Render (smt-webhook) og utfoerer dem. |
-//| Kjoeres paa MetaQuotes VPS slik at PC-en kan vaere av.           |
+//| v2: én EA per konto/terminal. Noekkelen (InpKey) bestemmer hvilken|
+//| konto i strategies.yaml EA-en er, og den faar bare ordre for den. |
+//| Melder balanse/equity/posisjoner hvert poll (risikovakter) og     |
+//| lukker alt naar Render sender cmd=close_all.                     |
 //|                                                                  |
 //| Oppsett i MT5: Tools > Options > Expert Advisors                 |
 //|   - huk av "Allow WebRequest for listed URL"                     |
 //|   - legg til https://smt-webhook-4dgq.onrender.com               |
 //+------------------------------------------------------------------+
 #property copyright "SMT Bot"
-#property version   "1.32"
+#property version   "2.00"
 #property strict
 
 #include <Trade/Trade.mqh>
 
 input string InpBaseUrl      = "https://smt-webhook-4dgq.onrender.com"; // Render-adresse
-input string InpKey          = "";      // MT5_EA_KEY fra Render
+input string InpKey          = "";      // EA-noekkel for DENNE kontoen (f.eks. EA_KEY_FTMO1 i Render)
 input int    InpPollSeconds  = 3;       // Hvor ofte Render spoerres (sek)
-input long   InpMagic        = 260611;  // Magic number for EA-ens ordre
+input long   InpMagic        = 260611;  // Reserve-magic (Render sender magic per strategi)
 input int    InpSlippagePts  = 50;      // Maks slippage i punkter
 
 CTrade trade;
@@ -116,15 +119,29 @@ void Report(const string id, const bool ok, const string ticket, const double pr
    Print("SMT: klarte ikke melde resultat for #", id);
   }
 
-int OpenPositions()
+int OpenPositions(const long magic)
   {
    int count = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
-      if(PositionGetTicket(i) > 0 && PositionGetInteger(POSITION_MAGIC) == InpMagic)
+      if(PositionGetTicket(i) > 0 && PositionGetInteger(POSITION_MAGIC) == magic)
          count++;
      }
    return(count);
+  }
+
+// Risikovakt / Telegram /lukk: lukk ALLE posisjoner paa kontoen
+void CloseAll(const string reason)
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(!trade.PositionClose(ticket))
+         Print("SMT: klarte ikke lukke ", ticket, ": ", trade.ResultRetcodeDescription());
+      else
+         Print("SMT: lukket ", ticket, " (", reason, ")");
+     }
   }
 
 double NormalizeLot(const string symbol, double lot)
@@ -163,13 +180,12 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
      {
       ulong d = HistoryDealGetTicket(i);
       if(HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_IN) continue;
-      if(HistoryDealGetInteger(d, DEAL_MAGIC) != InpMagic) return;
       string c = HistoryDealGetString(d, DEAL_COMMENT);
       if(StringFind(c, "SMT #") == 0) id = StringSubstr(c, 5);
       // Lukk-handelens kommisjon ligger ofte paa aapningshandelen
       profit += HistoryDealGetDouble(d, DEAL_COMMISSION);
      }
-   if(StringLen(id) == 0) return;
+   // Mangler kommentaren (megleren kan endre den) finner Render traden via position-ID
 
    string reason = "OTHER";
    if(reasonCode == DEAL_REASON_TP) reason = "TP";
@@ -180,7 +196,8 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
 
    string url = InpBaseUrl + "/mt5/closed?key=" + UrlEncode(InpKey) + "&id=" + id +
                 "&price=" + DoubleToString(price, digits) +
-                "&profit=" + DoubleToString(profit, 2) + "&reason=" + reason;
+                "&profit=" + DoubleToString(profit, 2) + "&reason=" + reason +
+                "&position=" + IntegerToString(posId);
    string body;
    for(int attempt = 0; attempt < 3; attempt++)
      {
@@ -195,10 +212,18 @@ void OnTimer()
    string url = InpBaseUrl + "/mt5/next?key=" + UrlEncode(InpKey) +
                 "&account=" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) +
                 "&algo=" + ((TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED)) ? "1" : "0") +
-                "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0");
+                "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
+                "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
+                "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
+                "&pos=" + IntegerToString(PositionsTotal()) + "&ver=2.00";
    string body;
    if(!Http("GET", url, body)) return;
    if(body == "NONE" || StringLen(body) == 0) return;
+   if(Field(body, "cmd") == "close_all")
+     {
+      CloseAll(Field(body, "reason"));
+      return;
+     }
 
    string id     = Field(body, "id");
    string symbol = Field(body, "symbol");
@@ -211,7 +236,12 @@ void OnTimer()
    double maxLot  = StringToDouble(Field(body, "max_lot"));
    double maxSlPct= StringToDouble(Field(body, "max_sl_pct"));
    double smtLevel= StringToDouble(Field(body, "smt_level"));
+   double minSl   = StringToDouble(Field(body, "min_sl"));
+   double maxMarginPct = StringToDouble(Field(body, "max_margin_pct"));
    int    maxPos  = (int)StringToInteger(Field(body, "max_pos"));
+   long   magic   = StringToInteger(Field(body, "magic"));
+   if(magic <= 0) magic = InpMagic;
+   trade.SetExpertMagicNumber(magic);
    if(rr <= 0) rr = 3;
    if(lookback <= 0) lookback = 6;
    Print("SMT: fikk ordre #", id, " ", side, " ", symbol, " risiko ", riskUsd, " R:R 1:", rr);
@@ -222,8 +252,8 @@ void OnTimer()
 
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED))
      { Report(id, false, "", 0, 0, 0, "Algo Trading er slaatt av i MT5", digits); return; }
-   if(maxPos > 0 && OpenPositions() >= maxPos)
-     { Report(id, false, "", 0, 0, 0, "SKIP: allerede " + IntegerToString(OpenPositions()) + " aapne posisjoner", digits); return; }
+   if(maxPos > 0 && OpenPositions(magic) >= maxPos)
+     { Report(id, false, "", 0, 0, 0, "SKIP: allerede " + IntegerToString(OpenPositions(magic)) + " aapne posisjoner", digits); return; }
 
    MqlTick tick;
    if(!SymbolInfoTick(symbol, tick) || tick.ask <= 0)
@@ -262,6 +292,9 @@ void OnTimer()
    // Megleren krever en minste avstand; da flyttes SL lenger unna (aldri naermere).
    double minDist = (SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL) + 1) * point;
    double dist = buy ? price - sl : sl - price;
+   // Minste SL-avstand fra Render: SMT-lowen kan ligge helt inntil inngangen,
+   // da blir lot enorm. SL flyttes lenger unna (aldri naermere).
+   if(minSl > 0 && dist < minSl) minDist = MathMax(minDist, minSl);
    if(dist < minDist)
      {
       dist = minDist;
@@ -289,6 +322,24 @@ void OnTimer()
                  DoubleToString(riskUsd, 0) + " $ risiko", digits); return; }
      }
    if(maxLot > 0 && lot > maxLot) lot = maxLot;
+   // Margin: bruk maks maxMarginPct % av fri margin paa denne traden.
+   if(maxMarginPct > 0)
+     {
+      double marginPerLot = 0;
+      if(OrderCalcMargin(buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, symbol, 1.0, price, marginPerLot) && marginPerLot > 0)
+        {
+         double freeMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+         double marginLot = freeMargin * maxMarginPct / 100.0 / marginPerLot;
+         if(lot > marginLot)
+           {
+            Print("SMT: lot kuttet fra ", lot, " til ", marginLot, " pga. margin");
+            lot = marginLot;
+           }
+         if(lot < SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN))
+           { Report(id, false, "", price, sl, tp, "SKIP: ikke nok fri margin (" +
+                    DoubleToString(freeMargin, 0) + " $)", digits); return; }
+        }
+     }
    lot = NormalizeLot(symbol, lot);
    double risk = lot * lossPerLot;
    string comment = "SMT #" + id;
