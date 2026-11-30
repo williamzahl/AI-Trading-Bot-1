@@ -1,22 +1,22 @@
-# MT5-vakt: starter MT5-terminalene igjen hvis de ikke kjører.
-# Kjøres av Oppgaveplanlegging hvert 2. minutt (se VPS_AUTOSTART.md).
-# Sjekk at stiene under stemmer: høyreklikk MT5-snarveien > Åpne filplassering.
+# MT5-vakt: starter MT5-terminalene igjen hvis de ikke kjoerer.
+# Bruker snarveiene paa skrivebordet, saa du slipper aa skrive inn stier.
+# Legg til/fjern navn i listen under hvis du faar flere strategier.
 
-$terminaler = @(
-    "C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe",
-    "C:\Program Files\Pepperstone MetaTrader 5\terminal64.exe"
-)
+$snarveier = @("Strategi 1 FTMO - SMT", "Strategi 2 NYSE-OD1")
 
-$logg = "$env:USERPROFILE\mt5_vakt.log"
-$kjorer = Get-Process terminal64 -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }
+$logg  = "C:\mt5\mt5_vakt.log"
+$shell = New-Object -ComObject WScript.Shell
+$skrivebord = @([Environment]::GetFolderPath("Desktop"), [Environment]::GetFolderPath("CommonDesktopDirectory"))
+$kjorer = @(Get-Process terminal64, terminal -ErrorAction SilentlyContinue | ForEach-Object { $_.Path })
 
-foreach ($exe in $terminaler) {
-    if (-not (Test-Path $exe)) {
-        Add-Content $logg "$(Get-Date -Format s)  FANT IKKE $exe (sjekk stien)"
-        continue
-    }
-    if ($kjorer -notcontains $exe) {
-        Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe)
-        Add-Content $logg "$(Get-Date -Format s)  Startet $exe"
+foreach ($navn in $snarveier) {
+    $lnk = $skrivebord | ForEach-Object { Join-Path $_ "$navn.lnk" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $lnk) { Add-Content $logg "$(Get-Date -Format s)  Fant ikke snarveien '$navn' paa skrivebordet"; continue }
+    $s = $shell.CreateShortcut($lnk)
+    if ($kjorer -notcontains $s.TargetPath) {
+        $dir = if ($s.WorkingDirectory) { $s.WorkingDirectory } else { Split-Path $s.TargetPath }
+        if ($s.Arguments) { Start-Process -FilePath $s.TargetPath -ArgumentList $s.Arguments -WorkingDirectory $dir }
+        else { Start-Process -FilePath $s.TargetPath -WorkingDirectory $dir }
+        Add-Content $logg "$(Get-Date -Format s)  Startet '$navn' ($($s.TargetPath))"
     }
 }
