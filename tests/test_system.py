@@ -245,3 +245,34 @@ def test_standalone_ea_strategy_pause_blocks(setup):
     guards.set_paused("strat", "x1r", False)
     assert hb(c).text == "NONE"
     assert c.get("/mt5/heartbeat", params={"key": "feil"}).status_code == 401
+
+
+def test_early_loss_warning_algo_off_and_ea_down(setup):
+    import asyncio as aio
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    c = setup
+    hb(c, balance=50000)
+    hb(c, balance=50000, equity=48900)            # 2.2 % tap: halvveis mot 4 %
+    assert sum("Dagens tap er 2.20 %" in m for m in SENT) == 1
+    hb(c, balance=50000, equity=48900)            # samme nivaa: ingen ny melding
+    assert sum("Dagens tap er" in m for m in SENT) == 1
+    hb(c, balance=50000, equity=48400)            # 3.2 %: tre fjerdedeler
+    assert any("Dagens tap er 3.20 %" in m for m in SENT)
+    c.get("/mt5/heartbeat", params={"key": "ftmo-key", "strategy": "x1r", "account": "1515452918",
+                                    "algo": "0", "vps": "1", "balance": 50000, "equity": 48400, "pos": 0})
+    assert any("Algo Trading er slått AV" in m for m in SENT)
+    with SessionLocal() as s:
+        st = s.get(AccountState, "ftmo1")
+        st.last_poll = guards.now_utc() - timedelta(minutes=10)
+        s.commit()
+
+    async def one_round():
+        task = aio.create_task(ea_bridge.ea_watchdog_loop())
+        await aio.sleep(0.2)
+        task.cancel()
+    aio.run(one_round())
+    assert any("har ikke meldt seg" in m for m in SENT)
+    hb(c, balance=50000, equity=48400)
+    assert any("EA-en er tilbake" in m for m in SENT)
+    assert any("Algo Trading er på igjen" in m for m in SENT)

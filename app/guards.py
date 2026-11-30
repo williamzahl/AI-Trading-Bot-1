@@ -181,6 +181,18 @@ def evaluate_account(acc: Account) -> tuple[list[str], bool]:
                 st.halted_max = True
                 st.halt_reason = f"totalt tap {lv.total_loss_pct:.2f} % (stopp ved {g.stop_max_pct:g} %)"
                 alerts.append(f"🛑 Kontostopp: {st.halt_reason}. Ingen nye ordre før /resume {acc.id}.")
+            # Tidlig varsel ved 50 % og 75 % av veien til stoppgrensene (hvert nivå én gang per dag)
+            for limit, loss, label in ((g.stop_daily_pct, lv.day_loss_pct, "Dagens tap"),
+                                       (g.stop_max_pct, lv.total_loss_pct, "Totalt tap")):
+                if limit is None or loss >= limit:
+                    continue
+                hit = [f for f in (0.5, 0.75) if loss >= limit * f]
+                keys = [f"warn:{acc.id}:{st.day_key}:{label}:{f}" for f in hit]
+                if keys and any(get_setting(k) != "1" for k in keys):
+                    for k in keys:
+                        set_setting(k, "1")
+                    alerts.append(f"⚠️ {label} er {loss:.2f} % (stopp ved {limit:g} %). "
+                                  f"{limit - loss:.2f} % igjen.")
         if flatten and st.open_positions == 0 and st.flatten_requested:
             st.flatten_requested = False  # manuell /lukk er utfoert
             flatten = False

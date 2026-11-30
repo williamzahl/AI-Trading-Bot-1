@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timezone
 
 from app import guards, registry, telegram_bot
-from app.db import SessionLocal
+from app.db import SessionLocal, get_setting, set_setting
 from app.executor import Skip, check_all, tag
 from app.models import AccountState, Signal
 from app.registry import Account
@@ -42,11 +42,47 @@ def _smt_level(sig: Signal) -> str:
     return repr(v) if v else ""
 
 
+async def _ea_seen(acc: Account, old_algo: str | None, algo: str) -> None:
+    """Varsle når EA-en kommer tilbake etter brudd, eller Algo Trading slås av/på."""
+    if get_setting(f"ea_down:{acc.id}") == "1":
+        set_setting(f"ea_down:{acc.id}", "0")
+        await _tell(f"🟢 [{acc.name}] EA-en er tilbake og sender igjen.")
+    if algo in ("0", "1") and old_algo in ("0", "1") and algo != old_algo:
+        if algo == "0":
+            await _tell(f"⚠️ [{acc.name}] Algo Trading er slått AV i MT5. EA-en kan ikke handle før den slås på igjen.")
+        else:
+            await _tell(f"✅ [{acc.name}] Algo Trading er på igjen.")
+
+
+async def ea_watchdog_loop() -> None:
+    """Varsle hvis en EA slutter å sende i mer enn EA_DOWN_ALERT_SECONDS."""
+    import asyncio
+    from app import config
+    while True:
+        try:
+            for acc in registry.get().accounts.values():
+                if not acc.enabled or not acc.ea_key():
+                    continue
+                age = guards.ea_age_seconds(guards.get_state(acc.id))
+                if age is None or age < config.EA_DOWN_ALERT_SECONDS:
+                    continue
+                if get_setting(f"ea_down:{acc.id}") != "1":
+                    set_setting(f"ea_down:{acc.id}", "1")
+                    await _tell(f"🔴 [{acc.name}] EA-en har ikke meldt seg på {age / 60:.0f} min. "
+                                "Sjekk at MT5 kjører og har nett. Handler som er åpne har fortsatt SL/TP hos megleren.")
+        except Exception:
+            log.exception("EA-vakt feilet")
+        await asyncio.sleep(60)
+
+
 async def next_order(acc: Account, *, login: str = "", algo: str = "", vps: str = "", balance: str = "",
                      equity: str = "", positions: str = "", version: str = "") -> str:
     reg = registry.get()
+    old = guards.get_state(acc.id)
+    old_algo = old.algo if old else None
     st = guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
                              algo=algo, vps=vps, version=version)
+    await _ea_seen(acc, old_algo, algo)
 
     # Feil terminal: noekkelen tilhoerer en annen konto enn den MT5 er logget inn paa
     if acc.login and login and login != acc.login:
@@ -121,7 +157,8 @@ async def _reconcile_closed(acc: Account) -> None:
         await _tell(text, reply_to)
 
 
-_NO = {"aapne": "åpne", "slaatt": "slått", "utfoert": "utført", "maa": "må", "paa": "på", "naermere": "nærmere"}
+_NO = {"aapne": "åpne", "slaatt": "slått", "utfoert": "utført", "maa": "må", "paa": "på", "naermere": "nærmere",
+       "foer": "før", "broet": "brøt", "hoey": "høy", "halvert": "halvert", "kjoep": "kjøp", "KJOEP": "KJØP", "SALG": "SALG"}
 
 
 def _norsk(text: str) -> str:
@@ -220,8 +257,11 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
                     balance: str = "", equity: str = "", positions: str = "", version: str = "") -> str:
     """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler)."""
     reg = registry.get()
+    old = guards.get_state(acc.id)
+    old_algo = old.algo if old else None
     st = guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
                              algo=algo, vps=vps, version=version)
+    await _ea_seen(acc, old_algo, algo)
     if acc.login and login and login != acc.login:
         if not st.login_warned:
             with SessionLocal() as s:
