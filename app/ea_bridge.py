@@ -318,7 +318,11 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         sig_id = sig.id
         r = sig.exec_risk
         icon = "🟢" if side == "BUY" else "🔴"
-        risk_line = f"Risiko: {r:.0f} $ → Mål: {r * strat.rr:.0f} $ (1:{strat.rr:g})\n" if r else ""
+        rr = strat.rr
+        e_, sl_, tp_ = _f(price), _f(sl), _f(tp)
+        if e_ and sl_ and tp_ and abs(e_ - sl_) > 0:
+            rr = round(abs(tp_ - e_) / abs(e_ - sl_), 1)  # faktisk RR fra EA-ens SL/TP
+        risk_line = f"Risiko: {r:.0f} $ → Mål: {r * rr:.0f} $ (1:{rr:g})\n" if r else ""
         info = ""
         if extra.get("strength"):
             info += f"Styrke: {extra['strength']} %"
