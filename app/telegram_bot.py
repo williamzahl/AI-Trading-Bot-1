@@ -241,6 +241,35 @@ def account_text(acc: registry.Account) -> str:
     return f"\n\n{LINE}\n\n".join(strategy_block(i, s, acc) for i, s in enumerate(strats, 1))
 
 
+STATUS_SLOTS = 4  # antall plasser i /status; ledige vises som «ikke satt opp»
+
+
+def _light(strat: registry.Strategy, acc: registry.Account) -> str:
+    if guards.account_block(acc) or guards.strategy_block(strat, acc):
+        return "⛔"
+    age = guards.ea_age_seconds(guards.get_state(acc.id))
+    return "🟢" if age is not None and age <= config.EA_STALE_SECONDS else "🔴"
+
+
+def overview_text(pairs: list) -> str:
+    lines = ["📊 <b>OVERSIKT I DAG</b>", ""]
+    total = 0.0
+    for i in range(max(STATUS_SLOTS, len(pairs))):
+        num = NUM[i] if i < len(NUM) else f"{i + 1}."
+        if i >= len(pairs):
+            lines += [f"{num} <i>Ledig plass</i>", ""]
+            continue
+        strat, acc = pairs[i]
+        trades, losses, pnl = guards.strategy_counts(strat, acc)
+        total += pnl or 0
+        cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
+        lines += [f"{num} {_light(strat, acc)} <b>{html.escape(strat.name)}</b>",
+                  f"     {trades} trades · {losses}{cap} tap · {_money(pnl, True)} $", ""]
+    lines.append(f"💵 <b>Sum i dag: {_money(total, True)} $</b>")
+    lines.append("🟢 kjører · 🔴 EA ikke sett · ⛔ stoppet")
+    return "\n".join(lines)
+
+
 def status_text(target: str | None = None) -> str:
     reg = registry.get()
     if target:
@@ -256,14 +285,13 @@ def status_text(target: str | None = None) -> str:
         head.append("⛔ EXECUTION_ENABLED er AV i Render: ingen ordre sendes")
     elif guards.is_paused("all"):
         head.append("⛔ ALT ER PAUSET (/resume alle)")
-    blocks = []
-    for strat in reg.strategies.values():
-        acc = reg.account(strat.account_id)
-        if acc:
-            blocks.append(strategy_block(len(blocks) + 1, strat, acc))
-    if not blocks:
-        return "Ingen strategier i strategies.yaml."
-    return "\n".join(head) + f"\n\n{LINE}\n\n" + f"\n\n{LINE}\n\n".join(blocks)
+    pairs = [(s, reg.account(s.account_id)) for s in reg.strategies.values() if reg.account(s.account_id)]
+    parts = ["\n".join(head), overview_text(pairs)]
+    parts += [strategy_block(i, s, a) for i, (s, a) in enumerate(pairs, 1)]
+    for i in range(len(pairs) + 1, STATUS_SLOTS + 1):
+        num = NUM[i - 1] if i <= len(NUM) else f"{i}."
+        parts.append(f"{num} <b>Strategi {i}</b>\n\n<i>Ikke satt opp ennå.</i>")
+    return f"\n\n{LINE}\n\n".join(parts)
 
 
 def pnl_rows(start: datetime, end: datetime) -> dict[str, tuple[int, int, int, float]]:
