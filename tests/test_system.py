@@ -647,3 +647,21 @@ def test_pnl_respects_reset_even_without_account_id(setup):
     assert telegram_bot.pnl_rows(now - timedelta(days=7), now)["x1r"][3] == 750.0
     guards.reset_account(registry.get().account("ftmo1"))
     assert "x1r" not in telegram_bot.pnl_rows(now - timedelta(days=7), now + timedelta(seconds=1))
+
+
+def test_restart_after_silent_close_says_how_long(setup):
+    from datetime import timedelta
+    from app import guards
+    from app.models import EAState
+    c = setup
+    hb2(c, "x1r")
+    with SessionLocal() as s:
+        st = s.get(EAState, "x1r")
+        st.last_seen = guards.now_utc() - timedelta(minutes=3)
+        s.commit()
+    SENT.clear()
+    hb2(c, "x1r")   # MT5 er startet igjen uten at «MT5 ble lukket» kom fram
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
+                                 "text": "X1R v3.40 startet paa konto 1515466555. Leste 5999/6000 1M-bars, siste x."})
+    m = [x for x in SENT if "🟢 ONLINE" in x]
+    assert len(m) == 1 and "Startet på nytt etter 3 min uten kontakt" in m[0] and "MT5 ble trolig lukket" in m[0]

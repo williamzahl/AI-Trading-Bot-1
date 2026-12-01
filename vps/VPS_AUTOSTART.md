@@ -18,9 +18,10 @@ MT5 trenger en innlogget bruker.
 3. Lim inn og trykk Enter:
    `powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\installer_vakt.ps1"`
 4. Det skal stå «Ferdig» i grønt.
-5. Test: lukk «Strategi 2 NYSE-OD1» (File > Exit) og vent opptil 5 minutter. Den skal starte igjen. Loggen ligger i `C:\mt5\mt5_vakt.log`.
+5. Den lister MT5-snarveiene den passer på. Alle tre terminalene skal stå der.
+6. Test: lukk en MT5 (File > Exit) og vent opptil 2 minutter. Den skal starte igjen. Loggen ligger i `C:\mt5\mt5_vakt.log`.
 
-Vakta bruker snarveiene «Strategi 1 FTMO - SMT» og «Strategi 2 NYSE-OD1» på skrivebordet. Ikke gi dem nytt navn. Får du flere strategier, legg navnene inn øverst i `C:\mt5\mt5_vakt.ps1`.
+Vakta finner selv alle snarveier på skrivebordet som peker på en MT5-terminal (terminal64.exe). Hver MT5-konto må altså ha en snarvei på skrivebordet. Nye kontoer blir med automatisk.
 
 ## 4. Unngå unødvendige stopp
 - **Fjernskrivebord:** lukk vinduet med krysset (frakobling). Ikke velg *Logg av*/*Sign out*, for da lukkes MT5.
@@ -28,4 +29,4 @@ Vakta bruker snarveiene «Strategi 1 FTMO - SMT» og «Strategi 2 NYSE-OD1» på
 - **Strøm:** *Strømalternativer* > aldri dvale/hvilemodus.
 
 ## 5. Varsling
-Hvis en EA likevel blir borte i over 5 minutter, får du 🔴 i Telegram, og 🟢 når den er tilbake. Åpne handler har alltid SL/TP liggende hos megleren, så de er beskyttet selv om MT5 er nede.
+Hvis en EA likevel blir borte i over 5 minutter (og MT5 ikke rakk å si fra selv), får du 🔴 i Telegram, og 🟢 når den er tilbake. Åpne handler har alltid SL/TP liggende hos megleren, så de er beskyttet selv om MT5 er nede.
