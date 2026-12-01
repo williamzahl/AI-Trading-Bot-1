@@ -42,6 +42,10 @@ class Signal(Base):
     close_profit: Mapped[float | None] = mapped_column(Float)
     close_reason: Mapped[str | None] = mapped_column(String(32))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Manuelle endringer i MT5 (meldt av EA-en): antall SL/TP-flytt og gjeldende SL/TP
+    manual_moves: Mapped[int | None] = mapped_column(Integer)
+    cur_sl: Mapped[float | None] = mapped_column(Float)
+    cur_tp: Mapped[float | None] = mapped_column(Float)
     # Ruting (strategies.yaml)
     strategy_id: Mapped[str | None] = mapped_column(String(32), index=True)
     account_id: Mapped[str | None] = mapped_column(String(32), index=True)

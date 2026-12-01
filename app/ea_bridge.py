@@ -8,6 +8,7 @@ risikovaktene bruker. Svar:
 - "cmd=close_all;reason=..."            lukk alle posisjoner (risikovakt / /lukk)
 - "id=..;symbol=..;side=..;magic=..;.." ny ordre
 """
+import html
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -22,12 +23,43 @@ from app.registry import Account
 log = logging.getLogger("smt-bot")
 
 
-async def _tell(text: str, reply_to: int | None = None) -> None:
+async def _tell(text: str, reply_to: int | None = None, html_mode: bool = False) -> dict | None:
     chat = telegram_bot.owner_chat_id()
     if not (telegram_bot.enabled() and chat):
-        return
+        return None
     extra = {"reply_to_message_id": reply_to} if reply_to else {}
-    await telegram_bot.call("sendMessage", chat_id=chat, text=text, **extra)
+    if html_mode:
+        extra["parse_mode"] = "HTML"
+    return await telegram_bot.call("sendMessage", chat_id=chat, text=text, **extra)
+
+
+def _e(v) -> str:
+    return html.escape(str(v))
+
+
+def trade_head(strat, acc: Account) -> str:
+    """«1️⃣ SMT-X1R · [FTMO 50k]» (nummeret er kontoens plass i /status)."""
+    accs = list(registry.get().accounts)
+    n = accs.index(acc.id) + 1 if acc.id in accs else 0
+    num = telegram_bot.NUM[n - 1] if 0 < n <= len(telegram_bot.NUM) else ""
+    name = strat.name if strat else "?"
+    return f"{num} {_e(name)} · [{_e(acc.name)}]".strip()
+
+
+def outcome(reason: str | None, profit: float | None) -> str:
+    """TP / SL / tSL (trailing SL i pluss) / manuell / annet."""
+    r = (reason or "").upper()
+    if r == "TP":
+        return "TP"
+    if r == "SL":
+        return "tSL" if (profit or 0) > 0 else "SL"
+    if r == "MANUAL":
+        return "manuell"
+    return "annet"
+
+
+def _usd(v: float, sign: bool = True) -> str:
+    return (f"{v:+,.2f}" if sign else f"{v:,.2f}").replace(",", " ")
 
 
 def _f(v) -> float | None:
@@ -525,27 +557,77 @@ async def record_close(acc: Account, sig_id: int | None, price: str, profit: str
         s.commit()
         strat = reg.strategy(sig.strategy_id)
         p = sig.close_profit
-        icon = "💰" if p is not None and p > 0 else "📉" if p is not None and p < 0 else "➖"
+        out = outcome(reason, p)
+        icon = {"TP": "💰", "tSL": "💵", "SL": "❌" if (p or 0) < 0 else "➖", "manuell": "✋"}.get(
+            out, "💰" if (p or 0) > 0 else "❌" if (p or 0) < 0 else "➖")
+        why = ("Trailing SL 💵" if out == "tSL" else "Stop loss i BE ➖" if out == "SL" and (p or 0) >= 0
+               else "Lukket manuelt ✋" if out == "manuell" else REASONS.get(reason.upper(), reason))
         opened = sig.exec_at or sig.received_at
         mins = (sig.closed_at - guards.aware(opened)).total_seconds() / 60 if opened else None
         r_mult = f" ({p / sig.exec_risk:+.2f} R)" if p is not None and sig.exec_risk else ""
-        lines = [f"{icon} {tag(strat, acc)} TRADE LUKKET #{sig.id}",
-                 f"{sig.signal} {sig.exec_lot or 0:g} lot {sig.mt5_symbol or sig.instrument}",
-                 f"Entry: {sig.exec_price if sig.exec_price is not None else '-'} → Exit: {price}",
-                 f"Resultat: {p:+.2f} USD{r_mult}" if p is not None else "Resultat: -",
-                 f"Grunn: {REASONS.get(reason.upper(), reason)}"]
+        head = trade_head(strat, acc)
+        lines = [head, f"{icon} TRADE LUKKET #{sig.id}", "",
+                 f"{_e(sig.signal)} {sig.exec_lot or 0:g} lot {_e(sig.mt5_symbol or sig.instrument)}",
+                 f"Entry: {sig.exec_price if sig.exec_price is not None else '-'} → Exit: {_e(price)}", "",
+                 f"Resultat: <b>{_usd(p)} USD</b>{r_mult}" if p is not None else "Resultat: -", "",
+                 f"Grunn: {_e(why)}"]
         if mins is not None:
             lines.append(f"Varighet: {mins:.0f} min")
+        if sig.manual_moves:
+            lines.append(f"✋ SL/TP flyttet manuelt: {sig.manual_moves} gang{'er' if sig.manual_moves > 1 else ''}")
         reply_to = sig.telegram_message_id
     if strat:
         trades, losses, pnl = guards.strategy_counts(strat, acc)
-        lines.append(f"I dag: {trades} trades, {losses} tap, {pnl:+.0f} $")
+        outs = guards.strategy_outcomes(strat, acc)
+        o = " / ".join(f"{n} {k}" for k, n in outs.items())
+        lines.append(f"I dag: {trades} trade{'s' if trades != 1 else ''}{', ' + o if o else ''} | "
+                     f"<b>{telegram_bot._money(pnl, True)} $</b>")
         if strat.max_losses_per_day and p is not None and p < 0 and losses >= strat.max_losses_per_day:
             lines += ["", f"🛑 Maks tap nådd: {losses} av {strat.max_losses_per_day} i dag",
-                      f"⛔ {strat.name} tar ingen flere handler i dag"]
+                      f"⛔ {_e(strat.name)} tar ingen flere handler i dag"]
     text = "\n".join(lines)
     log.info("Lukket #%s: %s", sig.id, text.replace("\n", " | "))
-    await _tell(text, reply_to)
+    await _tell(text, reply_to, html_mode=True)
+
+
+async def record_modified(acc: Account, *, strategy: str, position: str, sl: str, tp: str,
+                          old_sl: str = "", old_tp: str = "") -> None:
+    """Du har flyttet SL og/eller TP selv i MT5 (EA-en ser forskjell fra det den satte)."""
+    reg = registry.get()
+    with SessionLocal() as s:
+        sig = (s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_order_id == position[:64])
+               .order_by(Signal.id.desc()).first())
+        if not sig or sig.closed_at:
+            return
+        strat = reg.strategy(sig.strategy_id) or _strat_for(acc, strategy)
+        prev_sl = _f(old_sl) if old_sl else sig.cur_sl if sig.cur_sl is not None else sig.exec_sl
+        prev_tp = _f(old_tp) if old_tp else sig.cur_tp if sig.cur_tp is not None else sig.exec_tp
+        new_sl, new_tp = _f(sl), _f(tp)
+        e, sl0 = sig.exec_price, sig.exec_sl
+        d = 1 if (sig.signal or "").upper() == "BUY" else -1
+        risk = abs(e - sl0) if e is not None and sl0 is not None else 0
+
+        def r_of(x):
+            if not x or not risk:
+                return ""
+            r = d * (x - e) / risk
+            return " (BE)" if abs(r) < 0.02 else f" ({r:+.2f} R)"
+
+        def px(x):
+            return "ingen" if not x else f"{x:g}"
+        rows = []
+        if new_sl is not None and (prev_sl is None or abs((new_sl or 0) - (prev_sl or 0)) > 1e-9):
+            rows.append(f"🛑 SL: {px(prev_sl)} → <b>{px(new_sl)}</b>{r_of(new_sl)}")
+        if new_tp is not None and (prev_tp is None or abs((new_tp or 0) - (prev_tp or 0)) > 1e-9):
+            rows.append(f"🎯 TP: {px(prev_tp)} → <b>{px(new_tp)}</b>{r_of(new_tp)}")
+        if not rows:
+            return
+        sig.manual_moves = (sig.manual_moves or 0) + 1
+        sig.cur_sl, sig.cur_tp = new_sl, new_tp
+        s.commit()
+        text = "\n".join([trade_head(strat, acc), f"✋ SL/TP FLYTTET MANUELT #{sig.id}", ""] + rows)
+        reply_to = sig.telegram_message_id
+    await _tell(text, reply_to, html_mode=True)
 
 
 # ---------------------------------------------------------------------------
@@ -628,10 +710,11 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         e_, sl_, tp_ = _f(price), _f(sl), _f(tp)
         if e_ and sl_ and tp_ and abs(e_ - sl_) > 0:
             rr = round(abs(tp_ - e_) / abs(e_ - sl_), 1)  # faktisk RR fra EA-ens SL/TP
-        risk_line = f"Risiko: {r:.0f} $ → Mål: {r * rr:.0f} $ (1:{rr:g})\n" if r else ""
+        risk_line = f"Risiko: <b>{r:.0f} $</b> → Mål: <b>{r * rr:.0f} $</b> (1:{rr:g})" if r else ""
         if r and tp_ == 0:
-            risk_line = f"Risiko: {r:.0f} $ → Ingen fast TP (trailing SL)\n"
+            risk_line = f"Risiko: <b>{r:.0f} $</b> → Ingen fast TP (trailing SL)"
             tp = "ingen"
+        sig.cur_sl, sig.cur_tp = _f(sl), _f(tp) if tp != "ingen" else 0.0
         info = ""
         if extra.get("strength"):
             info += f"Styrke: {extra['strength']} %"
@@ -644,16 +727,22 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         if extra.get("risk_pct"):
             half = " (halvert etter drawdown)" if extra.get("halved") == "1" else ""
             info += f"{chr(10) if info else ''}Risiko: {extra['risk_pct']} % av balansen{half}"
-        text = (f"✅ {tag(strat, acc)} TRADE TATT #{sig_id} (EA)\n"
-                f"{icon} {side} {sig.exec_lot or 0:g} lot {symbol}\n"
-                f"Entry: {price}\nSL: {sl}\nTP: {tp}\n{risk_line}"
-                f"{info + chr(10) if info else ''}Ticket: {position}")
+        title = "➕ PÅFYLL" if extra.get("kind") == "add" else "✅ TRADE TATT"
+        parts = [f"{trade_head(strat, acc)}\n{title} #{sig_id}",
+                 f"{icon} {side} {sig.exec_lot or 0:g} lot - {_e(symbol)}",
+                 f"Entry: {_e(price)}\nSL: {_e(sl)}\nTP: {_e(tp)}"]
+        if risk_line:
+            parts.append(risk_line)
+        if info:
+            parts.append(_e(info))
+        parts.append(f"Ticket: {_e(position)}")
+        text = "\n\n".join(parts)
         sig.exec_message = text[:500]
         s.commit()
     log.info("EA-handel #%s: %s", sig_id, text.replace("\n", " | "))
     chat = telegram_bot.owner_chat_id()
     if telegram_bot.enabled() and chat:
-        res = await telegram_bot.call("sendMessage", chat_id=chat, text=text)
+        res = await telegram_bot.call("sendMessage", chat_id=chat, text=text, parse_mode="HTML")
         if isinstance(res, dict) and res.get("ok"):
             with SessionLocal() as s:
                 row = s.get(Signal, sig_id)
