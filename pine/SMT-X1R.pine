@@ -21,6 +21,8 @@ string tableModeInput = input.string("Compact (mobile)", "X1R table", options=["
 string tablePosInput = input.string("Top right", "Table position", options=["Top right", "Top left", "Middle right", "Bottom right", "Bottom left"], group=GROUP_TABLE)
 string tableSizeInput = input.string("Auto", "Table text size", options=["Auto", "Tiny", "Small", "Normal", "Large"], group=GROUP_TABLE,
      tooltip="Auto = Normal. Choose Small or Tiny if the table is too big.")
+int tableGap = input.int(2, "Empty rows above the table", minval=0, maxval=5, group=GROUP_TABLE,
+     tooltip="Moves the table down so it does not cover the symbol name at the top of the chart (on the phone too).")
 bool showTradeTable = tableModeInput != "Off"
 string GROUP_SYMBOLS = "Symbols"
 string nasSymbolInput = input.symbol("PEPPERSTONE:NAS100", "Nasdaq 100 CFD", group=GROUP_SYMBOLS)
@@ -1613,18 +1615,21 @@ f_size(string s, bool compact) =>
     s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : size.normal
 f_money(float v) =>
     (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
-var table nycTable = table.new(f_pos(tablePosInput), 2, 17, border_width=1)
+var table nycTable = table.new(f_pos(tablePosInput), 2, 22, border_width=1)
 f_row(int r, string k, string v, color c, string sz) =>
-    table.cell(nycTable, 0, r, k, text_color=color.white, text_size=sz, text_halign=text.align_left)
-    table.cell(nycTable, 1, r, v, text_color=c, text_size=sz, text_halign=text.align_right)
+    table.cell(nycTable, 0, r + tableGap, k, text_color=color.white, text_size=sz, text_halign=text.align_left)
+    table.cell(nycTable, 1, r + tableGap, v, text_color=c, text_size=sz, text_halign=text.align_right)
 if barstate.islast and showTradeTable
     bool compact = tableModeInput == "Compact (mobile)"
     string sz = f_size(tableSizeInput, compact)
-    table.clear(nycTable, 0, 0, 1, 16)
+    table.clear(nycTable, 0, 0, 1, 21)
+    if tableGap > 0
+        for g = 0 to tableGap - 1
+            table.cell(nycTable, 0, g, " ", text_size=f_size(tableSizeInput, false))
     color hdr = color.new(color.blue, 55)
     color txt = color.white
     bool todayStopped = nycMaxLosses > 0 and f_dayKey(timenow) == lossDayKey and lossDayCount >= nycMaxLosses
-    string status = not chartIsNAS ? "Put me on a NAS100 chart" : not nycEnabled ? "Off" : tOpen ? "In a trade" : todayStopped ? (compact ? "Stop " + str.tostring(lossDayCount) + "L" : "Stopped for today (" + str.tostring(lossDayCount) + " losses)") : compact ? "Wait" : "Waiting for signal"
+    string status = not chartIsNAS ? "Put me on a NAS100 chart" : not nycEnabled ? "Off" : tOpen ? "In a trade" : todayStopped ? (compact ? "Trading stopped (" + str.tostring(lossDayCount) + "L)" : "Stopped for today (" + str.tostring(lossDayCount) + " losses)") : compact ? "Wait" : "Waiting for signal"
     float nextRisk = simBalance <= -accountSize * reduceAtPct / 100.0 ? riskReduced : riskNormal
     // Simulated P/L for the chosen window, risk step applied trade by trade.
     int closedCount = array.size(closedR)
@@ -1671,8 +1676,8 @@ if barstate.islast and showTradeTable
     color lastCol = na(lastR) ? txt : lastR > 0.01 ? bullishColor : lastR < -0.01 ? bearishColor : txt
     string balText = "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.00") + "%)"
     color balCol = liveBal >= accountSize ? bullishColor : bearishColor
-    table.cell(nycTable, 0, 0, compact ? "X1R · " + mgmtShort : "X1R (1M SMT) · " + mgmtShort, text_color=txt, bgcolor=hdr, text_size=sz)
-    table.cell(nycTable, 1, 0, status, text_color=txt, bgcolor=hdr, text_size=sz)
+    table.cell(nycTable, 0, tableGap, compact ? "X1R · " + mgmtShort : "X1R (1M SMT) · " + mgmtShort, text_color=txt, bgcolor=hdr, text_size=sz)
+    table.cell(nycTable, 1, tableGap, status, text_color=txt, bgcolor=hdr, text_size=sz)
     if compact
         string stopTag = tTrailDone ? "tSL " : tBeDone ? "BE " : "SL "
         string pxTP = na(tTP) ? "none" : str.tostring(tTP, format.mintick)
