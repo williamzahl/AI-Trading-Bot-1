@@ -665,3 +665,20 @@ def test_restart_after_silent_close_says_how_long(setup):
                                  "text": "X1R v3.40 startet paa konto 1515466555. Leste 5999/6000 1M-bars, siste x."})
     m = [x for x in SENT if "🟢 ONLINE" in x]
     assert len(m) == 1 and "Startet på nytt etter 3 min uten kontakt" in m[0] and "MT5 ble trolig lukket" in m[0]
+
+
+def test_restart_gap_when_startup_message_comes_before_heartbeat(setup):
+    from datetime import timedelta
+    from app import guards
+    from app.models import EAState
+    c = setup
+    hb2(c, "x1r")
+    with SessionLocal() as s:
+        st = s.get(EAState, "x1r")
+        st.last_seen = guards.now_utc() - timedelta(minutes=2)
+        s.commit()
+    SENT.clear()
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
+                                 "text": "X1R v3.40 startet paa konto 1515466555. Leste 5999/6000 1M-bars, siste x."})
+    m = [x for x in SENT if "🟢 ONLINE" in x]
+    assert len(m) == 1 and "Startet på nytt etter 2 min uten kontakt" in m[0]

@@ -262,8 +262,13 @@ async def _went_online(acc: Account, strat, version: str = "", extra: list[str] 
         gap = get_setting(f"ea_gap:{eid}") or ""
         set_setting(f"ea_gap:{eid}", "")
         last, _, seen = gap.partition(":")
-        if last and seen and guards.now_utc().timestamp() - float(seen) < 300:
-            lines.append(f"🔄 Startet på nytt etter {_ago(float(seen) - float(last))} uten kontakt")
+        now_ts = guards.now_utc().timestamp()
+        silent = float(seen) - float(last) if last and seen and now_ts - float(seen) < 300 else 0.0
+        st = ea_state(eid)   # startmeldingen kommer ofte foer foerste heartbeat: se paa sist kontakt direkte
+        if st and st.last_seen:
+            silent = max(silent, now_ts - guards.aware(st.last_seen).timestamp())
+        if silent > 60:
+            lines.append(f"🔄 Startet på nytt etter {_ago(silent)} uten kontakt")
             lines.append("❓ MT5 ble trolig lukket (rakk ikke å si fra)")
         else:
             lines.append("🔄 Startet på nytt")
