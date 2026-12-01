@@ -10,7 +10,6 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import func
 
 from app import config, executor, guards, registry
 from app.db import SessionLocal, get_setting, set_setting
@@ -215,8 +214,7 @@ def _ea_for(strat: registry.Strategy, acc: registry.Account):
 
 
 def _account_head(acc: registry.Account) -> str:
-    login = (f" · {acc.broker} {acc.login}" if acc.broker and acc.login
-             else f" · {acc.login}" if acc.login else "")
+    login = f" · {acc.login}" if acc.login else ""
     return f"🏦 <b>{html.escape(acc.name)}</b>{html.escape(login)}"
 
 
@@ -240,9 +238,27 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
         lines.append("   ⚠️ MT5 er ikke logget inn på noen konto" if off[0] == "0"
                      else f"   ⚠️ MT5 er logget inn på feil konto ({html.escape(off[0])})")
     trades, losses, pnl = guards.strategy_counts(strat, acc)
-    cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
-    lines.append(f"   I dag: {trades} trades · {losses}{cap} tap · {_money(pnl, True)} $")
+    lines += ["   I dag: " + _trades(trades) + _losses(strat, trades, losses, always=True),
+              f"   {_money(pnl, True)} $" + _outcomes(strat, acc)]
     return lines
+
+
+def _trades(n: int) -> str:
+    return f"{n} trade" if n == 1 else f"{n} trades"
+
+
+def _losses(strat: registry.Strategy, trades: int, losses: int, always: bool = False) -> str:
+    """« · 1/3 tap» bare når det er en handel (i kontoblokken alltid for strategier med tapsgrense)."""
+    cap = strat.max_losses_per_day
+    if trades or losses or (always and cap):
+        return f" · {losses}/{cap} tap" if cap else f" · {losses} tap"
+    return ""
+
+
+def _outcomes(strat: registry.Strategy, acc: registry.Account) -> str:
+    """« · <i>1 SL / 1 TP / 1 tSL</i>», tomt hvis ingen handel er lukket i dag."""
+    out = guards.strategy_outcomes(strat, acc)
+    return f" · <i>{' / '.join(f'{n} {k}' for k, n in out.items())}</i>" if out else ""
 
 
 def account_block(acc: registry.Account, n: int | None = None) -> str:
@@ -253,7 +269,7 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
     lines = []
     if n:
         lines.append(_num(n))
-    lines += [_account_head(acc), "", "✅ Konto: åpen for handel" if not why else f"⛔ Konto: {html.escape(why)}"]
+    lines += [_account_head(acc), "", "✅ Konto: Åpen" if not why else f"⛔ Konto: {html.escape(why)}"]
     if st and st.balance is not None:
         lines += ["", f"💰 Balanse: {_money(st.balance)} $",
                   f"📈 Equity: {_money(lv.equity)} $",
@@ -263,6 +279,8 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
         pct = f" ({lv.day_pnl / lv.initial * 100:+.2f} %)" if lv.initial else ""
         lines.append(f"Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
     g = acc.guards
+    if g.daily_loss_pct is not None or g.max_loss_pct is not None:
+        lines.append("")
     if g.daily_loss_pct is not None:
         stop = f" ({g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else ""
         lines.append(f"🛡 Dagstap: {lv.day_loss_pct:.2f} % av {g.daily_loss_pct:g} %{stop}")
@@ -271,12 +289,10 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
         lines.append(f"🛡 Totalt: {lv.total_loss_pct:.2f} % av {g.max_loss_pct:g} %{stop}")
     strats = registry.get().strategies_for(acc.id)
     if not strats:
-        lines.append("\n<i>Ingen strategier på kontoen</i>")
-    if strats:
-        lines.append("")
+        lines += ["", "<i>Ingen strategier på kontoen</i>"]
     for strat in strats:
         lines += [""] + _strategy_lines(strat, acc)
-    return "\n".join(lines).replace("\n\n\n\n", "\n\n\n")
+    return "\n".join(lines).replace("\n\n\n", "\n\n")
 
 
 def account_text(acc: registry.Account) -> str:
@@ -313,18 +329,19 @@ def overview_text(accounts: list) -> str:
         for strat in registry.get().strategies_for(acc.id):
             trades, losses, pnl = guards.strategy_counts(strat, acc)
             total += pnl or 0
-            cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
-            lines.append(f"   {_light(strat, acc)} {html.escape(strat.name)}: "
-                         f"{trades} trades · {losses}{cap} tap · {_money(pnl, True)} $")
+            lines += [f"   {_light(strat, acc)} {html.escape(strat.name)}: {_trades(trades)}"
+                      + _losses(strat, trades, losses),
+                      f"         {_money(pnl, True)} $" + _outcomes(strat, acc)]
         lines.append("")
     for num, name in _empty_slots(len(accounts) + 1):
-        lines.append(f"{num} <i>{html.escape(name)} · ikke satt opp ennå</i>" if name else f"{num} <i>Ledig plass</i>")
+        lines.append(f"{num} <i>{html.escape(name)} · ikke satt opp ennå</i>" if name
+                     else f"{num} <i>Strategi ikke satt opp</i>")
     now = datetime.now(timezone.utc)
     sums = [sum(r[3] for r in pnl_rows(now - timedelta(days=d), now + timedelta(seconds=1)).values())
             for d in (7, 30)]
-    lines += ["", f"💵 <b>Sum i dag: {_money(total, True)} $</b>",
-              f"💵 Sum siste 7 dager: {_money(sums[0], True)} $",
-              f"💵 Sum siste 30 dager: {_money(sums[1], True)} $",
+    lines += ["", f"💵 <b>P/L i dag: {_money(total, True)} $</b>",
+              f"💵 P/L siste 7 dager: {_money(sums[0], True)} $",
+              f"💵 P/L siste 30 dager: {_money(sums[1], True)} $",
               "", "🟢 kjører", "⛔ stoppet", "🔴 EA ikke sett"]
     return "\n".join(lines)
 
@@ -338,12 +355,12 @@ def status_text(target: str | None = None) -> str:
         if not acc:
             return f"Fant ingen konto eller strategi «{html.escape(target)}». Se /strategier."
         return account_block(acc, accounts.index(acc) + 1)
-    head = [f"📋 <b>STATUS</b> · {datetime.now(OSLO).strftime('%d.%m %H:%M')}"]
+    head = [f"📋 <b>STATUS</b> · {datetime.now(OSLO).strftime('%d.%m.%Y - %H:%M')}"]
     if not config.EXECUTION_ENABLED:
         head.append("⛔ EXECUTION_ENABLED er AV i Render: ingen ordre sendes")
     elif guards.is_paused("all"):
         head.append("⛔ ALT ER PAUSET (/resume alle)")
-    top = "\n".join(head) + "\n\n" + overview_text(accounts)
+    top = "\n".join(head + [LINE]) + "\n\n" + overview_text(accounts)
     parts = [top] + [account_block(a, n) for n, a in enumerate(accounts, 1)]
     for num, name in _empty_slots(len(accounts) + 1):
         parts.append(f"{num}\n<b>{html.escape(name) if name else 'Ledig plass'}</b>\n<i>Ikke satt opp ennå.</i>")
@@ -351,18 +368,22 @@ def status_text(target: str | None = None) -> str:
 
 
 def pnl_rows(start: datetime, end: datetime) -> dict[str, tuple[int, int, int, float]]:
-    """{strategi: (trades lukket, vinn, tap, sum USD)}."""
+    """{strategi: (trades lukket, vinn, tap, sum USD)}.
+    Handler lukket før en konto ble nullstilt (/nullstill eller ny login) telles ikke med.
+    """
+    reg = registry.get()
+    cuts = {a.id: guards.count_from(a) for a in reg.accounts.values()}
     with SessionLocal() as s:
-        rows = (s.query(Signal.strategy_id, func.count(Signal.id),
-                        func.sum(func.coalesce(Signal.close_profit, 0.0)))
-                .filter(Signal.closed_at >= start, Signal.closed_at < end, Signal.strategy_id.isnot(None))
-                .group_by(Signal.strategy_id).all())
-        out = {}
-        for sid, n, total in rows:
-            q = s.query(Signal).filter(Signal.strategy_id == sid, Signal.closed_at >= start, Signal.closed_at < end)
-            wins = q.filter(Signal.close_profit > 0).count()
-            losses = q.filter(Signal.close_profit < 0).count()
-            out[sid] = (n, wins, losses, float(total or 0))
+        rows = (s.query(Signal.strategy_id, Signal.account_id, Signal.closed_at, Signal.close_profit)
+                .filter(Signal.closed_at >= start, Signal.closed_at < end, Signal.strategy_id.isnot(None)).all())
+    out: dict = {}
+    for sid, aid, closed, profit in rows:
+        cut = cuts.get(aid)
+        if cut and guards.aware(closed) < cut:
+            continue
+        n, w, l, total = out.get(sid, (0, 0, 0, 0.0))
+        p = profit or 0.0
+        out[sid] = (n + 1, w + (p > 0), l + (p < 0), total + p)
     return out
 
 

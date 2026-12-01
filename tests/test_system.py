@@ -1,6 +1,7 @@
 """Ende-til-ende: TradingView -> Render -> EA, med risikovakter og Telegram."""
 import asyncio
 import time
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -107,7 +108,7 @@ def test_fill_close_and_max_losses_per_day(setup):
                                       "price": 21000, "sl": 20950, "tp": 21125, "lot": 5, "risk": 250})
         c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": f"T{i}", "price": 20950,
                                       "profit": -250, "reason": "SL"})
-    assert any("3 tap i dag" in t for t in SENT)
+    assert any("Maks tap nådd: 3 av 3 i dag" in t for t in SENT)
     r = c.post("/webhook/tradingview", json=x1r())
     assert poll(c).text == "NONE"
     with SessionLocal() as s:
@@ -297,7 +298,7 @@ def test_ea_bye_reason_and_broker_connection(setup, monkeypatch):
     c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "5"})  # innstillinger endret
     assert not any("🔴 OFFLINE" in m for m in SENT)
     c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "1"})
-    assert any("Grunn: EA-en ble fjernet fra chartet" in m for m in SENT)
+    assert any("❓ EA-en ble fjernet fra chartet" in m for m in SENT)
     hb(c)
     assert any("🟢 ONLINE" in m and "Var borte i" in m for m in SENT)
     monkeypatch.setattr(config, "CONN_LOST_ALERT_SECONDS", 0)
@@ -425,7 +426,8 @@ def test_x1r_alone_on_konto3(setup):
     assert r.text.startswith("id=")
     assert any("[SMT-X1R2 · Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
-    assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣ <i>Ledig plass</i>" in txt
+    assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣ <i>Strategi ikke satt opp</i>" in txt
+    assert "🟢 SMT-X1R2: 1 trade · 0/3 tap\n" in txt and "4️⃣\n<b>Ledig plass</b>" in txt
 
 
 def test_no_account_logged_in_is_silent(setup):
@@ -445,7 +447,84 @@ def test_skipped_signal_message_is_formatted(setup):
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
                                  "text": "Signal SALG 2026.12.01 16:04 ble ikke tatt: 3 tap i dag (maks 3)"})
     m = SENT[-1]
-    assert "🔴 SALG · 01.12 kl. 15:04" in m and "❓ Grunn: 3 tap i dag (maks 3)" in m and m.startswith("⏭ ")
+    assert m.startswith("🛑 SMT-X1R · FTMO 50k\n") and "🔴 SALG-signal kl. 15:04 ble ikke tatt" in m
+    assert "⛔ Maks tap nådd: 3 av 3 i dag" in m and "▶️ Handler igjen fra kl. " in m
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
+                                 "text": "Signal KJOEP 2026.12.01 16:04 ble ikke tatt: signalet er for gammelt"})
+    m = SENT[-1]
+    assert m.startswith("⏭ SMT-X1R · FTMO 50k") and "🟢 KJØP-signal 01.12 kl. 15:04 ble ikke tatt" in m
+    assert "❓ Signalet er for gammelt" in m
+
+
+def test_x1r_restart_time_is_22_utc_in_oslo():
+    from app import ea_bridge
+    assert ea_bridge.x1r_restart_oslo(datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc)) == "23:00"
+    assert ea_bridge.x1r_restart_oslo(datetime(2026, 7, 1, 23, 0, tzinfo=timezone.utc)) == "00:00"
+
+
+def test_status_outcomes_in_italics_and_no_loss_text_without_trades(setup):
+    c = setup
+    hb2(c, "x1r", ver="3.10")
+    hb2(c, "nyod2", ver="4.20")
+    txt = telegram_bot.status_text()
+    assert "🟢 NYSE-OD2: 0 trades\n" in txt and "🟢 SMT-X1R: 0 trades\n" in txt
+    assert "   I dag: 0 trades · 0/3 tap" in txt  # kontoblokken viser tapsgrensen til SMT
+    assert "💵 <b>P/L i dag: +0 $</b>" in txt and "✅ Konto: Åpen" in txt
+    # TP, SL og trailing SL i pluss
+    for pos, profit, reason in (("A1", 750, "TP"), ("A2", -250, "SL"), ("A3", 375, "SL")):
+        c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash",
+                                      "side": "BUY", "position": pos, "price": 27000, "sl": 26950,
+                                      "tp": 27150, "lot": 1, "risk": 250})
+        c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": pos, "price": 27000,
+                                      "profit": profit, "reason": reason})
+    txt = telegram_bot.status_text()
+    assert "🟢 SMT-X1R: 3 trades · 1/3 tap\n         +875 $ · <i>1 SL / 1 TP / 1 tSL</i>" in txt
+    assert "   +875 $ · <i>1 SL / 1 TP / 1 tSL</i>" in txt
+
+
+def test_week_and_month_pnl_skip_reset_account(setup):
+    from datetime import timedelta
+    from app import guards
+    c = setup
+    hb2(c, "x1r3", key="x1r3-key", login="62161681", ver="3.10")
+    c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "SELL",
+                                  "position": "77", "price": 27000, "sl": 27050, "tp": 26875, "lot": 1, "risk": 245})
+    c.post("/mt5/closed", params={"key": "x1r3-key", "id": "", "position": "77", "price": 27050,
+                                  "profit": -245, "reason": "SL"})
+    now = datetime.now(timezone.utc)
+    rows = lambda: telegram_bot.pnl_rows(now - timedelta(days=7), now + timedelta(seconds=5))
+    assert rows()["x1r3"][3] == -245
+    guards.reset_account(registry.get().account("konto3"))
+    assert "x1r3" not in rows()
+    assert "P/L siste 7 dager: +0 $" in telegram_bot.status_text()
+
+
+def test_mt5_closed_gives_one_message_per_account(setup):
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    c = setup
+    hb2(c, "x1r", ver="3.10")
+    hb2(c, "nyod2", ver="4.20")
+    SENT.clear()
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "9"})
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "9"})
+    assert len(SENT) == 1 and "SMT-X1R + NYSE-OD2" in SENT[0] and "MT5 ble lukket på VPS-en" in SENT[0]
+    with SessionLocal() as s:
+        for eid in ("x1r", "nyod2"):
+            s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(minutes=10)
+        s.commit()
+    asyncio.run(ea_bridge.check_eas())
+    assert len(SENT) == 1  # alt meldt
+    # Krasj uten bye: watchdog samler begge EA-ene på kontoen i én melding
+    hb2(c, "x1r", ver="3.10")
+    hb2(c, "nyod2", ver="4.20")
+    with SessionLocal() as s:
+        for eid in ("x1r", "nyod2"):
+            s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(minutes=10)
+        s.commit()
+    SENT.clear()
+    asyncio.run(ea_bridge.check_eas())
+    assert len(SENT) == 1 and "🔴 OFFLINE · SMT-X1R + NYSE-OD2" in SENT[0] and "Ingen kontakt på" in SENT[0]
 
 
 

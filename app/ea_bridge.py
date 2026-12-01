@@ -242,12 +242,30 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
     set_setting(f"ea_bye:{eid}", text)
     if restarts:
         return  # starter igjen med en gang; ingen grunn til å varsle
-    _mark_down(eid, guards.now_utc().timestamp())
-    what_now = ("🔁 MT5-vakta på VPS-en starter den igjen innen 5 min" if reason == "9" else
-                "👉 Må startes igjen manuelt" if reason in ("1", "4", "7", "8") else "")
-    lines = [f"❓ Grunn: {text[0].upper() + text[1:]}", "⛔ Ingen nye handler"]
-    if what_now:
-        lines.append(what_now)
+    now = guards.now_utc().timestamp()
+    _mark_down(eid, now)
+    if reason == "9":
+        # MT5 er lukket: alle EA-ene på kontoen stopper samtidig. Én melding for hele kontoen.
+        key = f"mt5_closed:{acc.id}"
+        try:
+            recent = now - float(get_setting(key) or 0) < 120
+        except ValueError:
+            recent = False
+        if recent:
+            return
+        set_setting(key, f"{now:.3f}")
+        for other in registry.get().strategies_for(acc.id):
+            if other.enabled and get_setting(f"ea_down:{other.id}") != "1" and ea_state(other.id):
+                _mark_down(other.id, now)
+        await _tell(_status_msg(acc, None, False, [
+            "🖥 MT5 ble lukket på VPS-en",
+            "⛔ Ingen nye handler på kontoen", "",
+            "🔁 MT5-vakta starter MT5 igjen innen 5 min",
+            "🛡 Åpne handler har SL/TP hos megleren"]))
+        return
+    lines = [f"❓ {text[0].upper() + text[1:]}", "⛔ Ingen nye handler", ""]
+    if reason in ("1", "4", "7", "8"):
+        lines.append("👉 Må startes igjen manuelt")
     lines.append("🛡 Åpne handler har SL/TP hos megleren")
     await _tell(_status_msg(acc, strat, False, lines))
 
@@ -276,6 +294,7 @@ async def check_eas() -> None:
             set_setting(f"ea_down:{r.id}", "0")
         s.commit()
         rows = [r for r in rows if r not in stale]
+    down: dict[str, list] = {}  # konto-id -> [(strategi, alder)] som falt ut i denne runden
     for st in rows:
         acc = reg.account(st.account_id)
         strat = reg.strategy(st.strategy_id) if st.strategy_id else None
@@ -291,12 +310,20 @@ async def check_eas() -> None:
             off = off_account(st.id)
             if off and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS:
                 continue  # EA-en lever, men paa feil/ingen konto: det er alt varslet
-            await _tell(_status_msg(acc, strat, False, [
-                f"⏱ Ingen kontakt på {_ago(age)}",
-                "❓ Grunn: Ingen beskjed fra EA-en. Trolig har MT5 eller VPS-en krasjet,",
-                "    VPS-en startet på nytt, eller nettet på VPS-en er nede",
-                "🔁 MT5-vakta starter MT5 igjen hvis den er lukket",
-                "🛡 Åpne handler har SL/TP hos megleren"]))
+            down.setdefault(acc.id, []).append((strat, age))
+    for acc_id, items in down.items():
+        # Én melding per konto, selv om flere EA-er på samme MT5 forsvant samtidig
+        acc = reg.account(acc_id)
+        strats = [x for x, _ in items]
+        names = " + ".join(x.name for x in strats if x) or acc.name
+        _, account_line = _who(acc, None)
+        await _tell("\n".join([
+            f"🔴 OFFLINE · {names}", account_line, "",
+            f"⏱ Ingen kontakt på {_ago(max(a for _, a in items))}",
+            "⛔ Ingen nye handler", "",
+            "❓ Trolig er MT5 eller VPS-en krasjet, startet på nytt eller uten nett",
+            "🔁 MT5-vakta starter MT5 igjen hvis den er lukket",
+            "🛡 Åpne handler har SL/TP hos megleren"]))
 
 
 async def next_order(acc: Account, *, login: str = "", algo: str = "", vps: str = "", balance: str = "",
@@ -383,10 +410,26 @@ def _srv_to_oslo(srv: str) -> str:
         return srv
 
 
+def x1r_restart_oslo(now: datetime | None = None) -> str:
+    """Når en ny X1R-dag starter (22:00 UTC), som norsk klokkeslett, f.eks. "23:00"."""
+    now = now or datetime.now(timezone.utc)
+    nxt = now.replace(hour=22, minute=0, second=0, microsecond=0)
+    if nxt <= now:
+        nxt += timedelta(days=1)
+    return nxt.astimezone(ZoneInfo("Europe/Oslo")).strftime("%H:%M")
+
+
 def _skip_msg(head: str, buy: bool, srv_time: str, why: str) -> str:
     side = "🟢 KJØP" if buy else "🔴 SALG"
-    return "\n".join([f"⏭ {head}", "", f"{side} · {_srv_to_oslo(srv_time)}",
-                      "🚫 Signalet ble ikke tatt", f"❓ Grunn: {why[:1].upper() + why[1:]}"])
+    when = _srv_to_oslo(srv_time)
+    head = head.strip("[]")
+    cap = re.match(r"(\d+) tap i dag \(maks (\d+)\)", why)
+    if cap:
+        return "\n".join([f"🛑 {head}", "", f"{side}-signal kl. {when.split('kl. ')[-1]} ble ikke tatt", "",
+                          f"⛔ Maks tap nådd: {cap.group(1)} av {cap.group(2)} i dag",
+                          f"▶️ Handler igjen fra kl. {x1r_restart_oslo()}"])
+    return "\n".join([f"⏭ {head}", "", f"{side}-signal {when} ble ikke tatt", "",
+                      f"❓ {why[:1].upper() + why[1:]}"])
 
 
 def _norsk(text: str) -> str:
@@ -468,7 +511,8 @@ async def record_close(acc: Account, sig_id: int | None, price: str, profit: str
         trades, losses, pnl = guards.strategy_counts(strat, acc)
         lines.append(f"I dag: {trades} trades, {losses} tap, {pnl:+.0f} $")
         if strat.max_losses_per_day and p is not None and p < 0 and losses >= strat.max_losses_per_day:
-            lines.append(f"🛑 {losses} tap i dag: {strat.name} stopper til i morgen.")
+            lines += ["", f"🛑 Maks tap nådd: {losses} av {strat.max_losses_per_day} i dag",
+                      f"⛔ {strat.name} tar ingen flere handler i dag"]
     text = "\n".join(lines)
     log.info("Lukket #%s: %s", sig.id, text.replace("\n", " | "))
     await _tell(text, reply_to)
