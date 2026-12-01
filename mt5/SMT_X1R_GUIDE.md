@@ -63,3 +63,10 @@ Under *Inputs > Handel* velger du **InpMgmt** fra en liste. InpRR, InpTrailStart
 - EA-en melder valget til Render. `/strategier` i Telegram viser det, og du får en melding når det endres.
 - Oppdatering: bytt ut `SMT_X1R.mq5`, trykk F7, legg EA-en på chartet igjen og velg InpMgmt.
 - Pine-indikatoren har de samme fem valgene under *Trade management*.
+
+## NYSE-OD v4.30: TP 10R og trailing SL fra +5R
+- Nytt: TP er 10R (før 8R). Påfyll ½ ved +2R med SL på alt til entry er som før. Fra +5R følger SL på alle NYSE-OD-posisjoner 3R bak beste pris (lukkede M1-barer). Lukkes fortsatt 16:00 NY.
+- Nye innstillinger: **InpTrailStartR** = 5.0 (0 slår av) og **InpTrailDistR** = 3.0. **Sjekk at InpTP_R = 10** etter oppdatering, siden MT5 kan beholde den gamle verdien (8).
+- Backtest des. 2021–nov. 2026: +296R / maks DD 15R mot +273R / 15R. Siste 12 mnd: +92R mot +82R. Se `backtest/nyse_mgmt/RAPPORT.md`.
+- Oppdatering: bytt ut `NYSE_OpeningDrive.mq5`, trykk F7. Gjør det på begge kontoene (FTMO: `nyod2`, Pepperstone 1: `nyod`).
+- Pine: `pine/NYSE_OpeningDrive.pine` har de samme reglene.

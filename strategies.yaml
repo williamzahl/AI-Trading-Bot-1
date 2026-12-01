@@ -101,9 +101,9 @@ strategies:
     symbols: [NAS100]
     entry_events: [entry]
     risk_pct: 0.6
-    rr: 8
+    rr: 10
     sl_mode: level
-    mgmt: "TP 8R, påfyll 0,5x ved +2R, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
+    mgmt: "TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing SL fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
 
   nyod2:
     name: NYSE-OD2
@@ -114,9 +114,9 @@ strategies:
     symbols: [NAS100]
     entry_events: [entry]
     risk_pct: 1.0                    # det EA-en bruker i CHALLENGE-modus paa FTMO
-    rr: 8
+    rr: 10
     sl_mode: level
-    mgmt: "TP 8R, påfyll 0,5x ved +2R, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
+    mgmt: "TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing SL fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
     # EA-en paa FTMO: InpKey = verdien av EA_KEY_FTMO1, InpStrategyId = nyod2
 
   x1r3:

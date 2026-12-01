@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| NYSE_OpeningDrive.mq5  (v4.20)                                   |
+//| NYSE_OpeningDrive.mq5  (v4.30)                                   |
 //| NAS100 premarket-range breakout ved NY cash open, med US500-filter|
 //|                                                                  |
 //| Regler (NY-tid, Pepperstone servertid = NY + 7 t):               |
@@ -12,7 +12,10 @@
 //| 5. NAS må være >= InpMinRS_bp sterkere enn US500 siden 09:00     |
 //|    (i bruddretningen, i basispunkter: 6 = 0,06 %-poeng).         |
 //| 6. SL = motsatt side av rangen (minst InpMinSLPct av prisen).    |
-//| 7. TP = 8R. Ved +2R: legg til 1/2 posisjon, SL på alt til entry. |
+//| 7. TP = 10R. Ved +2R: legg til 1/2 posisjon, SL på alt til entry.|
+//|    v4.30: fra +5R følger SL på alt 3R bak beste pris (lukkede    |
+//|    M1-barer). Backtest des. 2021-nov. 2026: +296R / DD 15R mot   |
+//|    +273R / 15R for TP 8R uten trailing (siste 12 mnd +92 mot +82)|
 //| 8. Alt lukkes 16:00 NY (22:00 Oslo). Maks én handel per dag.     |
 //| Risiko (v4.20): InpChallenge = true -> 1,0 % (fase 1 og 2),       |
 //| false -> 0,6 % (funded). Halveres når balansen er mer enn         |
@@ -25,8 +28,8 @@
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NYSE Opening Drive v4"
-#property description "NYSE Opening Drive v4.20: NAS100 breakout ved NY open (15:30) med US500-filter. Challenge-bryter og felles kontovakt med X1R. Magic 260930."
-#property version   "4.20"
+#property description "NYSE Opening Drive v4.30: NAS100 breakout ved NY open (15:30) med US500-filter. Challenge-bryter og felles kontovakt med X1R. Magic 260930."
+#property version   "4.30"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -37,7 +40,9 @@ input bool   InpChallenge     = true;      // Challenge (fase 1/2) = true, funde
 input double InpRiskChallenge = 1.0;       // Risiko per handel i challenge (% av balansen)
 input double InpRiskFunded    = 0.6;       // Risiko per handel naar funded (% av balansen)
 input double InpDDHalvePct    = 5.0;       // Halver risiko når balansen er så mange % under toppen (0 = av)
-input double InpTP_R          = 8.0;       // Take profit i R
+input double InpTP_R          = 10.0;      // Take profit i R
+input double InpTrailStartR   = 5.0;       // Trailing SL: start ved +R (0 = av)
+input double InpTrailDistR    = 3.0;       // Trailing SL: avstand bak beste pris (R)
 input double InpAddAtR        = 2.0;       // Legg til posisjon ved +R (0 = av)
 input double InpAddSize       = 0.5;       // Størrelse på påfyll (andel av første posisjon)
 input double InpMinRS_bp      = 6.0;       // Min relativ styrke NAS vs US500 (bp)
@@ -100,7 +105,7 @@ int OnInit()
    if(!GlobalVariableCheck(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NYSE-OD v4.20 startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", login,
+   Say(StringFormat("NYSE-OD v4.30 startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", login,
                     InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY));
    return(INIT_SUCCEEDED);
   }
@@ -271,8 +276,47 @@ double LotFor(double money, double dist)
   }
 
 //+------------------------------------------------------------------+
+// Trailing SL som i backtesten: beste pris fra lukkede M1-barer siden entry. Naar handelen har
+// naadd +InpTrailStartR, flyttes SL paa alle NYSE-OD-posisjoner til (beste - InpTrailDistR) R.
+void TrailAll()
+  {
+   if(g_ticket1 == 0 || InpTrailStartR <= 0 || g_risk <= 0) return;
+   if(!PositionSelectByTicket(g_ticket1)) return;
+   datetime lastClosed = iTime(InpSymNas, PERIOD_M1, 1);
+   if(lastClosed <= 0) return;
+   datetime opened = (datetime)PositionGetInteger(POSITION_TIME);
+   datetime fromBar = opened - opened % 60;
+   if(lastClosed < fromBar) return;
+   double hi[], lo[];
+   int n = CopyHigh(InpSymNas, PERIOD_M1, fromBar, lastClosed, hi);
+   if(n <= 0 || CopyLow(InpSymNas, PERIOD_M1, fromBar, lastClosed, lo) != n) return;
+   MqlTick t;
+   if(!SymbolInfoTick(InpSymNas, t) || t.bid <= 0) return;
+   double best = g_dir > 0 ? hi[ArrayMaximum(hi)] : lo[ArrayMinimum(lo)] + (t.ask - t.bid);
+   double mfeR = g_dir > 0 ? (best - g_entry) / g_risk : (g_entry - best) / g_risk;
+   if(mfeR < InpTrailStartR) return;
+   int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
+   double tick = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_SIZE);
+   double newSL = NormalizeDouble(g_entry + g_dir * (mfeR - InpTrailDistR) * g_risk, dg);
+   double stopsLvl = SymbolInfoInteger(InpSymNas, SYMBOL_TRADE_STOPS_LEVEL) * SymbolInfoDouble(InpSymNas, SYMBOL_POINT);
+   if(g_dir > 0 ? newSL > t.bid - stopsLvl : newSL < t.ask + stopsLvl) return;
+   bool moved = false;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(!PositionSelectByTicket(tk)) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != InpSymNas) continue;
+      double sl = PositionGetDouble(POSITION_SL), tp = PositionGetDouble(POSITION_TP);
+      if(g_dir > 0 ? newSL < sl + tick : (sl > 0 && newSL > sl - tick)) continue;   // bare bedre SL
+      if(trade.PositionModify(tk, newSL, tp)) moved = true;
+     }
+   if(moved)
+      PrintFormat("NYSE-OD: trailing SL flyttet til %.1f (beste %.2fR, SL = %+.2fR)", newSL, mfeR, mfeR - InpTrailDistR);
+  }
+
 void ManagePosition()
   {
+   TrailAll();
    if(g_ticket1 == 0 || g_added || InpAddAtR <= 0) return;
    if(!PositionSelectByTicket(g_ticket1)) { g_ticket1 = 0; return; }
    MqlTick tk; if(!SymbolInfoTick(InpSymNas, tk)) return;
@@ -588,7 +632,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.20";
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.30";
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;

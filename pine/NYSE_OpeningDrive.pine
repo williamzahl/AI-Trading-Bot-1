@@ -1,0 +1,220 @@
+//@version=6
+indicator("NYSE Opening Drive v4.30", shorttitle="NYSE-OD", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=200)
+// NAS100 premarket-range breakout ved NY cash open, med US500-filter. Samme regler som MT5-EA-en NYSE_OpeningDrive.mq5.
+// Bruk på PEPPERSTONE:NAS100, 1-minutt chart.
+// 1. Range = high/low 09:00-09:29 NY (15:00-15:29 Oslo).
+// 2. Første candle som tar range-high/low må komme 09:30 eller 09:31. Begge sider i samme candle = ingen handel.
+// 3. Entry på close av første candle (innen 5 min etter sweep) som lukker utenfor rangen på samme side.
+// 4. Hopp over hvis US500 brøt sin range på samme side før NAS. 5. NAS >= 6 bp sterkere enn US500 siden 09:00.
+// 6. SL motsatt side av range. TP 10R. Ved +2R: +1/2 posisjon og SL på alt til entry.
+//    Fra +5R følger SL 3R bak beste pris (v4.30). Lukk 16:00 NY.
+//    Backtest des. 2021-nov. 2026: +296R / maks DD 15R (siste 12 mnd +92R) mot +273R / 15R (+82R) for TP 8R uten trailing.
+
+//==================== Inputs
+string spxSym     = input.symbol("PEPPERSTONE:US500", "US500-symbol")
+int    rangeMin   = input.int(30, "Range-lengde før open (min)", minval=5, maxval=120)
+int    breakWin   = input.int(2, "Sweep innen (min etter 09:30)", minval=1, maxval=15)
+int    confirmW   = input.int(5, "Maks min fra sweep til close utenfor", minval=0, maxval=15)
+bool   skipUS     = input.bool(true, "Hopp over hvis US500 bryter først")
+float  minRS      = input.float(6.0, "Min relativ styrke NAS vs US500 (bp)", step=0.5)
+float  tpR        = input.float(10.0, "TP (R)", step=0.5)
+float  addR       = input.float(2.0, "Påfyll ved +R (0 = av)", step=0.5)
+float  addSize    = input.float(0.5, "Påfyll-størrelse", step=0.25)
+float  trStart    = input.float(5.0, "Trailing SL: start ved +R (0 = av)", step=0.5)
+float  trDist     = input.float(3.0, "Trailing SL: avstand bak beste pris (R)", step=0.5)
+int    exitMin    = input.int(960, "Tidsstopp (min etter midnatt NY)")
+float  minSLPct   = input.float(0.025, "Min SL (% av pris)", step=0.005)
+bool   showTable  = input.bool(true, "Vis statustabell")
+
+string TZ = "America/New_York"
+int openMin = 570
+
+[sH_, sL_, sC_] = request.security(spxSym, timeframe.period, [high, low, close], lookahead=barmerge.lookahead_off)
+
+int m = hour(time, TZ) * 60 + minute(time, TZ)
+int idx = m - openMin
+
+//==================== State
+var float rH = na
+var float rL = na
+var float sH = na
+var float sL = na
+var float n0 = na
+var float s0 = na
+var int   rStart = na
+var int   state = 0          // 0 range, 1 sweep, 2 confirm, 3 ferdig, 4 i handel
+var int   side = 0
+var int   kIdx = -1
+var int   usUp = -1
+var int   usDn = -1
+var string status = "Venter"
+var box   rBox = na
+// trade
+var float eP = na
+var float slP = na
+var float tpP = na
+var float riskP = na
+var bool  added = false
+var int   tDir = 0
+var float stopNow = na
+var float bestR = 0.0
+var bool  trailed = false
+var line  lE = na
+var line  lS = na
+var line  lT = na
+var line  lA = na
+var int   tradeTime = na
+
+bool sigLong = false
+bool sigShort = false
+
+// ny range
+if m == openMin - rangeMin
+    rH := high
+    rL := low
+    sH := sH_
+    sL := sL_
+    n0 := close
+    s0 := sC_
+    rStart := time
+    state := 0
+    side := 0
+    kIdx := -1
+    usUp := -1
+    usDn := -1
+    status := "Måler range"
+else if m > openMin - rangeMin and m < openMin and not na(rH) and state == 0
+    rH := math.max(rH, high)
+    rL := math.min(rL, low)
+    sH := math.max(sH, sH_)
+    sL := math.min(sL, sL_)
+
+if m == openMin - 1 and not na(rH)
+    rBox := box.new(rStart, rH, time + 60000 * 7, rL, xloc=xloc.bar_time, border_color=color.new(color.blue, 30), bgcolor=color.new(color.blue, 88))
+
+if m == openMin and state == 0 and not na(rH)
+    state := 1
+
+if state == 1 or state == 2
+    // US500-brudd (registrer første minutt)
+    if usUp < 0 and sH_ > sH
+        usUp := idx
+    if usDn < 0 and sL_ < sL
+        usDn := idx
+
+if state == 1
+    if idx >= breakWin
+        state := 3
+        status := "Ingen sweep innen " + str.tostring(breakWin) + " min"
+    else
+        bool up = high > rH
+        bool dn = low < rL
+        if up and dn
+            state := 3
+            status := "Begge sider tatt, ingen handel"
+        else if up or dn
+            side := up ? 1 : -1
+            kIdx := idx
+            state := 2
+
+if state == 2
+    if idx > kIdx + confirmW
+        state := 3
+        status := "Ingen close utenfor"
+    else
+        bool ok = side > 0 ? close > rH : close < rL
+        if ok
+            state := 3
+            int usI = side > 0 ? usUp : usDn
+            bool usFirst = usI >= 0 and usI < kIdx
+            float rs = side * ((close / n0 - 1.0) - (sC_ / s0 - 1.0)) * 1e4
+            if skipUS and usFirst
+                status := "Hoppet over: US500 brøt først"
+                label.new(bar_index, side > 0 ? high : low, "US500 først", style=side > 0 ? label.style_label_down : label.style_label_up, color=color.new(color.gray, 20), textcolor=color.white, size=size.tiny)
+            else if rs <= minRS
+                status := "Hoppet over: RS " + str.tostring(rs, "#.0") + " bp"
+                label.new(bar_index, side > 0 ? high : low, "RS " + str.tostring(rs, "#.0"), style=side > 0 ? label.style_label_down : label.style_label_up, color=color.new(color.gray, 20), textcolor=color.white, size=size.tiny)
+            else
+                tDir := side
+                eP := close
+                float sl0 = side > 0 ? rL : rH
+                float minD = close * minSLPct / 100.0
+                slP := side > 0 ? math.min(sl0, close - minD) : math.max(sl0, close + minD)
+                riskP := math.abs(eP - slP)
+                tpP := eP + tDir * tpR * riskP
+                stopNow := slP
+                bestR := 0.0
+                trailed := false
+                added := false
+                tradeTime := time
+                state := 4
+                sigLong := side > 0
+                sigShort := side < 0
+                status := (side > 0 ? "LONG" : "SHORT") + " @ " + str.tostring(eP, format.mintick) + "  RS " + str.tostring(rs, "#.0") + " bp"
+                int tEnd = time + (exitMin - m) * 60000
+                lE := line.new(time, eP, tEnd, eP, xloc=xloc.bar_time, color=color.gray, width=1)
+                lS := line.new(time, slP, tEnd, slP, xloc=xloc.bar_time, color=color.red, width=2)
+                lT := line.new(time, tpP, tEnd, tpP, xloc=xloc.bar_time, color=color.green, width=2)
+                if addR > 0
+                    float aP = eP + tDir * addR * riskP
+                    lA := line.new(time, aP, tEnd, aP, xloc=xloc.bar_time, color=color.orange, style=line.style_dashed)
+                label.new(bar_index, side > 0 ? low : high, (side > 0 ? "LONG" : "SHORT") + "\nSL " + str.tostring(slP, format.mintick) + "\nTP " + str.tostring(tpP, format.mintick), style=side > 0 ? label.style_label_up : label.style_label_down, color=side > 0 ? color.green : color.red, textcolor=color.white, size=size.small)
+                alert("NYSE-OD " + (side > 0 ? "LONG" : "SHORT") + " NAS100 @ " + str.tostring(eP, format.mintick) + " SL " + str.tostring(slP, format.mintick) + " TP " + str.tostring(tpP, format.mintick) + " | påfyll ved " + str.tostring(eP + tDir * addR * riskP, format.mintick), alert.freq_once_per_bar_close)
+
+// handelsoppfølging (estimat på chartdata, uten spread)
+if state == 4 and time > tradeTime
+    float res = na
+    bool hitS = tDir > 0 ? low <= stopNow : high >= stopNow
+    bool hitT = tDir > 0 ? high >= tpP : low <= tpP
+    float addPx = eP + tDir * addR * riskP
+    if hitS
+        float r1 = tDir * (stopNow - eP) / riskP
+        res := r1 + (added ? addSize * tDir * (stopNow - addPx) / riskP : 0.0)
+    else if hitT
+        res := tpR + (added ? addSize * (tpR - addR) : 0.0)
+    else if m >= exitMin
+        res := tDir * (close - eP) / riskP + (added ? addSize * tDir * (close - addPx) / riskP : 0.0)
+    if na(res) and addR > 0 and not added and (tDir > 0 ? high >= addPx : low <= addPx)
+        added := true
+        stopNow := eP
+        line.set_y1(lS, eP)
+        line.set_y2(lS, eP)
+        label.new(bar_index, addPx, "+½ / SL→BE", style=label.style_label_left, color=color.new(color.orange, 10), textcolor=color.white, size=size.tiny)
+        alert("NYSE-OD: +" + str.tostring(addR) + "R nådd. Legg til ½ og flytt SL til " + str.tostring(eP, format.mintick), alert.freq_once_per_bar_close)
+    if na(res)
+        bestR := math.max(bestR, tDir > 0 ? (high - eP) / riskP : (eP - low) / riskP)
+        if trStart > 0 and bestR >= trStart
+            float tsl = eP + tDir * (bestR - trDist) * riskP
+            if tDir > 0 ? tsl > stopNow : tsl < stopNow
+                if not trailed
+                    label.new(bar_index, tsl, "tSL", style=label.style_label_left, color=color.new(color.purple, 10), textcolor=color.white, size=size.tiny)
+                    alert("NYSE-OD: +" + str.tostring(trStart) + "R nådd. Trailing SL starter på " + str.tostring(tsl, format.mintick), alert.freq_once_per_bar_close)
+                trailed := true
+                stopNow := tsl
+                line.set_y1(lS, tsl)
+                line.set_y2(lS, tsl)
+    if not na(res)
+        state := 3
+        status := "Ferdig: " + str.tostring(res, "+#.0;-#.0") + "R"
+        label.new(bar_index, close, str.tostring(res, "+#.0;-#.0") + "R", style=label.style_label_left, color=res > 0 ? color.green : color.red, textcolor=color.white, size=size.small)
+        line.set_x2(lE, time)
+        line.set_x2(lS, time)
+        line.set_x2(lT, time)
+        if not na(lA)
+            line.set_x2(lA, time)
+
+alertcondition(sigLong, "NYSE-OD Long", "NYSE-OD LONG NAS100")
+alertcondition(sigShort, "NYSE-OD Short", "NYSE-OD SHORT NAS100")
+
+//==================== Tabell
+var table tb = table.new(position.top_right, 2, 4, bgcolor=color.new(color.black, 20), border_width=1)
+if showTable and barstate.islast
+    table.cell(tb, 0, 0, "NYSE-OD v4.30", text_color=color.white)
+    table.cell(tb, 1, 0, status, text_color=color.white)
+    table.cell(tb, 0, 1, "Range", text_color=color.silver)
+    table.cell(tb, 1, 1, na(rH) ? "-" : str.tostring(rL, format.mintick) + " - " + str.tostring(rH, format.mintick), text_color=color.white)
+    float rsNow = na(n0) or na(s0) ? na : ((close / n0 - 1.0) - (sC_ / s0 - 1.0)) * 1e4
+    table.cell(tb, 0, 2, "NAS vs US500", text_color=color.silver)
+    table.cell(tb, 1, 2, na(rsNow) ? "-" : str.tostring(rsNow, "+#.0;-#.0") + " bp", text_color=color.white)
+    table.cell(tb, 0, 3, "Risiko", text_color=color.silver)
+    table.cell(tb, 1, 3, na(riskP) ? "-" : str.tostring(riskP, "#.0") + " pt", text_color=color.white)
