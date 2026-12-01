@@ -83,7 +83,10 @@ def update_state(acc: Account, *, login: str = "", balance=None, equity=None, po
             st = AccountState(id=acc.id, halted_max=False, flatten_requested=False, login_warned=False)
             s.add(st)
         st.last_poll = now
-        if login:
+        if login and st.login and login[:32] != st.login and login != "0":
+            # Ny MT5-konto paa samme konto-id (f.eks. ny FTMO-challenge): start tallene paa nytt
+            _reset_fields(st, acc, bal)
+        if login and login != "0":
             st.login = login[:32]
         if algo in ("0", "1"):
             st.algo = algo
@@ -106,6 +109,34 @@ def update_state(acc: Account, *, login: str = "", balance=None, equity=None, po
             st.initial_balance = acc.initial_balance  # fila vinner
         s.commit()
         return st
+
+
+def _reset_fields(st: AccountState, acc: Account, bal: float | None) -> None:
+    st.day_key = day_window(acc)[0]
+    st.day_start_balance = bal if bal is not None else st.balance
+    st.halted_day, st.halted_max, st.halt_reason = None, False, None
+    set_setting(f"count_from:{acc.id}", now_utc().isoformat())
+
+
+def reset_account(acc: Account) -> AccountState | None:
+    """/nullstill: dagens tall og stopp starter paa nytt fra naa (ny konto eller endret strategi).
+    Dagsstart = siste balanse fra EA-en, trades/tap/resultat i dag telles bare fra naa."""
+    with SessionLocal() as s:
+        st = s.get(AccountState, acc.id)
+        if st is None:
+            set_setting(f"count_from:{acc.id}", now_utc().isoformat())
+            return None
+        _reset_fields(st, acc, st.balance)
+        s.commit()
+        return st
+
+
+def count_from(acc: Account) -> datetime | None:
+    v = get_setting(f"count_from:{acc.id}")
+    try:
+        return aware(datetime.fromisoformat(v)) if v else None
+    except ValueError:
+        return None
 
 
 def request_flatten(acc: Account) -> None:
@@ -231,6 +262,9 @@ def account_block(acc: Account) -> str | None:
 def strategy_counts(strat: Strategy, acc: Account) -> tuple[int, int, float]:
     """(trades i dag, tap i dag, resultat i dag USD) for strategien."""
     _, start, end = day_window(acc)
+    cut = count_from(acc)
+    if cut and cut > aware(start):
+        start = cut
     with SessionLocal() as s:
         q = s.query(Signal).filter(Signal.strategy_id == strat.id, Signal.exec_status == "FILLED",
                                    Signal.exec_at >= start, Signal.exec_at < end)

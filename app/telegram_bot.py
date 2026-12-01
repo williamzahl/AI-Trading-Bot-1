@@ -31,7 +31,8 @@ HELP = ("Kommandoer:\n"
         "/siste [strategi] – siste signaler\n"
         "/pause <strategi|konto|alle> – stopp nye ordre\n"
         "/resume <strategi|konto|alle> – start igjen (opphever også kontostopp)\n"
-        "/lukk <konto> ja – lukk alle posisjoner på kontoen")
+        "/lukk <konto> ja – lukk alle posisjoner på kontoen\n"
+        "/nullstill <konto> – start dagens tall og stopp på nytt (ny konto eller endret strategi)")
 
 
 def enabled() -> bool:
@@ -521,6 +522,15 @@ async def _handle_message(msg: dict) -> None:
             await _reply(chat_id, "Skriv /resume <strategi|konto|alle>, f.eks. /resume x1r")
             return
         await _reply(chat_id, _set_pause(arg if cmd == "/resume" else "alle", False))
+    elif cmd in ("/nullstill", "/reset"):
+        acc = registry.get().account(arg)
+        if not acc:
+            ids = ", ".join(registry.get().accounts)
+            await _reply(chat_id, f"Skriv /nullstill <konto>, f.eks. /nullstill ftmo1 ({ids})")
+        else:
+            st = guards.reset_account(acc)
+            bal = f"{_money(st.balance)} $" if st and st.balance is not None else "neste balanse fra EA-en"
+            await _reply(chat_id, f"🔄 {acc.name} nullstilt\n\nDagsstart: {bal}\nTrades, tap og resultat i dag telles fra nå\nDagsstopp og kontostopp er opphevet")
     elif cmd == "/lukk":
         acc = registry.get().account(arg)
         if not acc:
