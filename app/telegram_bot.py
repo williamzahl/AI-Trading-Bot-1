@@ -207,7 +207,10 @@ def _ea_for(strat: registry.Strategy, acc: registry.Account):
         st = s.get(EAState, strat.id)
         if st and st.account_id == acc.id:
             return st
-        return s.get(EAState, acc.id)  # gammel bro-EA (/mt5/next) melder per konto
+        if st is None and s.query(EAState).filter(EAState.account_id == acc.id,
+                                                  EAState.strategy_id.isnot(None)).count() == 0:
+            return s.get(EAState, acc.id)  # gammel bro-EA (/mt5/next) melder per konto
+        return None
 
 
 def _account_head(acc: registry.Account) -> str:
