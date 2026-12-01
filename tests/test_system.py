@@ -475,3 +475,23 @@ def test_account_switch_gives_one_clear_message(setup):
     # Tilbake paa riktig konto: ONLINE for hver EA
     hb2(c, "x1r", ver="3.10"); hb2(c, "nyod2", ver="4.20")
     assert sum("🟢 ONLINE" in m for m in SENT) == 2
+
+
+def test_new_login_or_nullstill_resets_today(setup):
+    from app import guards, registry as rg
+    c = setup
+    acc = rg.get().account("ftmo1"); strat = rg.get().strategy("x1r")
+    hb2(c, "x1r", balance=52324, equity=52324)
+    for pos in ("11", "12", "13"):
+        c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash", "side": "SELL",
+                                      "position": pos, "price": 27000, "sl": 27050, "tp": 26850, "lot": 1, "risk": 250})
+        c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": pos, "price": 27050,
+                                      "profit": -250, "reason": "SL"})
+    assert guards.strategy_counts(strat, acc)[:2] == (3, 3)
+    st = guards.reset_account(acc)
+    assert st.day_start_balance == 52324 and guards.strategy_counts(strat, acc) == (0, 0, 0.0)
+    # Ny MT5-konto med 50 000: dagsstart foelger den nye balansen automatisk
+    acc2 = rg.get().account("ftmo1")
+    guards.update_state(acc2, login="1515466555", balance=52324, equity=52324)
+    guards.update_state(acc2, login="9999999", balance=50000, equity=50000)
+    assert guards.get_state("ftmo1").day_start_balance == 50000
