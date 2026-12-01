@@ -226,7 +226,7 @@ def _num(n: int) -> str:
 def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str]:
     why = guards.strategy_block(strat, acc)
     ea = _ea_for(strat, acc)
-    lines = [f"▶️ <b>{html.escape(strat.name)}</b> · magic {strat.magic}",
+    lines = [f"<b>{html.escape(strat.name)}</b> · {strat.magic}",
              "   " + ("✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}"),
              "   " + _ea_status(ea)]
     if ea is not None and getattr(ea, "login", None) and acc.login and ea.login != acc.login:
@@ -247,25 +247,28 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
         lines.append(_num(n))
     lines += [_account_head(acc), "", "✅ Konto: åpen for handel" if not why else f"⛔ Konto: {html.escape(why)}"]
     if st and st.balance is not None:
-        lines += [f"💰 Balanse: {_money(st.balance)} $",
+        lines += ["", f"💰 Balanse: {_money(st.balance)} $",
                   f"📈 Equity: {_money(lv.equity)} $",
                   f"📂 Åpne posisjoner: {st.open_positions or 0}"]
+    lines.append("")
     if lv.day_pnl is not None:
         pct = f" ({lv.day_pnl / lv.initial * 100:+.2f} %)" if lv.initial else ""
         lines.append(f"📅 Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
     g = acc.guards
     if g.daily_loss_pct is not None:
-        stop = f" (stopp {g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else ""
+        stop = f" ({g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else ""
         lines.append(f"🛡 Dagstap: {lv.day_loss_pct:.2f} % av {g.daily_loss_pct:g} %{stop}")
     if g.max_loss_pct is not None:
-        stop = f" (stopp {g.stop_max_pct:g} %)" if g.stop_max_pct is not None else ""
+        stop = f" ({g.stop_max_pct:g} %)" if g.stop_max_pct is not None else ""
         lines.append(f"🛡 Totalt: {lv.total_loss_pct:.2f} % av {g.max_loss_pct:g} %{stop}")
     strats = registry.get().strategies_for(acc.id)
     if not strats:
         lines.append("\n<i>Ingen strategier på kontoen</i>")
+    if strats:
+        lines.append("")
     for strat in strats:
         lines += [""] + _strategy_lines(strat, acc)
-    return "\n".join(lines)
+    return "\n".join(lines).replace("\n\n\n\n", "\n\n\n")
 
 
 def account_text(acc: registry.Account) -> str:
@@ -309,7 +312,7 @@ def overview_text(accounts: list) -> str:
     for num, name in _empty_slots(len(accounts) + 1):
         lines.append(f"{num} <i>{html.escape(name)} · ikke satt opp ennå</i>" if name else f"{num} <i>Ledig plass</i>")
     lines += ["", f"💵 <b>Sum i dag: {_money(total, True)} $</b>",
-              "🟢 kjører · 🔴 EA ikke sett · ⛔ stoppet"]
+              "🟢 kjører", "⛔ stoppet", "🔴 EA ikke sett"]
     return "\n".join(lines)
 
 
