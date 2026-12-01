@@ -340,7 +340,7 @@ def overview_text(accounts: list) -> str:
     now = datetime.now(timezone.utc)
     sums = [sum(r[3] for r in pnl_rows(now - timedelta(days=d), now + timedelta(seconds=1)).values())
             for d in (7, 30)]
-    lines += ["", f"💵 <b>P/L i dag: {_money(total, True)} $</b>",
+    lines += ["", LINE, "💰 <b>SUM ALLE KONTOER</b>", f"💵 <b>P/L i dag: {_money(total, True)} $</b>",
               f"💵 P/L siste 7 dager: {_money(sums[0], True)} $",
               f"💵 P/L siste 30 dager: {_money(sums[1], True)} $",
               "", "🟢 kjører", "⛔ stoppet", "🔴 EA ikke sett"]
@@ -361,7 +361,7 @@ def status_text(target: str | None = None) -> str:
         head.append("⛔ EXECUTION_ENABLED er AV i Render: ingen ordre sendes")
     elif guards.is_paused("all"):
         head.append("⛔ ALT ER PAUSET (/resume alle)")
-    top = "\n".join(head + [LINE]) + "\n\n" + overview_text(accounts)
+    top = "\n".join(head + [LINE]) + "\n" + overview_text(accounts)
     parts = [top] + [account_block(a, n) for n, a in enumerate(accounts, 1)]
     for num, name in _empty_slots(len(accounts) + 1):
         parts.append(f"{num}\n<b>{html.escape(name) if name else 'Ledig plass'}</b>\n<i>Ikke satt opp ennå.</i>")
