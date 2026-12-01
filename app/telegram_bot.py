@@ -311,8 +311,13 @@ def overview_text(accounts: list) -> str:
         lines.append("")
     for num, name in _empty_slots(len(accounts) + 1):
         lines.append(f"{num} <i>{html.escape(name)} · ikke satt opp ennå</i>" if name else f"{num} <i>Ledig plass</i>")
+    now = datetime.now(timezone.utc)
+    sums = [sum(r[3] for r in pnl_rows(now - timedelta(days=d), now + timedelta(seconds=1)).values())
+            for d in (7, 30)]
     lines += ["", f"💵 <b>Sum i dag: {_money(total, True)} $</b>",
-              "🟢 kjører", "⛔ stoppet", "🔴 EA ikke sett"]
+              f"💵 Sum siste 7 dager: {_money(sums[0], True)} $",
+              f"💵 Sum siste 30 dager: {_money(sums[1], True)} $",
+              "", "🟢 kjører", "⛔ stoppet", "🔴 EA ikke sett"]
     return "\n".join(lines)
 
 
