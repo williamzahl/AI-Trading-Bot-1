@@ -119,19 +119,26 @@ def _touch(acc: Account, strat, *, login: str = "", algo: str = "", vps: str = "
 
 
 async def _check_login(acc: Account, strat, login: str) -> bool:
-    """False (og ett varsel) hvis EA-en kjoerer paa en annen MT5-konto enn kontoen i fila."""
-    eid = _eid(acc, strat)
-    wrong = bool(acc.login and login and login != acc.login)
-    with SessionLocal() as s:
-        st = s.get(EAState, eid)
-        if st and st.login_warned != wrong:
-            st.login_warned = wrong
-            s.commit()
-            if wrong:
-                names, _ = _who(acc, strat)
-                await _tell(f"⚠️ {names}: EA-en med nøkkelen til {acc.name} ({acc.login}) kjører på "
-                            f"MT5-konto {login}. Ingen ordre sendes dit. Sjekk InpKey og InpStrategyId i EA-en.")
-    return not wrong
+    """False hvis EA-en kjoerer paa en annen MT5-konto enn kontoen i fila.
+
+    Da lagres ingenting fra den (den skal ikke blandes med den ekte EA-en), og varselet
+    sendes hoeyst én gang per 6 timer for samme EA og samme feil konto.
+    """
+    if not (acc.login and login and login != acc.login):
+        return True
+    names, _ = _who(acc, strat)
+    key = f"login_warn:{_eid(acc, strat)}:{login[:32]}"
+    now = guards.now_utc().timestamp()
+    last = get_setting(key)
+    try:
+        recent = last is not None and now - float(last) < 6 * 3600
+    except ValueError:
+        recent = False
+    if not recent:
+        set_setting(key, str(int(now)))
+        await _tell(f"⚠️ {names}: EA-en med nøkkelen til {acc.name} ({acc.login}) kjører på "
+                    f"MT5-konto {login}. Ingen ordre sendes dit. Sjekk InpKey og InpStrategyId i EA-en.")
+    return False
 
 
 async def _went_online(acc: Account, strat, version: str = "", extra: list[str] | None = None) -> None:
@@ -245,11 +252,11 @@ async def check_eas() -> None:
 async def next_order(acc: Account, *, login: str = "", algo: str = "", vps: str = "", balance: str = "",
                      equity: str = "", positions: str = "", version: str = "") -> str:
     reg = registry.get()
-    _, old_algo = _touch(acc, None, login=login, algo=algo, vps=vps, version=version)
-    await _ea_seen(acc, None, old_algo, algo)
     # Feil terminal: noekkelen tilhoerer en annen konto enn den MT5 er logget inn paa
     if not await _check_login(acc, None, login):
         return "NONE"
+    _, old_algo = _touch(acc, None, login=login, algo=algo, vps=vps, version=version)
+    await _ea_seen(acc, None, old_algo, algo)
     guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
                         algo=algo, vps=vps, version=version)
 
@@ -413,10 +420,10 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
                     conn: str = "") -> str:
     """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler)."""
     strat = _strat_for(acc, strategy)
-    _, old_algo = _touch(acc, strat, login=login, algo=algo, vps=vps, version=version)
-    await _ea_seen(acc, strat, old_algo, algo, conn)
     if not await _check_login(acc, strat, login):
         return "block=feil MT5-konto for denne noekkelen"
+    _, old_algo = _touch(acc, strat, login=login, algo=algo, vps=vps, version=version)
+    await _ea_seen(acc, strat, old_algo, algo, conn)
     if strategy and not strat:
         key = f"unknown_strat:{acc.id}:{strategy[:32]}"
         if get_setting(key) != "1":

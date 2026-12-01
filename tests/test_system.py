@@ -359,7 +359,7 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
         assert rows["nyod2"].close_profit == -250 and rows["x1r"].closed_at is None
     # /status: én blokk for FTMO med begge EA-ene, egen blokk for Pepperstone
     txt = telegram_bot.status_text()
-    assert txt.count("FTMO 50k</b>") == 1 and "NYSE-OD2" in txt and "NYSE-OD1" in txt
+    assert txt.count("FTMO 50k</b> · 1515452918") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "SMT alene · ikke satt opp" in txt and "NYSE-OD2" in txt and "NYSE-OD1" in txt
     assert "v3.10" in txt and "v4.20" in txt
     # Bare NYSE-OD2 forsvinner: OFFLINE gjelder bare den
     with SessionLocal() as s:
@@ -381,9 +381,15 @@ def test_wrong_strategy_id_or_account_warns_once(setup):
     assert sum("InpStrategyId" in m for m in SENT) == 1
     SENT.clear()
     assert hb2(c, "nyod", key="nyod-key", login="1515452918").text.startswith("block=")
-    hb2(c, "nyod", key="nyod-key", login="1515452918")
+    # Den ekte NYSE-OD1 paa Pepperstone og en feilkonfigurert kopi paa FTMO sender om hverandre:
+    # varselet kommer likevel bare én gang, og kopien roter ikke til statusen til den ekte
+    for _ in range(5):
+        hb2(c, "nyod", key="nyod-key", login="62161676", ver="4.20")
+        hb2(c, "nyod", key="nyod-key", login="1515452918")
     warn = [m for m in SENT if "kjører på MT5-konto 1515452918" in m]
     assert len(warn) == 1 and "NYSE-OD1" in warn[0]
+    with SessionLocal() as s:
+        assert s.get(EAState, "nyod").login == "62161676"
 
 
 def test_same_magic_allowed_on_different_accounts_only():
