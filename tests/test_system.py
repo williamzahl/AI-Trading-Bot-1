@@ -219,10 +219,10 @@ def test_standalone_ea_heartbeat_open_close_reaches_telegram_and_counts(setup):
     r2 = c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash", "side": "SELL",
                                        "position": "777", "price": "26000.0"})
     assert r2.text == f"id={sig_id}"
-    assert any("TRADE TATT" in m and "(EA)" in m for m in SENT)
+    assert any("✅ TRADE TATT" in m and "1️⃣ SMT-X1R · [FTMO 50k]" in m for m in SENT)
     c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "price": "26065", "profit": "-247",
                                   "reason": "SL", "position": "777"})
-    assert any("TRADE LUKKET" in m and "1 tap" in m for m in SENT)
+    assert any("❌ TRADE LUKKET" in m and "1 SL" in m and "<b>-247 $</b>" in m for m in SENT)
     with SessionLocal() as s:
         sig = s.get(Signal, sig_id)
         assert sig.strategy_id == "x1r" and sig.instrument == "NAS100" and sig.close_profit == -247
@@ -351,8 +351,8 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
                                           "side": "BUY", "position": pos, "price": 27000, "sl": 26950,
                                           "tp": 27125, "lot": 1, "risk": 250})
         assert r.text.startswith("id=")
-    assert any("[SMT-X1R · FTMO 50k]" in m for m in SENT)
-    assert any("[NYSE-OD2 · FTMO 50k]" in m for m in SENT)
+    assert any("SMT-X1R · [FTMO 50k]" in m for m in SENT)
+    assert any("NYSE-OD2 · [FTMO 50k]" in m for m in SENT)
     c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": "2002", "price": 26950,
                                   "profit": -250, "reason": "SL"})
     with SessionLocal() as s:
@@ -424,7 +424,7 @@ def test_x1r_alone_on_konto3(setup):
                                       "position": "9", "price": 27000, "sl": 27050, "tp": 26875, "lot": 1,
                                       "risk": 250})
     assert r.text.startswith("id=")
-    assert any("[SMT-X1R2 · Pepperstone 2]" in m for m in SENT)
+    assert any("3️⃣ SMT-X1R2 · [Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
     assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣ <i>Strategi ikke satt opp</i>" in txt
     assert "🟢 SMT-X1R2: 1 trade · 0/3 tap\n" in txt and "4️⃣\n<b>Ledig plass</b>" in txt
@@ -478,8 +478,10 @@ def test_status_outcomes_in_italics_and_no_loss_text_without_trades(setup):
         c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": pos, "price": 27000,
                                       "profit": profit, "reason": reason})
     txt = telegram_bot.status_text()
-    assert "🟢 SMT-X1R: 3 trades · 1/3 tap\n         +875 $ · <i>1 SL / 1 TP / 1 tSL</i>" in txt
-    assert "   +875 $ · <i>1 SL / 1 TP / 1 tSL</i>" in txt
+    assert "🟢 SMT-X1R: 3 trades · 1/3 tap\n         <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
+    assert "   <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
+    assert any(m.startswith("1️⃣ SMT-X1R · [FTMO 50k]\n💵 TRADE LUKKET") and "Trailing SL 💵" in m for m in SENT)
+    assert any("💰 TRADE LUKKET" in m and "<b>+750.00 USD</b>" in m for m in SENT)
 
 
 def test_week_and_month_pnl_skip_reset_account(setup):
@@ -602,3 +604,26 @@ def test_trade_without_tp_message(setup):
                                       "risk": 250})
     assert r.text.startswith("id=")
     assert "Ingen fast TP (trailing SL)" in SENT[-1] and "TP: ingen" in SENT[-1]
+
+
+
+def test_manual_sl_tp_move_and_manual_close_and_stats(setup):
+    c = setup
+    hb2(c, "x1r", ver="3.40")
+    c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash", "side": "BUY",
+                                  "position": "55", "price": 27000, "sl": 26900, "tp": 27300, "lot": 1, "risk": 250})
+    SENT.clear()
+    r = c.post("/mt5/modified", params={"key": "ftmo-key", "strategy": "x1r", "position": "55",
+                                        "sl": "27000", "tp": "27300", "old_sl": "26900", "old_tp": "27300"})
+    assert r.text == "OK"
+    m = SENT[-1]
+    assert "✋ SL/TP FLYTTET MANUELT" in m and "🛑 SL: 26900 → <b>27000</b> (BE)" in m and "TP:" not in m
+    c.post("/mt5/modified", params={"key": "ftmo-key", "strategy": "x1r", "position": "55", "sl": "27000", "tp": "27500"})
+    assert "🎯 TP: 27300 → <b>27500</b> (+5.00 R)" in SENT[-1]
+    c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": "55", "price": 27100,
+                                  "profit": "250", "reason": "MANUAL"})
+    m = SENT[-1]
+    assert "✋ TRADE LUKKET" in m and "Lukket manuelt ✋" in m and "flyttet manuelt: 2 ganger" in m
+    txt = telegram_bot.stats_text()
+    assert "1 trade · 100 % vunnet" in txt and "1 manuell" in txt and "✋ Grep inn: 1 handel" in txt
+    assert "Ingen lukkede handler ennå" in txt   # NYSE-OD

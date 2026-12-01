@@ -27,6 +27,7 @@ HELP = ("Kommandoer:\n"
         "/status <id> – én konto eller strategi\n"
         "/pnl – resultat i dag, 7 og 30 dager\n"
         "/strategier – alle strategier med aktiv risikokontroll\n"
+        "/stats – statistikk for alle handler per strategi\n"
         "/siste [strategi] – siste signaler\n"
         "/pause <strategi|konto|alle> – stopp nye ordre\n"
         "/resume <strategi|konto|alle> – start igjen (opphever også kontostopp)\n"
@@ -239,7 +240,7 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
                      else f"   ⚠️ MT5 er logget inn på feil konto ({html.escape(off[0])})")
     trades, losses, pnl = guards.strategy_counts(strat, acc)
     lines += ["   I dag: " + _trades(trades) + _losses(strat, trades, losses, always=True),
-              f"   {_money(pnl, True)} $" + _outcomes(strat, acc)]
+              f"   <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
     return lines
 
 
@@ -277,7 +278,7 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
     lines.append("")
     if lv.day_pnl is not None:
         pct = f" ({lv.day_pnl / lv.initial * 100:+.2f} %)" if lv.initial else ""
-        lines.append(f"Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
+        lines.append(f"Konto i dag: <b>{_money(lv.day_pnl, True)} $</b>{pct}")
     g = acc.guards
     if g.daily_loss_pct is not None or g.max_loss_pct is not None:
         lines.append("")
@@ -331,7 +332,7 @@ def overview_text(accounts: list) -> str:
             total += pnl or 0
             lines += [f"   {_light(strat, acc)} {html.escape(strat.name)}: {_trades(trades)}"
                       + _losses(strat, trades, losses),
-                      f"         {_money(pnl, True)} $" + _outcomes(strat, acc)]
+                      f"         <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
         lines.append("")
     for num, name in _empty_slots(len(accounts) + 1):
         lines.append(f"{num} <i>{html.escape(name)} · ikke satt opp ennå</i>" if name
@@ -409,6 +410,48 @@ def _mgmt_line(strat: registry.Strategy) -> str:
     if reported:
         return reported
     return strat.mgmt or "ikke meldt av EA-en ennå (krever SMT-X1R v3.30)"
+
+
+def stats_text() -> str:
+    """/stats: alle lukkede handler per strategi, med utfall og manuelle inngrep."""
+    from app.ea_bridge import outcome, trade_head  # lokal import: ea_bridge importerer denne modulen
+    reg = registry.get()
+    with SessionLocal() as s:
+        rows = (s.query(Signal).filter(Signal.closed_at.isnot(None), Signal.strategy_id.isnot(None))
+                .order_by(Signal.closed_at.asc()).all())
+        data = [(r.strategy_id, r.closed_at, r.close_profit or 0.0, r.exec_risk, r.close_reason,
+                 r.manual_moves or 0, (r.raw or {}).get("kind") == "add") for r in rows]
+    parts = ["📊 <b>STATISTIKK</b> · alle handler\n" + LINE]
+    order = list(reg.accounts)
+    for strat in sorted(reg.strategies.values(), key=lambda x: order.index(x.account_id) if x.account_id in order else 99):
+        acc = reg.account(strat.account_id)
+        mine = [d for d in data if d[0] == strat.id]
+        lines = [f"<b>{trade_head(strat, acc)}</b>"]
+        main = [d for d in mine if not d[6]]
+        if not main:
+            parts.append("\n".join(lines + ["   <i>Ingen lukkede handler ennå</i>"]))
+            continue
+        total = sum(d[2] for d in mine)
+        wins = sum(1 for d in main if d[2] > 0)
+        rs = [d[2] / d[3] for d in main if d[3]]
+        outs: dict[str, int] = {}
+        for d in main:
+            k = outcome(d[4], d[2]); outs[k] = outs.get(k, 0) + 1
+        o = " / ".join(f"{outs[k]} {k}" for k in guards.OUTCOME_ORDER if k in outs)
+        touched = [d for d in main if d[5] or (d[4] or "").upper() == "MANUAL"]
+        lines += [f"   📈 {len(main)} trade{'s' if len(main) != 1 else ''} · {wins / len(main) * 100:.0f} % vunnet"
+                  f" · fra {guards.aware(main[0][1]).astimezone(OSLO).strftime('%d.%m.%Y')}",
+                  f"   💵 <b>{_money(total, True)} $</b>" + (f" · snitt {sum(rs) / len(rs):+.2f} R" if rs else ""),
+                  f"   🎯 {o}",
+                  f"   🏆 Beste <b>{_money(max(d[2] for d in main), True)} $</b> · verste <b>{_money(min(d[2] for d in main), True)} $</b>"]
+        if touched:
+            t_sum = sum(d[2] for d in touched)
+            lines.append(f"   ✋ Grep inn: {len(touched)} handel{'er' if len(touched) != 1 else ''} · "
+                         f"<b>{_money(t_sum, True)} $</b> (uten inngrep: {_money(total - t_sum, True)} $)")
+        else:
+            lines.append("   ✋ Ingen manuelle inngrep")
+        parts.append("\n".join(lines))
+    return parts[0] + "\n\n" + "\n\n".join(parts[1:])
 
 
 def strategies_text() -> str:
@@ -555,6 +598,8 @@ async def _handle_message(msg: dict) -> None:
         await _reply(chat_id, status_text(arg or None), True)
     elif cmd == "/pnl":
         await _reply(chat_id, pnl_text(), True)
+    elif cmd in ("/stats", "/statistikk"):
+        await _reply(chat_id, stats_text(), True)
     elif cmd in ("/strategier", "/oppsett"):
         await _reply(chat_id, strategies_text(), True)
     elif cmd in ("/pause", "/stopp"):

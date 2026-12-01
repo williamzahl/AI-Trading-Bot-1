@@ -217,6 +217,16 @@ async def mt5_closed(key: str = Query(...), id: str = Query(""), price: str = Qu
     return "OK"
 
 
+@app.post("/mt5/modified", response_class=PlainTextResponse)
+async def mt5_modified(key: str = Query(...), strategy: str = Query(""), position: str = Query(""),
+                       sl: str = Query(""), tp: str = Query(""), old_sl: str = Query(""), old_tp: str = Query("")):
+    """EA-en melder at SL/TP ble flyttet manuelt i MT5."""
+    acc = ea_account(key)
+    await ea_bridge.record_modified(acc, strategy=strategy, position=position, sl=sl, tp=tp,
+                                    old_sl=old_sl, old_tp=old_tp)
+    return "OK"
+
+
 # ---------------- frittstaaende EA-er (handler selv, melder hit) ----------------
 
 @app.get("/mt5/heartbeat", response_class=PlainTextResponse)

@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_X1R.mq5  (v3.30)                                             |
+//| SMT_X1R.mq5  (v3.40)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -24,6 +24,7 @@
 //|    1 Av (fast SL/TP 3R), 2 Trail 2R/1,5R TP 3R (standard),       |
 //|    3 Trail 3R/1R uten TP, 4 Trail 2,5R/1R uten TP,               |
 //|    5 BE ved +2R, TP 5R. Valget meldes til Render (/strategier).  |
+//|  - v3.40: melder SL/TP som er flyttet manuelt til Telegram.      |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -39,8 +40,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-X1R"
-#property description "SMT-X1R v3.30: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
-#property version   "3.30"
+#property description "SMT-X1R v3.40: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
+#property version   "3.40"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -119,7 +120,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.30";
+const string VER = "3.40";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -856,8 +857,10 @@ void OnSignal(const Sig &s)
    if(MathAbs(fill - entry) >= tickSize && PositionSelectByTicket(pos))
      {
       double sl2 = NormalizeDouble(b ? fill - risk : fill + risk, dg), tp2 = TPPrice(b, fill, risk, dg);
-      if(trade.PositionModify(pos, sl2, tp2)) { sl = sl2; tp = tp2; }
+      Known(pos, sl, tp);
+      if(EAModify(pos, sl2, tp2)) { sl = sl2; tp = tp2; }
      }
+   if(!GlobalVariableCheck("X1R_SL_" + IntegerToString((long)pos))) Known(pos, sl, tp);
    GlobalVariableSet("X1R_RISK_" + IntegerToString((long)pos), risk);
    double realRisk = lot * risk / tickSize * tickValue;
    PrintFormat("X1R: %s %.2f lot %s @ %.2f SL %.2f TP %.2f risiko %.0f $ (posisjon %I64u)", b ? "KJOEP" : "SALG", lot, InpSymNas, fill, sl, tp, realRisk, pos);
@@ -925,7 +928,7 @@ void TrailPosition(ulong tk)
    // Megleren krever minsteavstand fra prisen; er prisen allerede forbi, la eksisterende SL/TP ta det
    double stopsLvl = SymbolInfoInteger(InpSymNas, SYMBOL_TRADE_STOPS_LEVEL) * SymbolInfoDouble(InpSymNas, SYMBOL_POINT);
    if(b ? newSL > t.bid - stopsLvl : newSL < t.ask + stopsLvl) return;
-   if(trade.PositionModify(tk, newSL, tp))
+   if(EAModify(tk, newSL, tp))
       PrintFormat("X1R: %s %I64u: SL flyttet til %.2f (beste %.2fR, SL = %+.2fR)", slR == 0 ? "BE" : "trailing SL", tk, newSL, mfeR, slR);
   }
 
@@ -1116,14 +1119,59 @@ void NetPump()
   }
 
 // Meld lukkede X1R-handler (TP/SL/manuelt) til Render.
+
+//+------------------------------------------------------------------+
+//| Manuell flytting av SL/TP: EA-en husker hva den selv satte. Er    |
+//| SL/TP paa posisjonen noe annet, er det flyttet for haand, og det  |
+//| meldes til Render/Telegram (/mt5/modified).                       |
+//+------------------------------------------------------------------+
+void Known(ulong pos, double sl, double tp)
+  {
+   GlobalVariableSet("X1R_SL_" + IntegerToString((long)pos), sl);
+   GlobalVariableSet("X1R_TP_" + IntegerToString((long)pos), tp);
+  }
+
+bool EAModify(ulong pos, double sl, double tp)
+  {
+   Known(pos, sl, tp);
+   return trade.PositionModify(pos, sl, tp);
+  }
+
+void ForgetKnown(long pos)
+  {
+   GlobalVariableDel("X1R_SL_" + IntegerToString(pos));
+   GlobalVariableDel("X1R_TP_" + IntegerToString(pos));
+  }
+
+void CheckManualMod(ulong pos)
+  {
+   if(pos == 0 || !PositionSelectByTicket(pos)) return;
+   if(PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != InpSymNas) return;
+   double sl = PositionGetDouble(POSITION_SL), tp = PositionGetDouble(POSITION_TP);
+   string ks = "X1R_SL_" + IntegerToString((long)pos), kt = "X1R_TP_" + IntegerToString((long)pos);
+   if(!GlobalVariableCheck(ks) || !GlobalVariableCheck(kt)) { Known(pos, sl, tp); return; }   // ukjent: start her
+   double oldSL = GlobalVariableGet(ks), oldTP = GlobalVariableGet(kt);
+   double half = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_SIZE) / 2.0;
+   if(MathAbs(sl - oldSL) <= half && MathAbs(tp - oldTP) <= half) return;   // EA-ens egen endring
+   Known(pos, sl, tp);
+   int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
+   PrintFormat("X1R: SL/TP flyttet manuelt paa %I64u: SL %.2f -> %.2f, TP %.2f -> %.2f", pos, oldSL, sl, oldTP, tp);
+   if(StringLen(InpKey) == 0) return;
+   Enqueue(InpBaseUrl + "/mt5/modified?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId) +
+           "&position=" + IntegerToString((long)pos) + "&sl=" + DoubleToString(sl, dg) + "&tp=" + DoubleToString(tp, dg) +
+           "&old_sl=" + DoubleToString(oldSL, dg) + "&old_tp=" + DoubleToString(oldTP, dg));
+  }
+
 void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
   {
+   if(trans.type == TRADE_TRANSACTION_POSITION) { CheckManualMod(trans.position); return; }
    if(trans.type != TRADE_TRANSACTION_DEAL_ADD || trans.deal == 0) return;
    if(!HistoryDealSelect(trans.deal)) return;
    if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic) return;
    long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
    if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return;
    long posId = HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
+   ForgetKnown(posId);
    double price = HistoryDealGetDouble(trans.deal, DEAL_PRICE);
    double profit = HistoryDealGetDouble(trans.deal, DEAL_PROFIT) + HistoryDealGetDouble(trans.deal, DEAL_SWAP) +
                    HistoryDealGetDouble(trans.deal, DEAL_COMMISSION);

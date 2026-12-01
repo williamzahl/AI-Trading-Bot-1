@@ -70,3 +70,9 @@ Under *Inputs > Handel* velger du **InpMgmt** fra en liste. InpRR, InpTrailStart
 - Backtest des. 2021–nov. 2026: +296R / maks DD 15R mot +273R / 15R. Siste 12 mnd: +92R mot +82R. Se `backtest/nyse_mgmt/RAPPORT.md`.
 - Oppdatering: bytt ut `NYSE_OpeningDrive.mq5`, trykk F7. Gjør det på begge kontoene (FTMO: `nyod2`, Pepperstone 1: `nyod`).
 - Pine: `pine/NYSE_OpeningDrive.pine` har de samme reglene.
+
+## Manuell flytting av SL/TP (SMT-X1R v3.40 og NYSE-OD v4.30)
+- Du kan flytte SL og TP selv i MT5 (PC eller mobil). EA-en ser forskjellen fra det den selv satte, og Telegram får «✋ SL/TP FLYTTET MANUELT» som svar på TRADE TATT-meldingen.
+- Trailing i EA-en flytter bare SL i handelens favør. Har du strammet SL mer enn trailingen ville gjort, lar den SL-en din stå.
+- Lukker du selv, står det «✋ TRADE LUKKET» og «Lukket manuelt».
+- `/stats` i Telegram viser alle handler per strategi, og hvordan handlene der du grep inn gikk.
