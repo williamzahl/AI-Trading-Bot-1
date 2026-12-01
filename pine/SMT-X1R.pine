@@ -17,10 +17,10 @@ indicator("SMT-X1R", shorttitle="SMT-X1R", overlay=true, max_lines_count=500, ma
 //====================================================
 string GROUP_TABLE = "X1R table (on/off)"
 string tableModeInput = input.string("Compact (mobile)", "X1R table", options=["Full", "Compact (mobile)", "Off"], group=GROUP_TABLE,
-     tooltip="Quick toggle: tap the indicator name on the chart > Settings (gear), this is the first setting. Compact (mobile) = 4 short rows in tiny text for the phone (default). Full = all statistics. Off = hidden.")
+     tooltip="Quick toggle: tap the indicator name on the chart > Settings (gear), this is the first setting. Compact (mobile) = 8 short rows for the phone (default): period, today, live trade with SL/TP/tSL, last trade and balance. Full = all statistics. Off = hidden.")
 string tablePosInput = input.string("Top right", "Table position", options=["Top right", "Top left", "Middle right", "Bottom right", "Bottom left"], group=GROUP_TABLE)
 string tableSizeInput = input.string("Auto", "Table text size", options=["Auto", "Tiny", "Small", "Normal", "Large"], group=GROUP_TABLE,
-     tooltip="Auto = Normal for Full, Tiny for Compact.")
+     tooltip="Auto = Normal. Choose Small or Tiny if the table is too big.")
 bool showTradeTable = tableModeInput != "Off"
 string GROUP_SYMBOLS = "Symbols"
 string nasSymbolInput = input.symbol("PEPPERSTONE:NAS100", "Nasdaq 100 CFD", group=GROUP_SYMBOLS)
@@ -1606,11 +1606,11 @@ if barstate.islast
              color=color.new(tBull ? bullishColor : bearishColor, 10), textcolor=color.black)
 // Results table. Mode, position and size are the first settings (tap the indicator name > Settings,
 // also on the TradingView mobile app). Pine Script has no clickable buttons on the chart, so this is
-// the quickest toggle: "Off" hides it, "Compact (mobile)" (default) shows 4 short rows in tiny text.
+// the quickest toggle: "Off" hides it, "Compact (mobile)" (default) shows 8 short rows.
 f_pos(string p) =>
     p == "Top left" ? position.top_left : p == "Bottom right" ? position.bottom_right : p == "Bottom left" ? position.bottom_left : p == "Middle right" ? position.middle_right : position.top_right
 f_size(string s, bool compact) =>
-    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : compact ? size.tiny : size.normal
+    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : size.normal
 f_money(float v) =>
     (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
 var table nycTable = table.new(f_pos(tablePosInput), 2, 17, border_width=1)
@@ -1671,13 +1671,19 @@ if barstate.islast and showTradeTable
     color lastCol = na(lastR) ? txt : lastR > 0.01 ? bullishColor : lastR < -0.01 ? bearishColor : txt
     string balText = "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.00") + "%)"
     color balCol = liveBal >= accountSize ? bullishColor : bearishColor
-    table.cell(nycTable, 0, 0, compact ? "X1R" : "X1R (1M SMT) · " + mgmtShort, text_color=txt, bgcolor=hdr, text_size=sz)
+    table.cell(nycTable, 0, 0, compact ? "X1R · " + mgmtShort : "X1R (1M SMT) · " + mgmtShort, text_color=txt, bgcolor=hdr, text_size=sz)
     table.cell(nycTable, 1, 0, status, text_color=txt, bgcolor=hdr, text_size=sz)
     if compact
-        f_row(1, "Today", str.tostring(todayN) + " · " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R · " + str.tostring(lossesToday) + "/" + str.tostring(nycMaxLosses) + "L", todayR >= 0 ? txt : bearishColor, sz)
-        f_row(2, "Open", tOpen ? (tBull ? "B " : "S ") + (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.0") + "R" : "-", openNowCol, sz)
-        f_row(3, "Last", closedCount > 0 ? str.format_time(array.get(closedTime, closedCount - 1), "dd.MM HH:mm", "Europe/Oslo") + " " + (lastR >= 0 ? "+" : "") + str.tostring(lastR, "0.0") + "R" : "-", lastCol, sz)
-        f_row(4, "Bal", "$" + str.tostring(liveBal, "#,##0") + " " + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.0") + "%", balCol, sz)
+        string stopTag = tTrailDone ? "tSL " : tBeDone ? "BE " : "SL "
+        string pxTP = na(tTP) ? "none" : str.tostring(tTP, format.mintick)
+        string lastSide = na(tEntry) ? "" : (tBull ? "BUY " : "SELL ")
+        f_row(1, "Period", (pnlMode == "Last N trades" ? "last " + str.tostring(pnlLastN) : "from " + (startIdx < closedCount ? str.format_time(array.get(closedTime, startIdx), "dd.MM.yy", "Europe/Oslo") : "-")) + " · " + str.tostring(wN) + " tr", txt, sz)
+        f_row(2, "P/L", f_money(wBal) + " · " + (wN > 0 ? str.tostring(100.0 * wWins / wN, "0") : "0") + "% won", wBal >= 0 ? bullishColor : bearishColor, sz)
+        f_row(3, "Today", str.tostring(todayN) + " tr · " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R · " + str.tostring(lossesToday) + "/" + str.tostring(nycMaxLosses) + " L", todayR >= 0 ? txt : bearishColor, sz)
+        f_row(4, tOpen ? "Open" : "Latest", na(tEntry) ? "-" : lastSide + str.tostring(tEntry, format.mintick) + (tOpen ? "" : " · " + (lastR >= 0 ? "+" : "") + str.tostring(lastR, "0.0") + "R"), tOpen ? txt : lastCol, sz)
+        f_row(5, "SL / TP", na(tEntry) ? "-" : stopTag + str.tostring(tSL, format.mintick) + " / " + pxTP, txt, sz)
+        f_row(6, "Live", tOpen ? f_money(liveUsd) + " · " + (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.00") + "R · max " + str.tostring(tMfe, "0.0") + "R" : "no open trade", openNowCol, sz)
+        f_row(7, "Balance", "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.0") + "%)", balCol, sz)
     else
         f_row(1, "Data on chart from", na(firstSourceTime) ? "-" : str.format_time(firstSourceTime, "yyyy-MM-dd", "Europe/Oslo"), txt, sz)
         f_row(2, "X1R signals / trades", str.tostring(nycSignalCount) + " / " + str.tostring(nTrades), txt, sz)
