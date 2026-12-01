@@ -379,7 +379,8 @@ def pnl_rows(start: datetime, end: datetime) -> dict[str, tuple[int, int, int, f
                 .filter(Signal.closed_at >= start, Signal.closed_at < end, Signal.strategy_id.isnot(None)).all())
     out: dict = {}
     for sid, aid, closed, profit in rows:
-        cut = cuts.get(aid)
+        strat = reg.strategy(sid)
+        cut = cuts.get(strat.account_id if strat else aid)   # strategiens konto: account_id kan mangle paa EA-handler
         if cut and guards.aware(closed) < cut:
             continue
         n, w, l, total = out.get(sid, (0, 0, 0, 0.0))
@@ -425,8 +426,10 @@ def stats_text() -> str:
     order = list(reg.accounts)
     for strat in sorted(reg.strategies.values(), key=lambda x: order.index(x.account_id) if x.account_id in order else 99):
         acc = reg.account(strat.account_id)
-        mine = [d for d in data if d[0] == strat.id]
-        lines = [f"<b>{trade_head(strat, acc)}</b>"]
+        cut = guards.count_from(acc) if acc else None   # /nullstill: bare handler etter reset
+        mine = [d for d in data if d[0] == strat.id and (cut is None or guards.aware(d[1]) >= cut)]
+        num, _, rest = trade_head(strat, acc).partition(" · ")
+        lines = [f"<b>{num}</b>" + (f"\n<b>{rest}</b>" if rest else "")]
         main = [d for d in mine if not d[6]]
         if not main:
             parts.append("\n".join(lines + ["   <i>Ingen lukkede handler ennå</i>"]))
@@ -439,8 +442,8 @@ def stats_text() -> str:
             k = outcome(d[4], d[2]); outs[k] = outs.get(k, 0) + 1
         o = " / ".join(f"{outs[k]} {k}" for k in guards.OUTCOME_ORDER if k in outs)
         touched = [d for d in main if d[5] or (d[4] or "").upper() == "MANUAL"]
-        lines += [f"   📈 {len(main)} trade{'s' if len(main) != 1 else ''} · {wins / len(main) * 100:.0f} % vunnet"
-                  f" · fra {guards.aware(main[0][1]).astimezone(OSLO).strftime('%d.%m.%Y')}",
+        lines += [f"   📈 {len(main)} trade{'s' if len(main) != 1 else ''} · {wins / len(main) * 100:.0f} % vunnet",
+                  f"   📅 fra {guards.aware(main[0][1]).astimezone(OSLO).strftime('%d.%m.%Y')}",
                   f"   💵 <b>{_money(total, True)} $</b>" + (f" · snitt {sum(rs) / len(rs):+.2f} R" if rs else ""),
                   f"   🎯 {o}",
                   f"   🏆 Beste <b>{_money(max(d[2] for d in main), True)} $</b> · verste <b>{_money(min(d[2] for d in main), True)} $</b>"]
@@ -600,7 +603,7 @@ async def _handle_message(msg: dict) -> None:
         await _reply(chat_id, pnl_text(), True)
     elif cmd in ("/stats", "/statistikk"):
         await _reply(chat_id, stats_text(), True)
-    elif cmd in ("/strategier", "/oppsett"):
+    elif cmd in ("/strategier", "/strategi", "/strategy", "/strategies", "/oppsett"):
         await _reply(chat_id, strategies_text(), True)
     elif cmd in ("/pause", "/stopp"):
         if cmd == "/pause" and not arg:
