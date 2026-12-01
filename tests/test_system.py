@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import main, registry, telegram_bot
 from app.db import SessionLocal
-from app.models import AccountState, Setting, Signal
+from app.models import AccountState, EAState, Setting, Signal
 
 SENT: list[str] = []
 
@@ -28,6 +28,7 @@ def setup(monkeypatch):
         with SessionLocal() as s:
             s.query(Signal).delete()
             s.query(AccountState).delete()
+            s.query(EAState).delete()
             s.query(Setting).filter(Setting.key != "telegram_owner_chat_id").delete()
             s.commit()
         yield c
@@ -263,8 +264,8 @@ def test_early_loss_warning_algo_off_and_ea_down(setup):
                                     "algo": "0", "vps": "1", "balance": 50000, "equity": 48400, "pos": 0})
     assert any("Algo Trading er slått AV i MT5" in m for m in SENT)
     with SessionLocal() as s:
-        st = s.get(AccountState, "ftmo1")
-        st.last_poll = guards.now_utc() - timedelta(minutes=10)
+        st = s.get(EAState, "x1r")
+        st.last_seen = guards.now_utc() - timedelta(minutes=10)
         s.commit()
 
     async def one_round():
@@ -325,3 +326,71 @@ def test_startup_message_becomes_online_once(setup):
     hb(c)
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r", "text": "X1R v3.01 startet paa konto 1."})
     assert sum("Var borte i" in m for m in SENT) == 1
+
+
+def hb2(c, strategy, key="ftmo-key", login="1515452918", **kw):
+    params = {"key": key, "strategy": strategy, "account": login, "algo": "1", "vps": "1",
+              "balance": 50000, "equity": 50000, "pos": 0, "ver": "x", "conn": "1"} | kw
+    return c.get("/mt5/heartbeat", params=params)
+
+
+def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
+    c = setup
+    import asyncio as aio
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    assert hb2(c, "x1r", ver="3.10").text == "NONE"
+    assert hb2(c, "nyod2", ver="4.20").text == "NONE"
+    # NYSE-OD alene paa Pepperstone med sin egen noekkel
+    assert hb2(c, "nyod", key="nyod-key", login="62161676", ver="4.20").text == "NONE"
+    assert not any("kjører på MT5-konto" in m for m in SENT)
+    # Handler fra begge EA-ene paa FTMO havner paa riktig strategi
+    for strat, pos in (("x1r", "1001"), ("nyod2", "2002")):
+        r = c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": strat, "symbol": "US100.cash",
+                                          "side": "BUY", "position": pos, "price": 27000, "sl": 26950,
+                                          "tp": 27125, "lot": 1, "risk": 250})
+        assert r.text.startswith("id=")
+    assert any("[SMT-X1R · FTMO 50k]" in m for m in SENT)
+    assert any("[NYSE-OD2 · FTMO 50k]" in m for m in SENT)
+    c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": "2002", "price": 26950,
+                                  "profit": -250, "reason": "SL"})
+    with SessionLocal() as s:
+        rows = {r.strategy_id: r for r in s.query(Signal).filter(Signal.account_id == "ftmo1").all()}
+        assert rows["nyod2"].close_profit == -250 and rows["x1r"].closed_at is None
+    # /status: én blokk for FTMO med begge EA-ene, egen blokk for Pepperstone
+    txt = telegram_bot.status_text()
+    assert txt.count("FTMO 50k</b>") == 1 and "NYSE-OD2" in txt and "NYSE-OD1" in txt
+    assert "v3.10" in txt and "v4.20" in txt
+    # Bare NYSE-OD2 forsvinner: OFFLINE gjelder bare den
+    with SessionLocal() as s:
+        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(minutes=10)
+        s.commit()
+    SENT.clear()
+    aio.run(ea_bridge.check_eas())
+    offline = [m for m in SENT if "OFFLINE" in m]
+    assert len(offline) == 1 and "NYSE-OD2" in offline[0] and "FTMO 50k · 1515452918" in offline[0]
+    SENT.clear()
+    hb2(c, "nyod2", ver="4.20")
+    assert len(SENT) == 1 and "🟢 ONLINE · NYSE-OD2" in SENT[0] and "Var borte" in SENT[0]
+
+
+def test_wrong_strategy_id_or_account_warns_once(setup):
+    c = setup
+    hb2(c, "nyod")  # FTMO-noekkel, men Pepperstone-strategien
+    hb2(c, "nyod")
+    assert sum("InpStrategyId" in m for m in SENT) == 1
+    SENT.clear()
+    assert hb2(c, "nyod", key="nyod-key", login="1515452918").text.startswith("block=")
+    hb2(c, "nyod", key="nyod-key", login="1515452918")
+    warn = [m for m in SENT if "kjører på MT5-konto 1515452918" in m]
+    assert len(warn) == 1 and "NYSE-OD1" in warn[0]
+
+
+def test_same_magic_allowed_on_different_accounts_only():
+    base = {"accounts": {"a": {"ea_key_env": "K"}, "b": {"ea_key_env": "L"}},
+            "strategies": {"s": {"account": "a", "magic": 7, "risk_pct": 1},
+                           "t": {"account": "b", "magic": 7, "risk_pct": 1}}}
+    registry.parse(base)
+    base["strategies"]["t"]["account"] = "a"
+    with pytest.raises(registry.RegistryError, match="magic"):
+        registry.parse(base)

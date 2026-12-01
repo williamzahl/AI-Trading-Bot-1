@@ -109,3 +109,18 @@ class AccountState(Base):
     halt_reason: Mapped[str | None] = mapped_column(String(256))
     flatten_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     login_warned: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class EAState(Base):
+    """Siste kontakt per EA. Flere EA-er kan kjoere paa samme konto (én per strategi)."""
+    __tablename__ = "ea_state"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # strategi-id, ellers konto-id
+    account_id: Mapped[str] = mapped_column(String(32), index=True)
+    strategy_id: Mapped[str | None] = mapped_column(String(32))
+    login: Mapped[str | None] = mapped_column(String(32))
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    version: Mapped[str | None] = mapped_column(String(16))
+    algo: Mapped[str | None] = mapped_column(String(1))
+    vps: Mapped[str | None] = mapped_column(String(1))
+    login_warned: Mapped[bool] = mapped_column(Boolean, default=False)
