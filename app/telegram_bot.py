@@ -233,7 +233,7 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
         lines.append(f"   ⚠️ EA kjører på feil konto ({ea.login})")
     trades, losses, pnl = guards.strategy_counts(strat, acc)
     cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
-    lines.append(f"   📅 I dag: {trades} trades · {losses}{cap} tap · {_money(pnl, True)} $")
+    lines.append(f"   I dag: {trades} trades · {losses}{cap} tap · {_money(pnl, True)} $")
     return lines
 
 
@@ -253,7 +253,7 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
     lines.append("")
     if lv.day_pnl is not None:
         pct = f" ({lv.day_pnl / lv.initial * 100:+.2f} %)" if lv.initial else ""
-        lines.append(f"📅 Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
+        lines.append(f"Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
     g = acc.guards
     if g.daily_loss_pct is not None:
         stop = f" ({g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else ""

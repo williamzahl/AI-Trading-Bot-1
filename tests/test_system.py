@@ -426,3 +426,23 @@ def test_x1r_alone_on_konto3(setup):
     assert any("[SMT-X1R2 · Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
     assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣ <i>Ledig plass</i>" in txt
+
+
+def test_no_account_logged_in_is_silent(setup):
+    c = setup
+    hb(c)
+    n = len(SENT)
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
+                                 "text": "X1R v3.10 startet paa konto 0. Leste 5999/5999 1M-bars, siste x. Handler US100.cash."})
+    r = hb2(c, "x1r", login="0")
+    assert r.text.startswith("block=")
+    assert len(SENT) == n  # verken ONLINE eller «feil MT5-konto»
+
+
+def test_skipped_signal_message_is_formatted(setup):
+    c = setup
+    hb(c)
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
+                                 "text": "Signal SALG 2026.12.01 16:04 ble ikke tatt: 3 tap i dag (maks 3)"})
+    m = SENT[-1]
+    assert "🔴 SALG · 01.12 kl. 15:04" in m and "❓ Grunn: 3 tap i dag (maks 3)" in m and m.startswith("⏭ ")

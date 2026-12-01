@@ -10,7 +10,8 @@ risikovaktene bruker. Svar:
 """
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from app import config, guards, registry, telegram_bot
 from app.db import SessionLocal, get_setting, set_setting
@@ -332,6 +333,22 @@ _NO = {"aapne": "åpne", "slaatt": "slått", "utfoert": "utført", "maa": "må",
        "foer": "før", "broet": "brøt", "hoey": "høy", "halvert": "halvert", "kjoep": "kjøp", "KJOEP": "KJØP", "SALG": "SALG"}
 
 
+def _srv_to_oslo(srv: str) -> str:
+    """MT5-servertid (New York + 7 t) -> norsk klokkeslett, f.eks. "01.12 kl. 15:04"."""
+    try:
+        t = datetime.strptime(srv, "%Y.%m.%d %H:%M") - timedelta(hours=7)
+        t = t.replace(tzinfo=ZoneInfo("America/New_York")).astimezone(ZoneInfo("Europe/Oslo"))
+        return t.strftime("%d.%m kl. %H:%M")
+    except ValueError:
+        return srv
+
+
+def _skip_msg(head: str, buy: bool, srv_time: str, why: str) -> str:
+    side = "🟢 KJØP" if buy else "🔴 SALG"
+    return "\n".join([f"⏭ {head}", "", f"{side} · {_srv_to_oslo(srv_time)}",
+                      "🚫 Signalet ble ikke tatt", f"❓ Grunn: {why[:1].upper() + why[1:]}"])
+
+
 def _norsk(text: str) -> str:
     """EA-en sender ren ASCII; bytt til æ/ø/å foer det vises i Telegram."""
     return re.sub(r"\b(" + "|".join(_NO) + r")\b", lambda m: _NO[m.group(1)], text)
@@ -438,6 +455,10 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
             await _tell(f"⚠️ [{acc.name}] En EA melder seg med strategi-id «{strategy[:32]}», som ikke finnes "
                         f"på denne kontoen i strategies.yaml. Den får ikke handle før InpStrategyId er rettet.")
         return "block=ukjent strategi-id for denne noekkelen"
+    if login == "0":
+        # MT5 er ikke logget inn paa noen konto (f.eks. rett etter at kontoen ble fjernet).
+        # Ikke et konto-avvik og ikke ONLINE; OFFLINE er alt meldt fra /mt5/bye.
+        return "block=ingen MT5-konto innlogget"
     if not await _check_login(acc, strat, login):
         return "block=feil MT5-konto for denne noekkelen"
     _, old_algo = _touch(acc, strat, login=login, algo=algo, vps=vps, version=version)
@@ -530,6 +551,8 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
 async def record_event(acc: Account, *, strategy: str, text: str) -> None:
     """Fri tekst fra EA-en (oppstart, hoppet over signal, egen tapsgrense ...) til Telegram."""
     m = re.search(r"v([\d.]+) startet", text)
+    if m and re.search(r"startet paa konto 0\b", text):
+        return  # MT5 er ikke logget inn: ingen ONLINE-melding
     if m:
         bars = re.search(r"Leste (\d+)/(\d+) 1M-bars", text)
         extra = [f"📊 Leste {bars.group(1)}/{bars.group(2)} 1M-bars"] if bars else []
@@ -542,6 +565,10 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
         return
     strat = _strat_for(acc, strategy)
     head = tag(strat, acc) if strat else f"[{acc.name}]"
+    sk = re.match(r"Signal (KJOEP|SALG) (\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}) ble ikke tatt: (.*)", text, re.S)
+    if sk:
+        await _tell(_skip_msg(head, sk.group(1) == "KJOEP", sk.group(2), _norsk(sk.group(3))))
+        return
     icon = "📭 " if text.startswith("Ingen") else "⏭ " if text.startswith("Signal hoppet over") else \
         "⚠️ " if text.startswith("Ordre feilet") else "🛑 " if text.startswith("Hard-stopp") else ""
     await _tell(f"{icon}{head} {_norsk(text)}"[:1000])
