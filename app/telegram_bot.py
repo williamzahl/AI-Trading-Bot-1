@@ -26,7 +26,7 @@ HELP = ("Kommandoer:\n"
         "/status – alle kontoer og strategier\n"
         "/status <id> – én konto eller strategi\n"
         "/pnl – resultat i dag, 7 og 30 dager\n"
-        "/strategier – oppsettet fra strategies.yaml\n"
+        "/strategier – alle strategier med aktiv risikokontroll\n"
         "/siste [strategi] – siste signaler\n"
         "/pause <strategi|konto|alle> – stopp nye ordre\n"
         "/resume <strategi|konto|alle> – start igjen (opphever også kontostopp)\n"
@@ -403,22 +403,47 @@ def pnl_text() -> str:
     return "\n".join(lines)
 
 
+def _mgmt_line(strat: registry.Strategy) -> str:
+    from app.ea_bridge import mgmt_of  # lokal import: ea_bridge importerer denne modulen
+    reported = mgmt_of(strat.id)
+    if reported:
+        return reported
+    return strat.mgmt or "ikke meldt av EA-en ennå (krever SMT-X1R v3.30)"
+
+
 def strategies_text() -> str:
+    """Alle strategiene per konto, med risikokontrollen som er aktiv."""
     reg = registry.get()
-    lines = ["⚙️ <b>Oppsett</b> (strategies.yaml)"]
-    for acc in reg.accounts.values():
+    parts = ["⚙️ <b>STRATEGIER</b>\n" + LINE]
+    for n, acc in enumerate(reg.accounts.values(), 1):
         g = acc.guards
-        lim = (f", grenser {g.daily_loss_pct:g} %/dag, {g.max_loss_pct:g} % totalt"
-               if g.daily_loss_pct is not None and g.max_loss_pct is not None else "")
-        syms = ", ".join(f"{k}→{v}" for k, v in acc.symbols.items())
-        lines.append(f"\n🏦 <b>{html.escape(acc.name)}</b> ({acc.id}) login {acc.login or '-'}{lim}\n   {html.escape(syms)}")
-        for s in reg.strategies_for(acc.id):
-            risk = f"{s.risk_pct:g} %" if s.risk_pct is not None else f"{s.risk_usd:g} $"
-            on = "PÅ" if s.enabled else "AV"
-            extra = f", maks {s.max_losses_per_day} tap/dag" if s.max_losses_per_day else ""
-            lines.append(f" • <b>{html.escape(s.name)}</b> ({s.id}) {on}, {s.mode}: risiko {risk}, 1:{s.rr:g}, "
-                         f"SL {s.sl_mode}, magic {s.magic}{extra}")
-    return "\n".join(lines)
+        lines = [f"{_num(n)} {_account_head(acc)}"]
+        if g.daily_loss_pct is not None or g.max_loss_pct is not None:
+            stop_d = f"{g.stop_daily_pct:g}" if g.stop_daily_pct is not None else "-"
+            stop_m = f"{g.stop_max_pct:g}" if g.stop_max_pct is not None else "-"
+            lines.append(f"🛡 Kontovakt: stopp ved {stop_d} % dagstap / {stop_m} % totalt")
+            if g.flatten_daily_pct is not None or g.flatten_max_pct is not None:
+                fd = f"{g.flatten_daily_pct:g}" if g.flatten_daily_pct is not None else "-"
+                fm = f"{g.flatten_max_pct:g}" if g.flatten_max_pct is not None else "-"
+                lines.append(f"🚨 Lukker alt ved {fd} % / {fm} %")
+            lines.append(f"📏 Grense: {g.daily_loss_pct or 0:g} % per dag / {g.max_loss_pct or 0:g} % totalt")
+        else:
+            lines.append("🛡 Kontovakt: av")
+        strats = reg.strategies_for(acc.id)
+        if not strats:
+            lines += ["", "<i>Ingen strategier på kontoen</i>"]
+        for st in strats:
+            on = "✅ PÅ" if st.enabled else "⛔ AV"
+            risk = f"{st.risk_pct:g} % av balansen" if st.risk_pct is not None else f"{st.risk_usd:g} $"
+            lines += ["", f"<b>{html.escape(st.name)}</b> · {st.id} · {on}",
+                      f"   💰 Risiko: {risk} per handel",
+                      f"   🛑 Maks tap: {st.max_losses_per_day} per dag" if st.max_losses_per_day
+                      else "   🛑 Maks tap: ingen grense per dag",
+                      f"   🎯 Trade management: {html.escape(_mgmt_line(st))}"]
+        parts.append("\n".join(lines))
+    for num, name in _empty_slots(len(reg.accounts) + 1):
+        parts.append(f"{num} <i>{html.escape(name) if name else 'Strategi ikke satt opp'}</i>")
+    return "\n\n".join(parts[:1]) + "\n\n" + f"\n\n{LINE}\n\n".join(parts[1:])
 
 
 def daily_summary_text() -> str:

@@ -574,3 +574,31 @@ def test_new_login_or_nullstill_resets_today(setup):
     guards.update_state(acc2, login="1515466555", balance=52324, equity=52324)
     guards.update_state(acc2, login="9999999", balance=50000, equity=50000)
     assert guards.get_state("ftmo1").day_start_balance == 50000
+
+
+def test_mgmt_reported_and_listed_in_strategier(setup):
+    c = setup
+    hb2(c, "x1r", ver="3.30", mgmt="trail2")
+    txt = telegram_bot.strategies_text()
+    assert "<b>SMT-X1R</b> · x1r · ✅ PÅ" in txt
+    assert "🎯 Trade management: Trailing SL fra +2R, 1,5R bak, TP 3R" in txt
+    assert "🛑 Maks tap: 3 per dag" in txt and "💰 Risiko: 0.5 % av balansen per handel" in txt
+    assert "🛡 Kontovakt: stopp ved 4 % dagstap / 9 % totalt" in txt
+    assert "påfyll 0,5x ved +2R" in txt          # NYSE-OD fra strategies.yaml
+    assert "ikke meldt av EA-en ennå" in txt      # X1R2 har ikke meldt valget ennå
+    SENT.clear()
+    hb2(c, "x1r", ver="3.30", mgmt="trail2")
+    assert not SENT
+    hb2(c, "x1r", ver="3.30", mgmt="off")
+    assert len(SENT) == 1 and "RISIKOKONTROLL ENDRET · SMT-X1R" in SENT[0] and "Nå: Av: fast SL og TP 3R" in SENT[0]
+    assert "Trade management: Av: fast SL og TP 3R" in telegram_bot.strategies_text()
+
+
+def test_trade_without_tp_message(setup):
+    c = setup
+    hb2(c, "x1r", ver="3.30", mgmt="trail3")
+    r = c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash", "side": "BUY",
+                                      "position": "88", "price": 27000, "sl": 26950, "tp": "0.00", "lot": 1,
+                                      "risk": 250})
+    assert r.text.startswith("id=")
+    assert "Ingen fast TP (trailing SL)" in SENT[-1] and "TP: ingen" in SENT[-1]

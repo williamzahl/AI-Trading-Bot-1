@@ -87,6 +87,7 @@ class Strategy:
     max_trades_per_day: int | None = None
     max_signal_age_min: float = 15.0
     notify_info: bool = False
+    mgmt: str = ""  # risikokontroll i EA-en, vises i /strategier (X1R melder sitt eget valg)
 
     def buffer(self, canonical: str) -> float:
         if self.sl_mode == "level":
@@ -221,6 +222,8 @@ def _parse_strategy(sid: str, d: dict, accounts: dict) -> Strategy:
         buf = {"*": buf}
     ev = d.get("entry_events")
     kw = {k: d[k] for k in ("enabled", "require_trend", "notify_info") if k in d}
+    if d.get("mgmt"):
+        kw["mgmt"] = str(d["mgmt"])
     for k in ("rr", "min_sl", "max_sl_pct", "max_lot", "max_margin_pct", "max_signal_age_min"):
         if k in d:
             kw[k] = float(d[k])

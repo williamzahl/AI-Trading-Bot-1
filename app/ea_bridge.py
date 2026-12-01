@@ -58,6 +58,36 @@ DEINIT = {
 }
 
 
+# Risikokontroll (trade management) som EA-en melder i heartbeat (SMT-X1R v3.30+, InpMgmt).
+MGMT = {
+    "off": "Av: fast SL og TP 3R",
+    "trail2": "Trailing SL fra +2R, 1,5R bak, TP 3R",
+    "trail3": "Trailing SL fra +3R, 1R bak, ingen TP",
+    "trail25": "Trailing SL fra +2,5R, 1R bak, ingen TP",
+    "be2tp5": "BE ved +2R, TP 5R",
+}
+
+
+def mgmt_of(eid: str) -> str:
+    """Valget EA-en sist meldte, som tekst ("" hvis EA-en ikke melder det)."""
+    code = get_setting(f"mgmt:{eid}") or ""
+    return MGMT.get(code, code)
+
+
+async def _note_mgmt(acc: Account, strat, mgmt: str) -> None:
+    if not mgmt or not strat:
+        return
+    mgmt = mgmt[:16]
+    old = get_setting(f"mgmt:{strat.id}") or ""
+    if old == mgmt:
+        return
+    set_setting(f"mgmt:{strat.id}", mgmt)
+    if old:
+        names, account_line = _who(acc, strat)
+        await _tell("\n".join([f"⚙️ RISIKOKONTROLL ENDRET · {names}", account_line, "",
+                               f"Før: {MGMT.get(old, old)}", f"Nå: {MGMT.get(mgmt, mgmt)}"]))
+
+
 def _ago(seconds: float) -> str:
     seconds = max(0.0, seconds)
     if seconds < 3600:
@@ -527,7 +557,7 @@ async def record_close(acc: Account, sig_id: int | None, price: str, profit: str
 
 async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: str = "", vps: str = "",
                     balance: str = "", equity: str = "", positions: str = "", version: str = "",
-                    conn: str = "") -> str:
+                    conn: str = "", mgmt: str = "") -> str:
     """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler)."""
     strat = _strat_for(acc, strategy)
     if strategy and not strat:
@@ -543,6 +573,7 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
         return "block=ingen MT5-konto innlogget" if login == "0" else "block=feil MT5-konto for denne noekkelen"
     _, old_algo = _touch(acc, strat, login=login, algo=algo, vps=vps, version=version)
     await _ea_seen(acc, strat, old_algo, algo, conn)
+    await _note_mgmt(acc, strat, mgmt)
     # Balanse/equity/posisjoner gjelder hele kontoen; alle EA-ene paa kontoen melder det samme
     guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
                         algo=algo, vps=vps, version=version)
@@ -598,6 +629,9 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         if e_ and sl_ and tp_ and abs(e_ - sl_) > 0:
             rr = round(abs(tp_ - e_) / abs(e_ - sl_), 1)  # faktisk RR fra EA-ens SL/TP
         risk_line = f"Risiko: {r:.0f} $ → Mål: {r * rr:.0f} $ (1:{rr:g})\n" if r else ""
+        if r and tp_ == 0:
+            risk_line = f"Risiko: {r:.0f} $ → Ingen fast TP (trailing SL)\n"
+            tp = "ingen"
         info = ""
         if extra.get("strength"):
             info += f"Styrke: {extra['strength']} %"

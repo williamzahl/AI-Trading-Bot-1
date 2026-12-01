@@ -47,3 +47,19 @@ EA-en handler som normalt. Meldingene legges i kø og sendes når Render svarer 
 - Backtest des. 2021–nov. 2026 (alle signaler, én handel om gangen): +434R og maks DD 29R, mot +310R og 47R med det gamle oppsettet. Siste 12 mnd var omtrent likt (+80R mot +87R). Fordelen er lavere drawdown. Se `backtest/x1r_mgmt/RAPPORT.md` i prosjektmappen.
 - Oppdatering: bytt ut `SMT_X1R.mq5` i *MQL5 > Experts*, trykk F7 og legg EA-en på chartet igjen. **Sjekk at InpRR står på 3.0 under Inputs.** MT5 beholder gamle verdier når du laster EA-en på nytt.
 - En handel som var åpen før oppdateringen, får også trailing. Risikoen regnes da ut fra TP-avstanden, så den blir riktig bare hvis TP-en ble satt med samme RR.
+
+## Oppdatering v3.30: velg risikokontroll (InpMgmt)
+Under *Inputs > Handel* velger du **InpMgmt** fra en liste. InpRR, InpTrailStartR og InpTrailDistR er fjernet, fordi valget bestemmer TP, BE og trailing.
+
+| Valg | Hva | 5 år: sum R / maks DD | Siste 12 mnd: sum R / maks DD |
+|---|---|---|---|
+| 1) Av | Fast SL og TP 3R | +361R / 48R | +94R / 26R |
+| 2) Trail 2R/1,5R (standard) | TP 3R, SL følger 1,5R bak beste pris fra +2R | +434R / **29R** | +80R / 22R |
+| 3) Trail 3R/1R | Ingen TP, SL følger 1R bak fra +3R | **+465R** / 43R | +94R / 22R |
+| 4) Trail 2,5R/1R | Ingen TP, SL følger 1R bak fra +2,5R | +430R / 40R | +98R / 22R |
+| 5) BE 2R, TP 5R | SL til entry ved +2R, TP 5R | +439R / 42R | **+100R** / 27R |
+
+- Uten TP lukkes handelen av SL-en eller etter maks tid i handel (24 t).
+- EA-en melder valget til Render. `/strategier` i Telegram viser det, og du får en melding når det endres.
+- Oppdatering: bytt ut `SMT_X1R.mq5`, trykk F7, legg EA-en på chartet igjen og velg InpMgmt.
+- Pine-indikatoren har de samme fem valgene under *Trade management*.
