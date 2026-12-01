@@ -15,6 +15,13 @@ indicator("SMT-X1R", shorttitle="SMT-X1R", overlay=true, max_lines_count=500, ma
 //====================================================
 // Settings
 //====================================================
+string GROUP_TABLE = "X1R table (on/off)"
+string tableModeInput = input.string("Full", "X1R table", options=["Full", "Compact (mobile)", "Off"], group=GROUP_TABLE,
+     tooltip="Quick toggle: tap the indicator name on the chart > Settings (gear), this is the first setting. Compact (mobile) = 7 short rows in small text for the phone. Off = hidden.")
+string tablePosInput = input.string("Top right", "Table position", options=["Top right", "Top left", "Middle right", "Bottom right", "Bottom left"], group=GROUP_TABLE)
+string tableSizeInput = input.string("Auto", "Table text size", options=["Auto", "Tiny", "Small", "Normal", "Large"], group=GROUP_TABLE,
+     tooltip="Auto = Normal for Full, Small for Compact.")
+bool showTradeTable = tableModeInput != "Off"
 string GROUP_SYMBOLS = "Symbols"
 string nasSymbolInput = input.symbol("PEPPERSTONE:NAS100", "Nasdaq 100 CFD", group=GROUP_SYMBOLS)
 string spxSymbolInput = input.symbol("PEPPERSTONE:US500", "S&P 500 CFD", group=GROUP_SYMBOLS,
@@ -107,7 +114,6 @@ float nycSpread = input.float(1.0, "Spread (points)", minval=0.0, maxval=20.0, s
 bool nycOnlyLines = input.bool(true, "Draw only SMTs that pass X1R", group=GROUP_NYC)
 bool sendMgmtAlerts = input.bool(false, "Also send exit / move-SL alerts", group=GROUP_NYC,
      tooltip="Off = only entry alerts go to the webhook. The current Render server turns every BUY/SELL message into a new order, so keep this off. SL and TP are set on the MT5 order.")
-bool showTradeTable = input.bool(true, "Show X1R results table", group=GROUP_NYC)
 string GROUP_RISK = "X1R risk (lot suggestion only)"
 float accountSize = input.float(50000.0, "Account size ($)", minval=1000.0, group=GROUP_RISK)
 float riskPctInput = input.float(0.5, "Risk per trade (% of account)", minval=0.05, maxval=5.0, step=0.05, group=GROUP_RISK,
@@ -1585,26 +1591,28 @@ if barstate.islast
              "\nRisk $" + str.tostring(tRiskUsd, "0") + " = " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot",
              xloc=xloc.bar_time, style=tBull ? label.style_label_up : label.style_label_down, size=size.normal,
              color=color.new(tBull ? bullishColor : bearishColor, 10), textcolor=color.black)
-// Results table.
-var table nycTable = table.new(position.top_right, 2, 17, border_width=1)
+// Results table. Mode, position and size are the first settings (tap the indicator name > Settings,
+// also on the TradingView mobile app). Pine Script has no clickable buttons on the chart, so this is
+// the quickest toggle: "Off" hides it, "Compact (mobile)" shows 7 short rows in small text.
+f_pos(string p) =>
+    p == "Top left" ? position.top_left : p == "Bottom right" ? position.bottom_right : p == "Bottom left" ? position.bottom_left : p == "Middle right" ? position.middle_right : position.top_right
+f_size(string s, bool compact) =>
+    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : compact ? size.small : size.normal
+f_money(float v) =>
+    (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
+var table nycTable = table.new(f_pos(tablePosInput), 2, 17, border_width=1)
+f_row(int r, string k, string v, color c, string sz) =>
+    table.cell(nycTable, 0, r, k, text_color=color.white, text_size=sz, text_halign=text.align_left)
+    table.cell(nycTable, 1, r, v, text_color=c, text_size=sz, text_halign=text.align_right)
 if barstate.islast and showTradeTable
+    bool compact = tableModeInput == "Compact (mobile)"
+    string sz = f_size(tableSizeInput, compact)
+    table.clear(nycTable, 0, 0, 1, 16)
     color hdr = color.new(color.blue, 55)
     color txt = color.white
     bool todayStopped = nycMaxLosses > 0 and f_dayKey(timenow) == lossDayKey and lossDayCount >= nycMaxLosses
-    string status = not chartIsNAS ? "Put me on a NAS100 chart" : not nycEnabled ? "Off" : tOpen ? "In a trade" : todayStopped ? "Stopped for today (" + str.tostring(lossDayCount) + " losses)" : "Waiting for signal"
+    string status = not chartIsNAS ? "Put me on a NAS100 chart" : not nycEnabled ? "Off" : tOpen ? "In a trade" : todayStopped ? (compact ? "Stopped (" + str.tostring(lossDayCount) + " losses)" : "Stopped for today (" + str.tostring(lossDayCount) + " losses)") : compact ? "Waiting" : "Waiting for signal"
     float nextRisk = simBalance <= -accountSize * reduceAtPct / 100.0 ? riskReduced : riskNormal
-    table.cell(nycTable, 0, 0, "X1R (1M SMT)", text_color=txt, bgcolor=hdr)
-    table.cell(nycTable, 1, 0, status, text_color=txt, bgcolor=hdr)
-    table.cell(nycTable, 0, 1, "Data on chart from", text_color=txt)
-    table.cell(nycTable, 1, 1, na(firstSourceTime) ? "-" : str.format_time(firstSourceTime, "yyyy-MM-dd", "Europe/Oslo"), text_color=txt)
-    table.cell(nycTable, 0, 2, "X1R signals / trades", text_color=txt)
-    table.cell(nycTable, 1, 2, str.tostring(nycSignalCount) + " / " + str.tostring(nTrades), text_color=txt)
-    table.cell(nycTable, 0, 3, "Won / lost / BE", text_color=txt)
-    table.cell(nycTable, 1, 3, str.tostring(nWins) + " / " + str.tostring(nLosses) + " / " + str.tostring(nBE), text_color=txt)
-    table.cell(nycTable, 0, 4, "Win rate", text_color=txt)
-    table.cell(nycTable, 1, 4, nTrades > 0 ? str.tostring(100.0 * nWins / nTrades, "0") + "%" : "-", text_color=txt)
-    table.cell(nycTable, 0, 5, "Total R (all on chart)", text_color=txt)
-    table.cell(nycTable, 1, 5, str.tostring(sumR, "0.0") + "R", text_color=txt)
     // Simulated P/L for the chosen window, risk step applied trade by trade.
     int closedCount = array.size(closedR)
     int startIdx = closedCount
@@ -1630,24 +1638,9 @@ if barstate.islast and showTradeTable
             wWins += rr > 0.01 ? 1 : 0
     string windowName = pnlMode == "Last N trades" ? "P/L last " + str.tostring(pnlLastN) + " trades" : "P/L since " + str.format_time(na(firstSourceTime) ? challengeStart : math.max(challengeStart, firstSourceTime), "yyyy-MM-dd", "Europe/Oslo")
     string firstTradeText = startIdx < closedCount ? str.format_time(array.get(closedTime, startIdx), "yyyy-MM-dd", "Europe/Oslo") : "-"
-    table.cell(nycTable, 0, 6, windowName, text_color=txt)
-    table.cell(nycTable, 1, 6, "$" + str.tostring(wBal, "0") + " (" + str.tostring(wN) + " trades, " + (wN > 0 ? str.tostring(100.0 * wWins / wN, "0") : "0") + "% won)", text_color=wBal >= 0 ? bullishColor : bearishColor)
-    table.cell(nycTable, 0, 7, "Max drawdown in window", text_color=txt)
-    table.cell(nycTable, 1, 7, "$" + str.tostring(wDD, "0") + " | first trade " + firstTradeText, text_color=txt)
-    table.cell(nycTable, 0, 8, "Risk next trade", text_color=txt)
-    table.cell(nycTable, 1, 8, "$" + str.tostring(nextRisk, "0"), text_color=txt)
-    table.cell(nycTable, 0, 9, "Skipped (in trade / day stop)", text_color=txt)
-    table.cell(nycTable, 1, 9, str.tostring(skippedBusy) + " / " + str.tostring(skippedDayCap), text_color=txt)
-    table.cell(nycTable, 0, 10, "Open trade", text_color=txt)
-    table.cell(nycTable, 0, 11, "Trades on chart / in window", text_color=txt)
-    table.cell(nycTable, 1, 11, str.tostring(closedCount) + " / " + str.tostring(wN) + (pnlMode == "Last N trades" and closedCount < pnlLastN ? " (chart has fewer trades)" : ""), text_color=txt)
-    table.cell(nycTable, 1, 10, tOpen ? (tBull ? "BUY " : "SELL ") + str.tostring(tEntry, format.mintick) + " SL " + str.tostring(tSL, format.mintick) + " TP " + str.tostring(tTP, format.mintick) + " | " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot" : "none", text_color=txt)
-    // Live rows: recalculated on every realtime tick (the table is redrawn on the last bar each tick).
+    // Live values: recalculated on every realtime tick (the table is redrawn on the last bar each tick).
     float liveR = tOpen ? (tBull ? (close - tEntry) / tRisk : (tEntry - (close + nycSpread)) / tRisk) : na
     float liveUsd = tOpen ? liveR * tRiskUsd : 0.0
-    table.cell(nycTable, 0, 12, "Open trade now", text_color=txt)
-    table.cell(nycTable, 1, 12, tOpen ? (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.00") + "R = " + (liveUsd >= 0 ? "+$" : "-$") + str.tostring(math.abs(liveUsd), "0") + " | max " + str.tostring(tMfe, "0.00") + "R" : "-",
-         text_color=not tOpen ? txt : liveR >= 0 ? bullishColor : bearishColor)
     int todayKey = f_dayKey(timenow)
     float todayR = 0.0
     int todayN = 0
@@ -1658,18 +1651,39 @@ if barstate.islast and showTradeTable
             todayR += array.get(closedR, idx)
             todayN += 1
     int lossesToday = todayKey == lossDayKey ? lossDayCount : 0
-    table.cell(nycTable, 0, 13, "Today (closed)", text_color=txt)
-    table.cell(nycTable, 1, 13, str.tostring(todayN) + " trades, " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R = " + (todayR >= 0 ? "+$" : "-$") + str.tostring(math.abs(todayR) * riskNormal, "0") + " | losses " + str.tostring(lossesToday) + "/" + str.tostring(nycMaxLosses),
-         text_color=todayR >= 0 ? txt : bearishColor)
-    table.cell(nycTable, 0, 14, "Last closed trade", text_color=txt)
-    table.cell(nycTable, 1, 14, closedCount > 0 ? str.format_time(array.get(closedTime, closedCount - 1), "dd.MM HH:mm", "Europe/Oslo") + "  " + (lastR >= 0 ? "+" : "") + str.tostring(lastR, "0.0") + "R" : "-",
-         text_color=na(lastR) ? txt : lastR > 0.01 ? bullishColor : lastR < -0.01 ? bearishColor : txt)
     float liveBal = accountSize + wBal + liveUsd
-    table.cell(nycTable, 0, 15, "Balance in window incl. open", text_color=txt)
-    table.cell(nycTable, 1, 15, "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.00") + "%)",
-         text_color=liveBal >= accountSize ? bullishColor : bearishColor)
-    table.cell(nycTable, 0, 16, "Updated", text_color=txt)
-    table.cell(nycTable, 1, 16, str.format_time(timenow, "HH:mm:ss", "Europe/Oslo") + (barstate.isrealtime ? " (live)" : " (history)"), text_color=txt)
+    string openNow = tOpen ? (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.00") + "R = " + f_money(liveUsd) + (compact ? "" : " | max " + str.tostring(tMfe, "0.00") + "R") : "-"
+    color openNowCol = not tOpen ? txt : liveR >= 0 ? bullishColor : bearishColor
+    string lastText = closedCount > 0 ? str.format_time(array.get(closedTime, closedCount - 1), "dd.MM HH:mm", "Europe/Oslo") + "  " + (lastR >= 0 ? "+" : "") + str.tostring(lastR, "0.0") + "R" : "-"
+    color lastCol = na(lastR) ? txt : lastR > 0.01 ? bullishColor : lastR < -0.01 ? bearishColor : txt
+    string balText = "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.00") + "%)"
+    color balCol = liveBal >= accountSize ? bullishColor : bearishColor
+    table.cell(nycTable, 0, 0, compact ? "X1R" : "X1R (1M SMT)", text_color=txt, bgcolor=hdr, text_size=sz)
+    table.cell(nycTable, 1, 0, status, text_color=txt, bgcolor=hdr, text_size=sz)
+    if compact
+        f_row(1, "Today", str.tostring(todayN) + " · " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R · " + str.tostring(lossesToday) + "/" + str.tostring(nycMaxLosses) + " L", todayR >= 0 ? txt : bearishColor, sz)
+        f_row(2, "Open", tOpen ? (tBull ? "BUY " : "SELL ") + openNow : "-", openNowCol, sz)
+        f_row(3, "Last", lastText, lastCol, sz)
+        f_row(4, "Win / R", (nTrades > 0 ? str.tostring(100.0 * nWins / nTrades, "0") + "%" : "-") + " · " + str.tostring(sumR, "0.0") + "R", txt, sz)
+        f_row(5, "Balance", balText, balCol, sz)
+        f_row(6, "Max DD", "$" + str.tostring(wDD, "#,##0"), txt, sz)
+    else
+        f_row(1, "Data on chart from", na(firstSourceTime) ? "-" : str.format_time(firstSourceTime, "yyyy-MM-dd", "Europe/Oslo"), txt, sz)
+        f_row(2, "X1R signals / trades", str.tostring(nycSignalCount) + " / " + str.tostring(nTrades), txt, sz)
+        f_row(3, "Won / lost / BE", str.tostring(nWins) + " / " + str.tostring(nLosses) + " / " + str.tostring(nBE), txt, sz)
+        f_row(4, "Win rate", nTrades > 0 ? str.tostring(100.0 * nWins / nTrades, "0") + "%" : "-", txt, sz)
+        f_row(5, "Total R (all on chart)", str.tostring(sumR, "0.0") + "R", txt, sz)
+        f_row(6, windowName, "$" + str.tostring(wBal, "0") + " (" + str.tostring(wN) + " trades, " + (wN > 0 ? str.tostring(100.0 * wWins / wN, "0") : "0") + "% won)", wBal >= 0 ? bullishColor : bearishColor, sz)
+        f_row(7, "Max drawdown in window", "$" + str.tostring(wDD, "0") + " | first trade " + firstTradeText, txt, sz)
+        f_row(8, "Risk next trade", "$" + str.tostring(nextRisk, "0"), txt, sz)
+        f_row(9, "Skipped (in trade / day stop)", str.tostring(skippedBusy) + " / " + str.tostring(skippedDayCap), txt, sz)
+        f_row(10, "Open trade", tOpen ? (tBull ? "BUY " : "SELL ") + str.tostring(tEntry, format.mintick) + " SL " + str.tostring(tSL, format.mintick) + " TP " + str.tostring(tTP, format.mintick) + " | " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot" : "none", txt, sz)
+        f_row(11, "Trades on chart / in window", str.tostring(closedCount) + " / " + str.tostring(wN) + (pnlMode == "Last N trades" and closedCount < pnlLastN ? " (chart has fewer trades)" : ""), txt, sz)
+        f_row(12, "Open trade now", openNow, openNowCol, sz)
+        f_row(13, "Today (closed)", str.tostring(todayN) + " trades, " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R = " + f_money(todayR * riskNormal) + " | losses " + str.tostring(lossesToday) + "/" + str.tostring(nycMaxLosses), todayR >= 0 ? txt : bearishColor, sz)
+        f_row(14, "Last closed trade", lastText, lastCol, sz)
+        f_row(15, "Balance in window incl. open", balText, balCol, sz)
+        f_row(16, "Updated", str.format_time(timenow, "HH:mm:ss", "Europe/Oslo") + (barstate.isrealtime ? " (live)" : " (history)"), txt, sz)
 // Trend EMA and Bollinger bands of this chart's market on 1M candles (display only).
 string GROUP_PLOTS = "EMA / Bollinger on chart"
 bool showEma = input.bool(true, "Show trend EMA (1M)", group=GROUP_PLOTS)
