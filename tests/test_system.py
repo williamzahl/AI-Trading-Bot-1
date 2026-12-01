@@ -375,10 +375,24 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
 
 
 def test_wrong_strategy_id_or_account_warns_once(setup):
+    from datetime import timedelta
+    from app import ea_bridge, guards
     c = setup
-    hb2(c, "nyod")  # FTMO-noekkel, men Pepperstone-strategien
+    hb2(c, "x1r", ver="3.10")
+    assert hb2(c, "nyod").text.startswith("block=")  # FTMO-noekkel, men Pepperstone-strategien
     hb2(c, "nyod")
     assert sum("InpStrategyId" in m for m in SENT) == 1
+    with SessionLocal() as s:
+        assert s.get(EAState, "ftmo1") is None  # ingen falsk «konto-EA» som senere meldes OFFLINE
+        # En gammel konto-rad fra foer rettingen slettes av EA-vakta i stedet for aa gi OFFLINE
+        s.add(EAState(id="ftmo1", account_id="ftmo1", last_seen=guards.now_utc() - timedelta(minutes=10),
+                      login_warned=False))
+        s.commit()
+    SENT.clear()
+    asyncio.run(ea_bridge.check_eas())
+    assert not any("OFFLINE" in m for m in SENT)
+    with SessionLocal() as s:
+        assert s.get(EAState, "ftmo1") is None
     SENT.clear()
     assert hb2(c, "nyod", key="nyod-key", login="1515452918").text.startswith("block=")
     # Den ekte NYSE-OD1 paa Pepperstone og en feilkonfigurert kopi paa FTMO sender om hverandre:

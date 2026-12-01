@@ -229,6 +229,15 @@ async def check_eas() -> None:
     reg = registry.get()
     with SessionLocal() as s:
         rows = s.query(EAState).all()
+        # En konto-rad (uten strategi) er fra gammel bro-EA eller en EA med feil strategi-id.
+        # Har kontoen EA-er per strategi, er den rada utdatert: slett den i stedet for aa melde OFFLINE.
+        with_strats = {r.account_id for r in rows if r.strategy_id}
+        stale = [r for r in rows if not r.strategy_id and r.account_id in with_strats]
+        for r in stale:
+            s.delete(r)
+            set_setting(f"ea_down:{r.id}", "0")
+        s.commit()
+        rows = [r for r in rows if r not in stale]
     for st in rows:
         acc = reg.account(st.account_id)
         strat = reg.strategy(st.strategy_id) if st.strategy_id else None
@@ -420,16 +429,19 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
                     conn: str = "") -> str:
     """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler)."""
     strat = _strat_for(acc, strategy)
-    if not await _check_login(acc, strat, login):
-        return "block=feil MT5-konto for denne noekkelen"
-    _, old_algo = _touch(acc, strat, login=login, algo=algo, vps=vps, version=version)
-    await _ea_seen(acc, strat, old_algo, algo, conn)
     if strategy and not strat:
+        # Feil InpStrategyId: lagre ingen status for den (ellers blir den en «konto-EA» som senere
+        # meldes OFFLINE), og stopp nye handler til id-en er rettet.
         key = f"unknown_strat:{acc.id}:{strategy[:32]}"
         if get_setting(key) != "1":
             set_setting(key, "1")
             await _tell(f"⚠️ [{acc.name}] En EA melder seg med strategi-id «{strategy[:32]}», som ikke finnes "
-                        f"på denne kontoen i strategies.yaml. Sjekk InpStrategyId i EA-en.")
+                        f"på denne kontoen i strategies.yaml. Den får ikke handle før InpStrategyId er rettet.")
+        return "block=ukjent strategi-id for denne noekkelen"
+    if not await _check_login(acc, strat, login):
+        return "block=feil MT5-konto for denne noekkelen"
+    _, old_algo = _touch(acc, strat, login=login, algo=algo, vps=vps, version=version)
+    await _ea_seen(acc, strat, old_algo, algo, conn)
     # Balanse/equity/posisjoner gjelder hele kontoen; alle EA-ene paa kontoen melder det samme
     guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
                         algo=algo, vps=vps, version=version)
