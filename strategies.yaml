@@ -8,10 +8,10 @@
 # miljoevariabelen i Render som holder dem (ea_key_env).
 #
 # Oppsett: flere strategier (EA-er) kan dele én konto.
-#   1. x1r   -> ftmo1   (SMT-X1R, FTMO 50k 1515466555)        AKTIV
-#   2. nyod  -> konto2  (NYSE-OD1, Pepperstone 62161676)       AKTIV, alene paa kontoen
-#   3. nyod2 -> ftmo1   (NYSE-OD2, samme EA som nyod, paa FTMO) AKTIV
-#   4. x1r3  -> konto3  (SMT-X1R2, Pepperstone 62161681)    alene paa kontoen
+#   1. x1r   -> ftmo1   (SMT-EMA200-DS-MC-1, FTMO 50k 1515466555)        AKTIV
+#   2. nyod  -> konto2  (NYOD-RS-1:10-1, Pepperstone 62161676)       AKTIV, alene paa kontoen
+#   3. nyod2 -> ftmo1   (NYOD-RS-1:10-2, samme EA som nyod, paa FTMO) AKTIV
+#   4. x1r3  -> konto3  (SMT-EMA200-DS-MC-2, Pepperstone 62161681)    alene paa kontoen
 #
 # Hver EA melder seg med kontoens noekkel (InpKey) + sin strategi-id
 # (InpStrategyId). Render skiller EA-ene paa samme konto med strategi-id-en.
@@ -75,7 +75,7 @@ planned: []                          # f.eks. [Strategi 4]
 strategies:
 
   x1r:
-    name: SMT-X1R
+    name: SMT-EMA200-DS-MC-1
     account: ftmo1
     match: [SMT-X1R]
     enabled: true
@@ -92,7 +92,7 @@ strategies:
     # (/mt5/heartbeat, /mt5/opened, /mt5/closed). TradingView-varselet skal da av.
 
   nyod:
-    name: NYSE-OD1
+    name: "NYOD-RS-1:10-1"
     account: konto2
     match: [NYSE-OD]
     enabled: true
@@ -106,7 +106,7 @@ strategies:
     mgmt: "TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing SL fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
 
   nyod2:
-    name: NYSE-OD2
+    name: "NYOD-RS-1:10-2"
     account: ftmo1                   # samme EA som nyod, men paa FTMO sammen med X1R
     enabled: true
     mode: auto
@@ -120,7 +120,7 @@ strategies:
     # EA-en paa FTMO: InpKey = verdien av EA_KEY_FTMO1, InpStrategyId = nyod2
 
   x1r3:
-    name: SMT-X1R2
+    name: SMT-EMA200-DS-MC-2
     account: konto3                  # samme EA som x1r, alene paa Pepperstone 62161681
     enabled: true
     mode: auto

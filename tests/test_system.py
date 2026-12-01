@@ -69,7 +69,7 @@ def test_x1r_entry_routes_to_ftmo_with_symbol_map_and_pct_risk(setup):
     assert f["magic"] == "26113001" and f["rr"] == "3" and f["buffer"] == "0"
     assert float(f["risk_usd"]) == 250.0  # 0.5 % av 50 000
     assert float(f["smt_level"]) == 20950.0
-    assert any("[SMT-X1R · FTMO 50k]" in t for t in SENT)
+    assert any("[SMT-EMA200-DS-MC-1 · FTMO 50k]" in t for t in SENT)
 
 
 def test_exit_and_plain_alerts_never_become_orders(setup):
@@ -167,7 +167,7 @@ def test_pause_resume_via_telegram(setup):
         n = len(SENT)
         tg(cmd)
         assert len(SENT) == n + 1, cmd
-    assert "FTMO 50k" in SENT[-7] and "SMT-X1R" in SENT[-7]
+    assert "FTMO 50k" in SENT[-7] and "SMT-EMA200-DS-MC-1" in SENT[-7]
     tg("/lukk ftmo1 ja")
     assert poll(c, pos=1).text.startswith("cmd=close_all")
     assert poll(c, pos=0).text == "NONE"
@@ -219,7 +219,7 @@ def test_standalone_ea_heartbeat_open_close_reaches_telegram_and_counts(setup):
     r2 = c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash", "side": "SELL",
                                        "position": "777", "price": "26000.0"})
     assert r2.text == f"id={sig_id}"
-    assert any("✅ TRADE TATT" in m and "1️⃣ SMT-X1R · [FTMO 50k]" in m for m in SENT)
+    assert any("✅ TRADE TATT" in m and "1️⃣ SMT-EMA200-DS-MC-1 · [FTMO 50k]" in m for m in SENT)
     c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "price": "26065", "profit": "-247",
                                   "reason": "SL", "position": "777"})
     assert any("❌ TRADE LUKKET" in m and "1 SL" in m and "<b>-247 $</b>" in m for m in SENT)
@@ -351,8 +351,8 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
                                           "side": "BUY", "position": pos, "price": 27000, "sl": 26950,
                                           "tp": 27125, "lot": 1, "risk": 250})
         assert r.text.startswith("id=")
-    assert any("SMT-X1R · [FTMO 50k]" in m for m in SENT)
-    assert any("NYSE-OD2 · [FTMO 50k]" in m for m in SENT)
+    assert any("SMT-EMA200-DS-MC-1 · [FTMO 50k]" in m for m in SENT)
+    assert any("NYOD-RS-1:10-2 · [FTMO 50k]" in m for m in SENT)
     c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": "2002", "price": 26950,
                                   "profit": -250, "reason": "SL"})
     with SessionLocal() as s:
@@ -360,19 +360,19 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
         assert rows["nyod2"].close_profit == -250 and rows["x1r"].closed_at is None
     # /status: én blokk for FTMO med begge EA-ene, egen blokk for Pepperstone
     txt = telegram_bot.status_text()
-    assert txt.count("FTMO 50k</b> · 1515466555") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "NYSE-OD2" in txt and "NYSE-OD1" in txt
+    assert txt.count("FTMO 50k</b> · 1515466555") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "NYOD-RS-1:10-2" in txt and "NYOD-RS-1:10-1" in txt
     assert "v3.10" in txt and "v4.20" in txt
-    # Bare NYSE-OD2 forsvinner: OFFLINE gjelder bare den
+    # Bare NYOD-RS-1:10-2 forsvinner: OFFLINE gjelder bare den
     with SessionLocal() as s:
         s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(minutes=10)
         s.commit()
     SENT.clear()
     aio.run(ea_bridge.check_eas())
     offline = [m for m in SENT if "OFFLINE" in m]
-    assert len(offline) == 1 and "NYSE-OD2" in offline[0] and "FTMO 50k · 1515466555" in offline[0]
+    assert len(offline) == 1 and "NYOD-RS-1:10-2" in offline[0] and "FTMO 50k · 1515466555" in offline[0]
     SENT.clear()
     hb2(c, "nyod2", ver="4.20")
-    assert len(SENT) == 1 and "🟢 ONLINE · NYSE-OD2" in SENT[0] and "Var borte" in SENT[0]
+    assert len(SENT) == 1 and "🟢 ONLINE · NYOD-RS-1:10-2" in SENT[0] and "Var borte" in SENT[0]
 
 
 def test_wrong_strategy_id_or_account_warns_once(setup):
@@ -396,13 +396,13 @@ def test_wrong_strategy_id_or_account_warns_once(setup):
         assert s.get(EAState, "ftmo1") is None
     SENT.clear()
     assert hb2(c, "nyod", key="nyod-key", login="1515466555").text.startswith("block=")
-    # Den ekte NYSE-OD1 paa Pepperstone og en feilkonfigurert kopi paa FTMO sender om hverandre:
+    # Den ekte NYOD-RS-1:10-1 paa Pepperstone og en feilkonfigurert kopi paa FTMO sender om hverandre:
     # varselet kommer likevel bare én gang, og kopien roter ikke til statusen til den ekte
     for _ in range(5):
         hb2(c, "nyod", key="nyod-key", login="62161676", ver="4.20")
         hb2(c, "nyod", key="nyod-key", login="1515466555")
     warn = [m for m in SENT if "MT5 er logget inn på konto 1515466555" in m]
-    assert len(warn) == 1 and "NYSE-OD1" in warn[0]
+    assert len(warn) == 1 and "NYOD-RS-1:10-1" in warn[0]
     with SessionLocal() as s:
         assert s.get(EAState, "nyod").login == "62161676"
 
@@ -424,10 +424,10 @@ def test_x1r_alone_on_konto3(setup):
                                       "position": "9", "price": 27000, "sl": 27050, "tp": 26875, "lot": 1,
                                       "risk": 250})
     assert r.text.startswith("id=")
-    assert any("3️⃣ SMT-X1R2 · [Pepperstone 2]" in m for m in SENT)
+    assert any("3️⃣ SMT-EMA200-DS-MC-2 · [Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
     assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣ <i>Strategi ikke satt opp</i>" in txt
-    assert "🟢 SMT-X1R2: 1 trade · 0/3 tap\n" in txt and "4️⃣\n<b>Ledig plass</b>" in txt
+    assert "🟢 SMT-EMA200-DS-MC-2: 1 trade · 0/3 tap\n" in txt and "4️⃣\n<b>Ledig plass</b>" in txt
 
 
 def test_no_account_logged_in_is_silent(setup):
@@ -447,12 +447,12 @@ def test_skipped_signal_message_is_formatted(setup):
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
                                  "text": "Signal SALG 2026.12.01 16:04 ble ikke tatt: 3 tap i dag (maks 3)"})
     m = SENT[-1]
-    assert m.startswith("🛑 SMT-X1R · FTMO 50k\n") and "🔴 SALG-signal kl. 15:04 ble ikke tatt" in m
+    assert m.startswith("🛑 SMT-EMA200-DS-MC-1 · FTMO 50k\n") and "🔴 SALG-signal kl. 15:04 ble ikke tatt" in m
     assert "⛔ Maks tap nådd: 3 av 3 i dag" in m and "▶️ Handler igjen fra kl. " in m
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
                                  "text": "Signal KJOEP 2026.12.01 16:04 ble ikke tatt: signalet er for gammelt"})
     m = SENT[-1]
-    assert m.startswith("⏭ SMT-X1R · FTMO 50k") and "🟢 KJØP-signal 01.12 kl. 15:04 ble ikke tatt" in m
+    assert m.startswith("⏭ SMT-EMA200-DS-MC-1 · FTMO 50k") and "🟢 KJØP-signal 01.12 kl. 15:04 ble ikke tatt" in m
     assert "❓ Signalet er for gammelt" in m
 
 
@@ -467,7 +467,7 @@ def test_status_outcomes_in_italics_and_no_loss_text_without_trades(setup):
     hb2(c, "x1r", ver="3.10")
     hb2(c, "nyod2", ver="4.20")
     txt = telegram_bot.status_text()
-    assert "🟢 NYSE-OD2: 0 trades\n" in txt and "🟢 SMT-X1R: 0 trades\n" in txt
+    assert "🟢 NYOD-RS-1:10-2: 0 trades\n" in txt and "🟢 SMT-EMA200-DS-MC-1: 0 trades\n" in txt
     assert "   I dag: 0 trades · 0/3 tap" in txt  # kontoblokken viser tapsgrensen til SMT
     assert "💵 <b>P/L i dag: +0 $</b>" in txt and "✅ Konto: Åpen" in txt
     # TP, SL og trailing SL i pluss
@@ -478,9 +478,9 @@ def test_status_outcomes_in_italics_and_no_loss_text_without_trades(setup):
         c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": pos, "price": 27000,
                                       "profit": profit, "reason": reason})
     txt = telegram_bot.status_text()
-    assert "🟢 SMT-X1R: 3 trades · 1/3 tap\n         <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
+    assert "🟢 SMT-EMA200-DS-MC-1: 3 trades · 1/3 tap\n         <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
     assert "   <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
-    assert any(m.startswith("1️⃣ SMT-X1R · [FTMO 50k]\n💵 TRADE LUKKET") and "Trailing SL 💵" in m for m in SENT)
+    assert any(m.startswith("1️⃣ SMT-EMA200-DS-MC-1 · [FTMO 50k]\n💵 TRADE LUKKET") and "Trailing SL 💵" in m for m in SENT)
     assert any("💰 TRADE LUKKET" in m and "<b>+750.00 USD</b>" in m for m in SENT)
 
 
@@ -510,7 +510,7 @@ def test_mt5_closed_gives_one_message_per_account(setup):
     SENT.clear()
     c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "9"})
     c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "9"})
-    assert len(SENT) == 1 and "SMT-X1R + NYSE-OD2" in SENT[0] and "MT5 ble lukket på VPS-en" in SENT[0]
+    assert len(SENT) == 1 and "SMT-EMA200-DS-MC-1 + NYOD-RS-1:10-2" in SENT[0] and "MT5 ble lukket på VPS-en" in SENT[0]
     with SessionLocal() as s:
         for eid in ("x1r", "nyod2"):
             s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(minutes=10)
@@ -526,7 +526,7 @@ def test_mt5_closed_gives_one_message_per_account(setup):
         s.commit()
     SENT.clear()
     asyncio.run(ea_bridge.check_eas())
-    assert len(SENT) == 1 and "🔴 OFFLINE · SMT-X1R + NYSE-OD2" in SENT[0] and "Ingen kontakt på" in SENT[0]
+    assert len(SENT) == 1 and "🔴 OFFLINE · SMT-EMA200-DS-MC-1 + NYOD-RS-1:10-2" in SENT[0] and "Ingen kontakt på" in SENT[0]
 
 
 
@@ -543,7 +543,7 @@ def test_account_switch_gives_one_clear_message(setup):
         c.post("/mt5/event", params={"key": "ftmo-key", "strategy": strat,
                                      "text": "X1R v3.10 startet paa konto 1515452918. Leste 5999/5999 1M-bars, siste x."})
         assert hb2(c, strat, login="1515452918").text == "block=feil MT5-konto for denne noekkelen"
-    assert len(SENT) == 1 and "FEIL KONTO · SMT-X1R + NYSE-OD2" in SENT[0] and "1515452918" in SENT[0]
+    assert len(SENT) == 1 and "FEIL KONTO · SMT-EMA200-DS-MC-1 + NYOD-RS-1:10-2" in SENT[0] and "1515452918" in SENT[0]
     assert "feil konto (1515452918)" in telegram_bot.status_text()
     # 10 min senere: EA-vakta sier ikke «ingen kontakt», fordi EA-ene lever paa feil konto
     with SessionLocal() as s:
@@ -582,7 +582,7 @@ def test_mgmt_reported_and_listed_in_strategier(setup):
     c = setup
     hb2(c, "x1r", ver="3.30", mgmt="trail2")
     txt = telegram_bot.strategies_text()
-    assert "<b>SMT-X1R</b> · x1r · ✅ PÅ" in txt
+    assert "<b>SMT-EMA200-DS-MC-1</b> · x1r · ✅ PÅ" in txt
     assert "🎯 Trade management: Trailing SL fra +2R, 1,5R bak, TP 3R" in txt
     assert "🛑 Maks tap: 3 per dag" in txt and "💰 Risiko: 0.5 % av balansen per handel" in txt
     assert "🛡 Kontovakt: stopp ved 4 % dagstap / 9 % totalt" in txt
@@ -592,7 +592,7 @@ def test_mgmt_reported_and_listed_in_strategier(setup):
     hb2(c, "x1r", ver="3.30", mgmt="trail2")
     assert not SENT
     hb2(c, "x1r", ver="3.30", mgmt="off")
-    assert len(SENT) == 1 and "RISIKOKONTROLL ENDRET · SMT-X1R" in SENT[0] and "Nå: Av: fast SL og TP 3R" in SENT[0]
+    assert len(SENT) == 1 and "RISIKOKONTROLL ENDRET · SMT-EMA200-DS-MC-1" in SENT[0] and "Nå: Av: fast SL og TP 3R" in SENT[0]
     assert "Trade management: Av: fast SL og TP 3R" in telegram_bot.strategies_text()
 
 
