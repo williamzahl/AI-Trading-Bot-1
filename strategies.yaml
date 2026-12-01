@@ -44,7 +44,7 @@ accounts:
       flatten_max_pct: 9.5
 
   konto2:
-    name: Pepperstone
+    name: Pepperstone 1
     ea_key_env: EA_KEY_KONTO2        # lag en ny tilfeldig noekkel i Render, lim samme inn i NYSE-OD-EA-en
     login: "62161676"
     day_tz: Europe/Oslo
