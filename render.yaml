@@ -27,6 +27,10 @@ services:
       # Render lager en tilfeldig verdi; kopier den inn i EA-en (InpKey) paa den kontoen.
       - key: EA_KEY_FTMO1
         generateValue: true
+      - key: EA_KEY_KONTO2
+        sync: false
+      - key: EA_KEY_KONTO3
+        sync: false
       - key: DAILY_SUMMARY_TIME
         value: "23:00"
 

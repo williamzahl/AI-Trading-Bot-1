@@ -359,7 +359,7 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
         assert rows["nyod2"].close_profit == -250 and rows["x1r"].closed_at is None
     # /status: én blokk for FTMO med begge EA-ene, egen blokk for Pepperstone
     txt = telegram_bot.status_text()
-    assert txt.count("FTMO 50k</b> · 1515452918") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "SMT alene · ikke satt opp" in txt and "NYSE-OD2" in txt and "NYSE-OD1" in txt
+    assert txt.count("FTMO 50k</b> · 1515452918") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "NYSE-OD2" in txt and "NYSE-OD1" in txt
     assert "v3.10" in txt and "v4.20" in txt
     # Bare NYSE-OD2 forsvinner: OFFLINE gjelder bare den
     with SessionLocal() as s:
@@ -400,3 +400,15 @@ def test_same_magic_allowed_on_different_accounts_only():
     base["strategies"]["t"]["account"] = "a"
     with pytest.raises(registry.RegistryError, match="magic"):
         registry.parse(base)
+
+
+def test_x1r_alone_on_konto3(setup):
+    c = setup
+    assert hb2(c, "x1r3", key="x1r3-key", login="62161681", ver="3.10").text == "NONE"
+    r = c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "SELL",
+                                      "position": "9", "price": 27000, "sl": 27050, "tp": 26875, "lot": 1,
+                                      "risk": 250})
+    assert r.text.startswith("id=")
+    assert any("[SMT-X1R2 · Pepperstone 2]" in m for m in SENT)
+    txt = telegram_bot.status_text()
+    assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣ <i>Ledig plass</i>" in txt
