@@ -168,7 +168,11 @@ def _touch(acc: Account, strat, *, login: str = "", algo: str = "", vps: str = "
         old_algo = st.algo
         st.account_id = acc.id
         st.strategy_id = strat.id if strat else None
-        st.last_seen = guards.now_utc()
+        now = guards.now_utc()
+        if st.last_seen and (now - guards.aware(st.last_seen)).total_seconds() > 60:
+            # Stille i over 1 min (f.eks. MT5 lukket uten å rekke å si fra): ONLINE-meldingen sier hvor lenge
+            set_setting(f"ea_gap:{eid}", f"{guards.aware(st.last_seen).timestamp():.0f}:{now.timestamp():.0f}")
+        st.last_seen = now
         if login:
             st.login = login[:32]
         if algo in ("0", "1"):
@@ -255,7 +259,14 @@ async def _went_online(acc: Account, strat, version: str = "", extra: list[str] 
     if was_down and since:
         lines.append(f"⏱ Var borte i {_ago(guards.now_utc().timestamp() - float(since))}")
     elif not was_down:
-        lines.append("🔄 Startet på nytt")
+        gap = get_setting(f"ea_gap:{eid}") or ""
+        set_setting(f"ea_gap:{eid}", "")
+        last, _, seen = gap.partition(":")
+        if last and seen and guards.now_utc().timestamp() - float(seen) < 300:
+            lines.append(f"🔄 Startet på nytt etter {_ago(float(seen) - float(last))} uten kontakt")
+            lines.append("❓ MT5 ble trolig lukket (rakk ikke å si fra)")
+        else:
+            lines.append("🔄 Startet på nytt")
     lines.append("✅ Klar til å handle")
     await _tell(_status_msg(acc, strat, True, lines))
 
@@ -322,7 +333,7 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
         await _tell(_status_msg(acc, None, False, [
             "🖥 MT5 ble lukket på VPS-en",
             "⛔ Ingen nye handler på kontoen", "",
-            "🔁 MT5-vakta starter MT5 igjen innen 5 min",
+            "🔁 MT5-vakta starter MT5 igjen innen 2 min",
             "🛡 Åpne handler har SL/TP hos megleren"]))
         return
     lines = [f"❓ {text[0].upper() + text[1:]}", "⛔ Ingen nye handler", ""]
