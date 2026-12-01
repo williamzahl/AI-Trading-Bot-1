@@ -4,7 +4,7 @@ indicator("SMT-X1R", shorttitle="SMT-X1R", overlay=true, max_lines_count=500, ma
 // SMT on 1M candles, pivot 3, min strength 60, both "NAS holds" and "NAS sweeps",
 // no Bollinger filter, trend = NAS100 close vs EMA200 on 1M (with-trend only),
 // entry at the close of the confirming 1M candle, SL = SMT level -/+ 0.25 x 1M ATR,
-// at least 0.25 % of price, TP 3R, trailing stop from +2R (1.5R behind the best price), max 3 losing trades per day,
+// at least 0.25 % of price, TP 3R, trailing stop from +2R (1.5R behind the best price; 5 choices under "Trade management"), max 3 losing trades per day,
 // risk 0.5 % of the account per trade. Use it on a PEPPERSTONE:NAS100 1-minute chart.
 // Based on the CFD version of the MNQ/MES 1M SMT indicator, built for Pepperstone's feed so
 // the TradingView signal matches the prices in the Pepperstone MT5 account.
@@ -16,11 +16,11 @@ indicator("SMT-X1R", shorttitle="SMT-X1R", overlay=true, max_lines_count=500, ma
 // Settings
 //====================================================
 string GROUP_TABLE = "X1R table (on/off)"
-string tableModeInput = input.string("Full", "X1R table", options=["Full", "Compact (mobile)", "Off"], group=GROUP_TABLE,
-     tooltip="Quick toggle: tap the indicator name on the chart > Settings (gear), this is the first setting. Compact (mobile) = 7 short rows in small text for the phone. Off = hidden.")
+string tableModeInput = input.string("Compact (mobile)", "X1R table", options=["Full", "Compact (mobile)", "Off"], group=GROUP_TABLE,
+     tooltip="Quick toggle: tap the indicator name on the chart > Settings (gear), this is the first setting. Compact (mobile) = 4 short rows in tiny text for the phone (default). Full = all statistics. Off = hidden.")
 string tablePosInput = input.string("Top right", "Table position", options=["Top right", "Top left", "Middle right", "Bottom right", "Bottom left"], group=GROUP_TABLE)
 string tableSizeInput = input.string("Auto", "Table text size", options=["Auto", "Tiny", "Small", "Normal", "Large"], group=GROUP_TABLE,
-     tooltip="Auto = Normal for Full, Small for Compact.")
+     tooltip="Auto = Normal for Full, Tiny for Compact.")
 bool showTradeTable = tableModeInput != "Off"
 string GROUP_SYMBOLS = "Symbols"
 string nasSymbolInput = input.symbol("PEPPERSTONE:NAS100", "Nasdaq 100 CFD", group=GROUP_SYMBOLS)
@@ -96,16 +96,29 @@ int bbLength = input.int(30, "Bollinger length (1M candles)", minval=2, maxval=5
 float bbMult = input.float(2.5, "Bollinger width (x stdev)", minval=0.5, maxval=5.0, step=0.05, group=GROUP_NYC,
      tooltip="Only used when the Bollinger filter is not Off.")
 string bbMarket = input.string("Off", "Sweep candle must be outside Bollinger on", options=["Off", "S&P (US500)", "NAS100", "Either"], group=GROUP_NYC)
-float nycRR = input.float(3.0, "Take profit (R)", minval=0.5, maxval=10.0, step=0.25, group=GROUP_NYC)
+string MG_OFF = "1) Off: fixed SL and TP 3R"
+string MG_TR2 = "2) Trail from +2R, 1.5R behind, TP 3R"
+string MG_TR3 = "3) Trail from +3R, 1R behind, no TP"
+string MG_T25 = "4) Trail from +2.5R, 1R behind, no TP"
+string MG_BE2 = "5) Stop to entry at +2R, TP 5R"
+string MG_CUS = "Custom (fields below)"
+string mgmtPreset = input.string(MG_TR2, "Trade management", options=[MG_OFF, MG_TR2, MG_TR3, MG_T25, MG_BE2, MG_CUS], group=GROUP_NYC,
+     tooltip="Same 5 choices as InpMgmt in the SMT_X1R EA. Backtest Dec 2021-Nov 2026 (5 years sum R / max DD, last 12 months sum R / max DD): 1) +361R/48, +94R/26. 2) +434R/29, +80R/22. 3) +465R/43, +94R/22. 4) +430R/40, +98R/22. 5) +439R/42, +100R/27. No TP = closed by the stop or the max time in trade. Custom uses the take profit, stop-to-entry and trailing fields below.")
+float nycRRIn = input.float(3.0, "Custom: take profit (R, 0 = none)", minval=0.0, maxval=10.0, step=0.25, group=GROUP_NYC)
 float nycMinSL = input.float(0.0, "Minimum stop distance (points)", minval=0.0, maxval=500.0, step=1.0, group=GROUP_NYC)
 float nycMinSLPct = input.float(0.25, "Minimum stop distance (% of price)", minval=0.0, maxval=5.0, step=0.01, group=GROUP_NYC,
      tooltip="0.25 % = about 67 points at NAS100 26 700. The larger of this and the points value above is used.")
 float nycBufATR = input.float(0.25, "Stop buffer beyond SMT level (x 1M ATR)", minval=0.0, maxval=5.0, step=0.05, group=GROUP_NYC)
-float nycBeR = input.float(0.0, "Move stop to entry at +R (0 = off)", minval=0.0, maxval=10.0, step=0.25, group=GROUP_NYC)
-float nycTrailStartR = input.float(2.0, "Trailing stop: start at +R (0 = off)", minval=0.0, maxval=10.0, step=0.25, group=GROUP_NYC,
+float nycBeRIn = input.float(0.0, "Custom: move stop to entry at +R (0 = off)", minval=0.0, maxval=10.0, step=0.25, group=GROUP_NYC)
+float nycTrailStartRIn = input.float(2.0, "Custom: trailing stop start at +R (0 = off)", minval=0.0, maxval=10.0, step=0.25, group=GROUP_NYC,
      tooltip="When the trade has reached this many R (closed 1M candles), the stop follows the best price at the distance below. Backtest Dec 2021-Nov 2026: TP 3R + trail from 2R at 1.5R gave +434R and max DD 29R, against +310R / 47R for TP 2.5R without trailing.")
-float nycTrailDistR = input.float(1.5, "Trailing stop: distance behind best price (R)", minval=0.25, maxval=10.0, step=0.25, group=GROUP_NYC,
+float nycTrailDistRIn = input.float(1.5, "Custom: trailing stop distance behind best price (R)", minval=0.25, maxval=10.0, step=0.25, group=GROUP_NYC,
      tooltip="1.5 = when the trade reaches +2R the stop moves to +0.5R, at +2.5R to +1R, and so on. The stop only moves in the trade's favour.")
+float nycRR = mgmtPreset == MG_CUS ? nycRRIn : mgmtPreset == MG_TR3 or mgmtPreset == MG_T25 ? 0.0 : mgmtPreset == MG_BE2 ? 5.0 : 3.0
+float nycBeR = mgmtPreset == MG_CUS ? nycBeRIn : mgmtPreset == MG_BE2 ? 2.0 : 0.0
+float nycTrailStartR = mgmtPreset == MG_CUS ? nycTrailStartRIn : mgmtPreset == MG_TR2 ? 2.0 : mgmtPreset == MG_TR3 ? 3.0 : mgmtPreset == MG_T25 ? 2.5 : 0.0
+float nycTrailDistR = mgmtPreset == MG_CUS ? nycTrailDistRIn : mgmtPreset == MG_TR2 ? 1.5 : 1.0
+string mgmtShort = mgmtPreset == MG_OFF ? "Mgmt off" : mgmtPreset == MG_TR2 ? "Trail 2R/1.5R" : mgmtPreset == MG_TR3 ? "Trail 3R/1R" : mgmtPreset == MG_T25 ? "Trail 2.5R/1R" : mgmtPreset == MG_BE2 ? "BE 2R, TP 5R" : "Custom"
 int nycMaxLosses = input.int(3, "Max losing trades per day (0 = off)", minval=0, maxval=20, group=GROUP_NYC,
      tooltip="Day = 23:00-23:00 Norway time (22:00 UTC). After this many losses no new X1R trades that day.")
 int nycMaxHoldMin = input.int(1440, "Max time in a trade (minutes)", minval=10, maxval=10000, group=GROUP_NYC)
@@ -1406,7 +1419,7 @@ if canRunEngine
 //====================================================
 // X1R trade engine (NAS100 chart only). Same rules as the backtest:
 // entry at the close of the confirming 1M candle (+spread on longs),
-// SL beyond the SMT level + buffer (min distance), TP at nycRR,
+// SL beyond the SMT level + buffer (min distance), TP at nycRR (0 = no TP; set by "Trade management"),
 // stop to entry after +nycBeR, trailing stop from +nycTrailStartR at nycTrailDistR behind the best price,
 // one trade at a time, max losing trades per day.
 // Trades are managed on closed chart candles (use a 1-minute chart).
@@ -1459,7 +1472,7 @@ f_nycJson(string eventName, bool bull, float price, float sl, float tp, float ri
          q + "signal" + q + ":" + q + (bull ? "BUY" : "SELL") + q + "," +
          q + "price" + q + ":" + str.tostring(price, format.mintick) + "," +
          q + "sl" + q + ":" + str.tostring(sl, format.mintick) + "," +
-         q + "tp" + q + ":" + str.tostring(tp, format.mintick) + "," +
+         q + "tp" + q + ":" + (na(tp) ? "null" : str.tostring(tp, format.mintick)) + "," +
          q + "risk_points" + q + ":" + str.tostring(riskPts, "0.0") + "," +
          q + "risk_usd" + q + ":" + str.tostring(riskUsd, "0") + "," +
          q + "lots" + q + ":" + (na(lots) ? "null" : str.tostring(lots, "0.00")) + "," +
@@ -1560,7 +1573,7 @@ if nycEnabled and chartIsNAS
             tRisk := riskPts
             tSL := b ? entryFill - riskPts : entryFill + riskPts
             tSL0 := tSL
-            tTP := b ? entryFill + nycRR * riskPts : entryFill - nycRR * riskPts
+            tTP := nycRR <= 0 ? na : b ? entryFill + nycRR * riskPts : entryFill - nycRR * riskPts
             tMfe := 0.0
             tBeDone := false
             tTrailDone := false
@@ -1587,17 +1600,17 @@ if barstate.islast
         openStopLine := line.new(tEntryTime, tSL, x2, tSL, xloc=xloc.bar_time, extend=extend.right, color=bearishColor, width=2)
         openTargetLine := line.new(tEntryTime, tTP, x2, tTP, xloc=xloc.bar_time, extend=extend.right, color=bullishColor, width=2)
         openLabel := label.new(tEntryTime, tEntry, (tBull ? "X1R BUY " : "X1R SELL ") + str.tostring(tEntry, format.mintick) +
-             "\nSL " + str.tostring(tSL, format.mintick) + (tBeDone ? " (BE)" : "") + "  TP " + str.tostring(tTP, format.mintick) +
+             "\nSL " + str.tostring(tSL, format.mintick) + (tBeDone ? " (BE)" : "") + "  TP " + (na(tTP) ? "none" : str.tostring(tTP, format.mintick)) +
              "\nRisk $" + str.tostring(tRiskUsd, "0") + " = " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot",
              xloc=xloc.bar_time, style=tBull ? label.style_label_up : label.style_label_down, size=size.normal,
              color=color.new(tBull ? bullishColor : bearishColor, 10), textcolor=color.black)
 // Results table. Mode, position and size are the first settings (tap the indicator name > Settings,
 // also on the TradingView mobile app). Pine Script has no clickable buttons on the chart, so this is
-// the quickest toggle: "Off" hides it, "Compact (mobile)" shows 7 short rows in small text.
+// the quickest toggle: "Off" hides it, "Compact (mobile)" (default) shows 4 short rows in tiny text.
 f_pos(string p) =>
     p == "Top left" ? position.top_left : p == "Bottom right" ? position.bottom_right : p == "Bottom left" ? position.bottom_left : p == "Middle right" ? position.middle_right : position.top_right
 f_size(string s, bool compact) =>
-    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : compact ? size.small : size.normal
+    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : compact ? size.tiny : size.normal
 f_money(float v) =>
     (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
 var table nycTable = table.new(f_pos(tablePosInput), 2, 17, border_width=1)
@@ -1611,7 +1624,7 @@ if barstate.islast and showTradeTable
     color hdr = color.new(color.blue, 55)
     color txt = color.white
     bool todayStopped = nycMaxLosses > 0 and f_dayKey(timenow) == lossDayKey and lossDayCount >= nycMaxLosses
-    string status = not chartIsNAS ? "Put me on a NAS100 chart" : not nycEnabled ? "Off" : tOpen ? "In a trade" : todayStopped ? (compact ? "Stopped (" + str.tostring(lossDayCount) + " losses)" : "Stopped for today (" + str.tostring(lossDayCount) + " losses)") : compact ? "Waiting" : "Waiting for signal"
+    string status = not chartIsNAS ? "Put me on a NAS100 chart" : not nycEnabled ? "Off" : tOpen ? "In a trade" : todayStopped ? (compact ? "Stop " + str.tostring(lossDayCount) + "L" : "Stopped for today (" + str.tostring(lossDayCount) + " losses)") : compact ? "Wait" : "Waiting for signal"
     float nextRisk = simBalance <= -accountSize * reduceAtPct / 100.0 ? riskReduced : riskNormal
     // Simulated P/L for the chosen window, risk step applied trade by trade.
     int closedCount = array.size(closedR)
@@ -1658,15 +1671,13 @@ if barstate.islast and showTradeTable
     color lastCol = na(lastR) ? txt : lastR > 0.01 ? bullishColor : lastR < -0.01 ? bearishColor : txt
     string balText = "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.00") + "%)"
     color balCol = liveBal >= accountSize ? bullishColor : bearishColor
-    table.cell(nycTable, 0, 0, compact ? "X1R" : "X1R (1M SMT)", text_color=txt, bgcolor=hdr, text_size=sz)
+    table.cell(nycTable, 0, 0, compact ? "X1R" : "X1R (1M SMT) · " + mgmtShort, text_color=txt, bgcolor=hdr, text_size=sz)
     table.cell(nycTable, 1, 0, status, text_color=txt, bgcolor=hdr, text_size=sz)
     if compact
-        f_row(1, "Today", str.tostring(todayN) + " · " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R · " + str.tostring(lossesToday) + "/" + str.tostring(nycMaxLosses) + " L", todayR >= 0 ? txt : bearishColor, sz)
-        f_row(2, "Open", tOpen ? (tBull ? "BUY " : "SELL ") + openNow : "-", openNowCol, sz)
-        f_row(3, "Last", lastText, lastCol, sz)
-        f_row(4, "Win / R", (nTrades > 0 ? str.tostring(100.0 * nWins / nTrades, "0") + "%" : "-") + " · " + str.tostring(sumR, "0.0") + "R", txt, sz)
-        f_row(5, "Balance", balText, balCol, sz)
-        f_row(6, "Max DD", "$" + str.tostring(wDD, "#,##0"), txt, sz)
+        f_row(1, "Today", str.tostring(todayN) + " · " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R · " + str.tostring(lossesToday) + "/" + str.tostring(nycMaxLosses) + "L", todayR >= 0 ? txt : bearishColor, sz)
+        f_row(2, "Open", tOpen ? (tBull ? "B " : "S ") + (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.0") + "R" : "-", openNowCol, sz)
+        f_row(3, "Last", closedCount > 0 ? str.format_time(array.get(closedTime, closedCount - 1), "dd.MM HH:mm", "Europe/Oslo") + " " + (lastR >= 0 ? "+" : "") + str.tostring(lastR, "0.0") + "R" : "-", lastCol, sz)
+        f_row(4, "Bal", "$" + str.tostring(liveBal, "#,##0") + " " + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.0") + "%", balCol, sz)
     else
         f_row(1, "Data on chart from", na(firstSourceTime) ? "-" : str.format_time(firstSourceTime, "yyyy-MM-dd", "Europe/Oslo"), txt, sz)
         f_row(2, "X1R signals / trades", str.tostring(nycSignalCount) + " / " + str.tostring(nTrades), txt, sz)
@@ -1677,7 +1688,7 @@ if barstate.islast and showTradeTable
         f_row(7, "Max drawdown in window", "$" + str.tostring(wDD, "0") + " | first trade " + firstTradeText, txt, sz)
         f_row(8, "Risk next trade", "$" + str.tostring(nextRisk, "0"), txt, sz)
         f_row(9, "Skipped (in trade / day stop)", str.tostring(skippedBusy) + " / " + str.tostring(skippedDayCap), txt, sz)
-        f_row(10, "Open trade", tOpen ? (tBull ? "BUY " : "SELL ") + str.tostring(tEntry, format.mintick) + " SL " + str.tostring(tSL, format.mintick) + " TP " + str.tostring(tTP, format.mintick) + " | " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot" : "none", txt, sz)
+        f_row(10, "Open trade", tOpen ? (tBull ? "BUY " : "SELL ") + str.tostring(tEntry, format.mintick) + " SL " + str.tostring(tSL, format.mintick) + " TP " + (na(tTP) ? "none" : str.tostring(tTP, format.mintick)) + " | " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot" : "none", txt, sz)
         f_row(11, "Trades on chart / in window", str.tostring(closedCount) + " / " + str.tostring(wN) + (pnlMode == "Last N trades" and closedCount < pnlLastN ? " (chart has fewer trades)" : ""), txt, sz)
         f_row(12, "Open trade now", openNow, openNowCol, sz)
         f_row(13, "Today (closed)", str.tostring(todayN) + " trades, " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R = " + f_money(todayR * riskNormal) + " | losses " + str.tostring(lossesToday) + "/" + str.tostring(nycMaxLosses), todayR >= 0 ? txt : bearishColor, sz)

@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_X1R.mq5  (v3.20)                                             |
+//| SMT_X1R.mq5  (v3.30)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -20,6 +20,10 @@
 //|  - v3.20: trailing SL fra +2R, 1,5R bak beste pris (lukkede 1M- |
 //|    barer). Backtest des. 2021-nov. 2026: +434R / maks DD 29R mot |
 //|    +310R / 47R med TP 2,5R uten trailing.                        |
+//|  - v3.30: InpMgmt velger én av 5 risikokontroller (trade mgmt):  |
+//|    1 Av (fast SL/TP 3R), 2 Trail 2R/1,5R TP 3R (standard),       |
+//|    3 Trail 3R/1R uten TP, 4 Trail 2,5R/1R uten TP,               |
+//|    5 BE ved +2R, TP 5R. Valget meldes til Render (/strategier).  |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -35,11 +39,22 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-X1R"
-#property description "SMT-X1R v3.20: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
-#property version   "3.20"
+#property description "SMT-X1R v3.30: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
+#property version   "3.30"
 #property strict
 
 #include <Trade/Trade.mqh>
+
+// Risikokontroll: 5 faste valg fra backtesten des. 2021-nov. 2026 (168 varianter).
+// Tall: 5 aar sum R / maks DD  ·  siste 12 mnd sum R / maks DD
+enum MgmtMode
+  {
+   MGMT_OFF    = 0, // 1) Av: fast SL og TP 3R (+361R/48 · +94R/26)
+   MGMT_TRAIL2 = 1, // 2) Trail fra +2R, 1,5R bak, TP 3R (+434R/29 · +80R/22)
+   MGMT_TRAIL3 = 2, // 3) Trail fra +3R, 1R bak, ingen TP (+465R/43 · +94R/22)
+   MGMT_TRAIL25= 3, // 4) Trail fra +2,5R, 1R bak, ingen TP (+430R/40 · +98R/22)
+   MGMT_BE2TP5 = 4  // 5) BE ved +2R, TP 5R (+439R/42 · +100R/27)
+  };
 
 input group "Symboler"
 input string InpSymNas        = "US100.cash";  // NAS100-symbol (handles)
@@ -65,9 +80,7 @@ input int    InpGapMin        = 15;     // Pause i feeden som nullstiller (min)
 input string InpBlockNY       = "1655-1815"; // Ingen signaler i dette vinduet (New York-tid)
 
 input group "Handel"
-input double InpRR            = 3.0;    // Take profit (R)
-input double InpTrailStartR   = 2.0;    // Trailing SL: start ved +R (0 = av)
-input double InpTrailDistR    = 1.5;    // Trailing SL: avstand bak beste pris (R)
+input MgmtMode InpMgmt        = MGMT_TRAIL2; // Risikokontroll (trade management)
 input double InpBufATR        = 0.25;   // SL-buffer bak SMT-nivaaet (x ATR)
 input double InpMinSLPct      = 0.25;   // Min SL-avstand (% av pris)
 input double InpMinSLPts      = 0.0;    // Min SL-avstand (punkter)
@@ -106,8 +119,29 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.10";
+const string VER = "3.30";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
+
+// Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
+double g_rr = 3.0, g_be = 0, g_trStart = 2.0, g_trDist = 1.5;
+string g_mgmt = "trail2";
+void ApplyMgmt()
+  {
+   g_rr = 3.0; g_be = 0; g_trStart = 0; g_trDist = 0;
+   switch(InpMgmt)
+     {
+      case MGMT_OFF:     g_mgmt = "off"; break;
+      case MGMT_TRAIL2:  g_mgmt = "trail2"; g_trStart = 2.0; g_trDist = 1.5; break;
+      case MGMT_TRAIL3:  g_mgmt = "trail3"; g_rr = 0; g_trStart = 3.0; g_trDist = 1.0; break;
+      case MGMT_TRAIL25: g_mgmt = "trail25"; g_rr = 0; g_trStart = 2.5; g_trDist = 1.0; break;
+      case MGMT_BE2TP5:  g_mgmt = "be2tp5"; g_rr = 5.0; g_be = 2.0; break;
+     }
+  }
+double TPPrice(const bool b, const double from, const double risk, const int dg)
+  {
+   if(g_rr <= 0) return 0;
+   return NormalizeDouble(b ? from + g_rr * risk : from - g_rr * risk, dg);
+  }
 
 bool IsNA(const double x) { return x == NA; }
 
@@ -576,6 +610,7 @@ long     g_lastFlattenDay = -1;
 //+------------------------------------------------------------------+
 int OnInit()
   {
+   ApplyMgmt();
    g_tester = (bool)MQLInfoInteger(MQL_TESTER);
    if(!SymbolSelect(InpSymNas, true) || !SymbolSelect(InpSymSpx, true))
      {
@@ -603,8 +638,9 @@ int OnInit()
    g_eng.sTick = SymbolInfoDouble(InpSymSpx, SYMBOL_TRADE_TICK_SIZE);
    g_warm = false; g_lastEngT = 0;
    EventSetMillisecondTimer(250);
-   PrintFormat("X1R v%s startet. %s mot %s, %s: risiko %.2f %%, RR %.2f, magic %I64d.", VER, InpSymNas, InpSymSpx,
-               InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpRR, InpMagic);
+   PrintFormat("X1R v%s startet. %s mot %s, %s: risiko %.2f %%, risikokontroll %s (TP %.1fR, BE %.1fR, trail %.1fR/%.1fR), magic %I64d.",
+               VER, InpSymNas, InpSymSpx, InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), g_mgmt, g_rr, g_be,
+               g_trStart, g_trDist, InpMagic);
    if(StringLen(InpKey) == 0) Print("X1R: InpKey er tom. EA-en handler, men melder ingenting til Render/Telegram.");
    return(INIT_SUCCEEDED);
   }
@@ -786,7 +822,7 @@ void OnSignal(const Sig &s)
    if(InpMaxSLPctSkip > 0 && risk / entry * 100.0 > InpMaxSLPctSkip)
      { Skip(s, StringFormat("SL er %.2f %% unna (maks %.2f %%)", risk / entry * 100.0, InpMaxSLPctSkip)); return; }
    double sl = NormalizeDouble(b ? entry - risk : entry + risk, dg);
-   double tp = NormalizeDouble(b ? entry + InpRR * risk : entry - InpRR * risk, dg);
+   double tp = TPPrice(b, entry, risk, dg);
 
    double tickSize = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_SIZE);
    double tickValue = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_VALUE_LOSS);
@@ -819,7 +855,7 @@ void OnSignal(const Sig &s)
    // Hold avstandene fra Pine (risk og RR) maalt fra faktisk fyllpris
    if(MathAbs(fill - entry) >= tickSize && PositionSelectByTicket(pos))
      {
-      double sl2 = NormalizeDouble(b ? fill - risk : fill + risk, dg), tp2 = NormalizeDouble(b ? fill + InpRR * risk : fill - InpRR * risk, dg);
+      double sl2 = NormalizeDouble(b ? fill - risk : fill + risk, dg), tp2 = TPPrice(b, fill, risk, dg);
       if(trade.PositionModify(pos, sl2, tp2)) { sl = sl2; tp = tp2; }
      }
    GlobalVariableSet("X1R_RISK_" + IntegerToString((long)pos), risk);
@@ -854,17 +890,18 @@ void ManageOpen()
      }
   }
 
-// Trailing SL som i backtesten: beste pris fra lukkede 1M-barer siden entry. Naar handelen har
-// naadd +InpTrailStartR, flyttes SL til (beste - InpTrailDistR) R. SL flyttes bare i handelens favoer.
+// BE og trailing SL som i backtesten: beste pris fra lukkede 1M-barer siden entry.
+// BE: ved +g_be flyttes SL til entry. Trail: ved +g_trStart flyttes SL til (beste - g_trDist) R.
+// SL flyttes bare i handelens favoer.
 void TrailPosition(ulong tk)
   {
-   if(InpTrailStartR <= 0 || !PositionSelectByTicket(tk)) return;
+   if((g_trStart <= 0 && g_be <= 0) || !PositionSelectByTicket(tk)) return;
    datetime lastClosed = iTime(InpSymNas, PERIOD_M1, 1);
    if(lastClosed <= 0) return;
    string gv = "X1R_RISK_" + IntegerToString((long)PositionGetInteger(POSITION_IDENTIFIER));
    double open = PositionGetDouble(POSITION_PRICE_OPEN), sl = PositionGetDouble(POSITION_SL), tp = PositionGetDouble(POSITION_TP);
    bool b = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
-   double risk = GlobalVariableCheck(gv) ? GlobalVariableGet(gv) : (tp > 0 && InpRR > 0 ? MathAbs(tp - open) / InpRR : 0);
+   double risk = GlobalVariableCheck(gv) ? GlobalVariableGet(gv) : (tp > 0 && g_rr > 0 ? MathAbs(tp - open) / g_rr : 0);
    if(risk <= 0) return;
    datetime opened = (datetime)PositionGetInteger(POSITION_TIME);
    datetime fromBar = opened - opened % 60;          // baren der handelen ble aapnet
@@ -877,16 +914,19 @@ void TrailPosition(ulong tk)
    double spread = t.ask - t.bid;
    double best = b ? hi[ArrayMaximum(hi)] : lo[ArrayMinimum(lo)] + spread;   // short: ask-low som i backtesten
    double mfeR = b ? (best - open) / risk : (open - best) / risk;
-   if(mfeR < InpTrailStartR) return;
+   double slR = -1e9;                                                        // ny SL i R fra entry
+   if(g_be > 0 && mfeR >= g_be) slR = 0.0;
+   if(g_trStart > 0 && mfeR >= g_trStart) slR = MathMax(slR, mfeR - g_trDist);
+   if(slR <= -1e8) return;
    int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
    double tick = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_SIZE);
-   double newSL = NormalizeDouble(b ? open + (mfeR - InpTrailDistR) * risk : open - (mfeR - InpTrailDistR) * risk, dg);
+   double newSL = NormalizeDouble(b ? open + slR * risk : open - slR * risk, dg);
    if(b ? newSL < sl + tick : (sl > 0 && newSL > sl - tick)) return;          // bare bedre SL
    // Megleren krever minsteavstand fra prisen; er prisen allerede forbi, la eksisterende SL/TP ta det
    double stopsLvl = SymbolInfoInteger(InpSymNas, SYMBOL_TRADE_STOPS_LEVEL) * SymbolInfoDouble(InpSymNas, SYMBOL_POINT);
    if(b ? newSL > t.bid - stopsLvl : newSL < t.ask + stopsLvl) return;
    if(trade.PositionModify(tk, newSL, tp))
-      PrintFormat("X1R: trailing SL %I64u flyttet til %.2f (beste %.2fR, SL = %+.2fR)", tk, newSL, mfeR, mfeR - InpTrailDistR);
+      PrintFormat("X1R: %s %I64u: SL flyttet til %.2f (beste %.2fR, SL = %+.2fR)", slR == 0 ? "BE" : "trailing SL", tk, newSL, mfeR, slR);
   }
 
 //+------------------------------------------------------------------+
@@ -1059,7 +1099,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=" + VER;
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=" + VER + "&mgmt=" + g_mgmt;
    int code = Http("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
