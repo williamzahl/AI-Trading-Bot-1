@@ -14,7 +14,7 @@ from sqlalchemy import func
 
 from app import config, executor, guards, registry
 from app.db import SessionLocal, get_setting, set_setting
-from app.models import AccountState, Signal
+from app.models import AccountState, EAState, Signal
 
 log = logging.getLogger("smt-bot")
 _tasks: set = set()  # holder bakgrunnsjobber i live
@@ -183,11 +183,16 @@ NUM = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️�
 LINE = "━━━━━━━━━━━━━━━"
 
 
-def _ea_status(st: AccountState | None) -> str:
-    age = guards.ea_age_seconds(st)
-    if age is None:
+def _ea_status(st) -> str:
+    """Status for én EA (EAState) eller, for gammel bro-EA, kontoen (AccountState)."""
+    if st is None:
         return "🔴 EA: aldri sett"
-    ver = f" v{st.ea_version}" if st.ea_version else ""
+    seen = getattr(st, "last_seen", None) or getattr(st, "last_poll", None)
+    ver_v = getattr(st, "version", None) or getattr(st, "ea_version", None)
+    if not seen:
+        return "🔴 EA: aldri sett"
+    age = (datetime.now(timezone.utc) - guards.aware(seen)).total_seconds()
+    ver = f" v{ver_v}" if ver_v else ""
     if age > config.EA_STALE_SECONDS:
         ago = f"{age / 60:.0f} min" if age < 3600 else f"{age / 3600:.1f} t"
         return f"🔴 EA{ver}: ikke sett på {ago}"
@@ -196,50 +201,66 @@ def _ea_status(st: AccountState | None) -> str:
     return f"🟢 EA{ver}: {where} · {algo}"
 
 
-def strategy_block(n: int, strat: registry.Strategy, acc: registry.Account) -> str:
-    st = guards.get_state(acc.id)
-    lv = guards.levels(acc, st)
-    why = guards.account_block(acc) or guards.strategy_block(strat, acc)
-    num = NUM[n - 1] if 0 < n <= len(NUM) else f"{n}."
-    lines = [f"{num} <b>{html.escape(strat.name)}</b>",
-             f"🏦 {html.escape(acc.name)}" + (f" · {html.escape(acc.broker)}" if acc.broker else "")
-             + (f" {acc.login}" if acc.broker and acc.login else f" · {acc.login}" if acc.login else ""),
-             "",
-             "✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}",
-             _ea_status(st)]
-    if st and st.login and acc.login and st.login != acc.login:
-        lines.append(f"⚠️ EA kjører på feil konto ({st.login})")
-    if st and st.balance is not None:
-        lines += ["",
-                  f"💰 Balanse: {_money(st.balance)} $",
-                  f"📈 Equity: {_money(lv.equity)} $",
-                  f"📂 Åpne posisjoner: {st.open_positions or 0}"]
+def _ea_for(strat: registry.Strategy, acc: registry.Account):
+    """EA-tilstanden til strategien; faller tilbake paa kontoen for gammel bro-EA."""
+    with SessionLocal() as s:
+        st = s.get(EAState, strat.id)
+        if st and st.account_id == acc.id:
+            return st
+        return s.get(EAState, acc.id)  # gammel bro-EA (/mt5/next) melder per konto
+
+
+def _account_head(acc: registry.Account) -> str:
+    login = (f" · {acc.broker} {acc.login}" if acc.broker and acc.login
+             else f" · {acc.login}" if acc.login else "")
+    return f"🏦 <b>{html.escape(acc.name)}</b>{html.escape(login)}"
+
+
+def _strategy_lines(num: str, strat: registry.Strategy, acc: registry.Account) -> list[str]:
+    why = guards.strategy_block(strat, acc)
+    ea = _ea_for(strat, acc)
+    lines = [f"{num} <b>{html.escape(strat.name)}</b> · magic {strat.magic}",
+             "   " + ("✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}"),
+             "   " + _ea_status(ea)]
+    if ea is not None and getattr(ea, "login", None) and acc.login and ea.login != acc.login:
+        lines.append(f"   ⚠️ EA kjører på feil konto ({ea.login})")
     trades, losses, pnl = guards.strategy_counts(strat, acc)
     cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
-    lines += ["", "📅 <b>I dag</b>",
-              f"   Trades: {trades}",
-              f"   Tap: {losses}{cap}",
-              f"   Resultat: {_money(pnl, True)} $"]
+    lines.append(f"   📅 I dag: {trades} trades · {losses}{cap} tap · {_money(pnl, True)} $")
+    return lines
+
+
+def account_block(acc: registry.Account, numbers: dict | None = None) -> str:
+    """Én konto samlet: balanse, grenser og hver strategi (EA) på kontoen."""
+    st = guards.get_state(acc.id)
+    lv = guards.levels(acc, st)
+    why = guards.account_block(acc)
+    lines = [_account_head(acc), "", "✅ Konto: åpen for handel" if not why else f"⛔ Konto: {html.escape(why)}"]
+    if st and st.balance is not None:
+        lines += [f"💰 Balanse: {_money(st.balance)} $",
+                  f"📈 Equity: {_money(lv.equity)} $",
+                  f"📂 Åpne posisjoner: {st.open_positions or 0}"]
     if lv.day_pnl is not None:
         pct = f" ({lv.day_pnl / lv.initial * 100:+.2f} %)" if lv.initial else ""
-        lines.append(f"   Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
+        lines.append(f"📅 Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
     g = acc.guards
-    if g.daily_loss_pct is not None or g.max_loss_pct is not None:
-        lines += ["", "🛡 <b>Tapsgrenser</b>"]
-        if g.daily_loss_pct is not None:
-            stop = f" (stopp {g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else ""
-            lines.append(f"   Dag: {lv.day_loss_pct:.2f} % av {g.daily_loss_pct:g} %{stop}")
-        if g.max_loss_pct is not None:
-            stop = f" (stopp {g.stop_max_pct:g} %)" if g.stop_max_pct is not None else ""
-            lines.append(f"   Totalt: {lv.total_loss_pct:.2f} % av {g.max_loss_pct:g} %{stop}")
+    if g.daily_loss_pct is not None:
+        stop = f" (stopp {g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else ""
+        lines.append(f"🛡 Dagstap: {lv.day_loss_pct:.2f} % av {g.daily_loss_pct:g} %{stop}")
+    if g.max_loss_pct is not None:
+        stop = f" (stopp {g.stop_max_pct:g} %)" if g.stop_max_pct is not None else ""
+        lines.append(f"🛡 Totalt: {lv.total_loss_pct:.2f} % av {g.max_loss_pct:g} %{stop}")
+    strats = registry.get().strategies_for(acc.id)
+    if not strats:
+        lines.append("\n<i>Ingen strategier på kontoen</i>")
+    for i, strat in enumerate(strats, 1):
+        n = (numbers or {}).get(strat.id, i)
+        lines += [""] + _strategy_lines(NUM[n - 1] if 0 < n <= len(NUM) else f"{n}.", strat, acc)
     return "\n".join(lines)
 
 
 def account_text(acc: registry.Account) -> str:
-    strats = registry.get().strategies_for(acc.id)
-    if not strats:
-        return f"🏦 <b>{html.escape(acc.name)}</b>: ingen strategier"
-    return f"\n\n{LINE}\n\n".join(strategy_block(i, s, acc) for i, s in enumerate(strats, 1))
+    return account_block(acc)
 
 
 STATUS_SLOTS = 4  # antall plasser i /status; ledige vises som «ikke satt opp»
@@ -248,7 +269,9 @@ STATUS_SLOTS = 4  # antall plasser i /status; ledige vises som «ikke satt opp»
 def _light(strat: registry.Strategy, acc: registry.Account) -> str:
     if guards.account_block(acc) or guards.strategy_block(strat, acc):
         return "⛔"
-    age = guards.ea_age_seconds(guards.get_state(acc.id))
+    ea = _ea_for(strat, acc)
+    seen = (getattr(ea, "last_seen", None) or getattr(ea, "last_poll", None)) if ea is not None else None
+    age = (datetime.now(timezone.utc) - guards.aware(seen)).total_seconds() if seen else None
     return "🟢" if age is not None and age <= config.EA_STALE_SECONDS else "🔴"
 
 
@@ -264,7 +287,7 @@ def overview_text(pairs: list) -> str:
         trades, losses, pnl = guards.strategy_counts(strat, acc)
         total += pnl or 0
         cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
-        lines += [f"{num} {_light(strat, acc)} <b>{html.escape(strat.name)}</b>",
+        lines += [f"{num} {_light(strat, acc)} <b>{html.escape(strat.name)}</b> · {html.escape(acc.name)}",
                   f"     {trades} trades · {losses}{cap} tap · {_money(pnl, True)} $", ""]
     lines.append(f"💵 <b>Sum i dag: {_money(total, True)} $</b>")
     lines.append("🟢 kjører · 🔴 EA ikke sett · ⛔ stoppet")
@@ -275,20 +298,20 @@ def status_text(target: str | None = None) -> str:
     reg = registry.get()
     if target:
         strat = reg.strategy(target)
-        if strat:
-            return strategy_block(1, strat, reg.account(strat.account_id))
-        acc = reg.account(target)
+        acc = reg.account(strat.account_id) if strat else reg.account(target)
         if not acc:
             return f"Fant ingen konto eller strategi «{html.escape(target)}». Se /strategier."
-        return account_text(acc)
+        return account_block(acc)
     head = [f"📋 <b>STATUS</b> · {datetime.now(OSLO).strftime('%d.%m %H:%M')}"]
     if not config.EXECUTION_ENABLED:
         head.append("⛔ EXECUTION_ENABLED er AV i Render: ingen ordre sendes")
     elif guards.is_paused("all"):
         head.append("⛔ ALT ER PAUSET (/resume alle)")
-    pairs = [(s, reg.account(s.account_id)) for s in reg.strategies.values() if reg.account(s.account_id)]
+    # Strategiene nummereres i kontorekkefoelge, saa nummeret er det samme i oversikten og under kontoen
+    pairs = [(s, a) for a in reg.accounts.values() for s in reg.strategies_for(a.id)]
+    numbers = {s.id: i for i, (s, _) in enumerate(pairs, 1)}
     parts = ["\n".join(head), overview_text(pairs)]
-    parts += [strategy_block(i, s, a) for i, (s, a) in enumerate(pairs, 1)]
+    parts += [account_block(a, numbers) for a in reg.accounts.values()]
     for i in range(len(pairs) + 1, STATUS_SLOTS + 1):
         num = NUM[i - 1] if i <= len(NUM) else f"{i}."
         parts.append(f"{num} <b>Strategi {i}</b>\n\n<i>Ikke satt opp ennå.</i>")

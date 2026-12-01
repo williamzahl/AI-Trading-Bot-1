@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from app import config, guards, registry, telegram_bot
 from app.db import SessionLocal, get_setting, set_setting
 from app.executor import Skip, check_all, tag
-from app.models import AccountState, Signal
+from app.models import EAState, Signal
 from app.registry import Account
 
 log = logging.getLogger("smt-bot")
@@ -64,31 +64,83 @@ def _ago(seconds: float) -> str:
     return f"{seconds / 3600:.1f} t"
 
 
-def _who(acc: Account) -> tuple[str, str]:
-    """(strateginavn(e), kontolinje) for status-meldinger."""
-    names = " + ".join(s.name for s in registry.get().strategies_for(acc.id)) or acc.name
+def _eid(acc: Account, strat=None) -> str:
+    """Id for én EA: strategi-id (flere EA-er per konto), ellers konto-id (gammel bro-EA)."""
+    return strat.id if strat else acc.id
+
+
+def _who(acc: Account, strat=None) -> tuple[str, str]:
+    """(strateginavn, kontolinje) for status-meldinger."""
+    names = strat.name if strat else (" + ".join(s.name for s in registry.get().strategies_for(acc.id)) or acc.name)
     login = (f" · {acc.broker} {acc.login}" if acc.broker and acc.login
              else f" · {acc.login}" if acc.login else "")
     return names, f"🏦 {acc.name}{login}"
 
 
-def _status_msg(acc: Account, online: bool, title: str, lines: list[str]) -> str:
-    names, account_line = _who(acc)
+def _status_msg(acc: Account, strat, online: bool, lines: list[str]) -> str:
+    names, account_line = _who(acc, strat)
     head = f"{'🟢 ONLINE' if online else '🔴 OFFLINE'} · {names}"
     return "\n".join([head, account_line, ""] + lines)
 
 
-def _mark_down(acc: Account, since_ts: float) -> None:
-    set_setting(f"ea_down:{acc.id}", "1")
-    set_setting(f"ea_down_since:{acc.id}", str(int(since_ts)))
+def _mark_down(eid: str, since_ts: float) -> None:
+    set_setting(f"ea_down:{eid}", "1")
+    set_setting(f"ea_down_since:{eid}", str(int(since_ts)))
 
 
-async def _went_online(acc: Account, version: str = "", extra: list[str] | None = None) -> None:
+def ea_state(eid: str) -> EAState | None:
+    with SessionLocal() as s:
+        return s.get(EAState, eid)
+
+
+def _touch(acc: Account, strat, *, login: str = "", algo: str = "", vps: str = "",
+           version: str = "") -> tuple[EAState, str | None]:
+    """Lagre kontakt fra én EA. Returnerer (ny tilstand, forrige algo)."""
+    eid = _eid(acc, strat)
+    with SessionLocal() as s:
+        st = s.get(EAState, eid)
+        if st is None:
+            st = EAState(id=eid, account_id=acc.id, login_warned=False)
+            s.add(st)
+        old_algo = st.algo
+        st.account_id = acc.id
+        st.strategy_id = strat.id if strat else None
+        st.last_seen = guards.now_utc()
+        if login:
+            st.login = login[:32]
+        if algo in ("0", "1"):
+            st.algo = algo
+        if vps in ("0", "1"):
+            st.vps = vps
+        if version:
+            st.version = version[:16]
+        s.commit()
+        return st, old_algo
+
+
+async def _check_login(acc: Account, strat, login: str) -> bool:
+    """False (og ett varsel) hvis EA-en kjoerer paa en annen MT5-konto enn kontoen i fila."""
+    eid = _eid(acc, strat)
+    wrong = bool(acc.login and login and login != acc.login)
+    with SessionLocal() as s:
+        st = s.get(EAState, eid)
+        if st and st.login_warned != wrong:
+            st.login_warned = wrong
+            s.commit()
+            if wrong:
+                names, _ = _who(acc, strat)
+                await _tell(f"⚠️ {names}: EA-en med nøkkelen til {acc.name} ({acc.login}) kjører på "
+                            f"MT5-konto {login}. Ingen ordre sendes dit. Sjekk InpKey og InpStrategyId i EA-en.")
+    return not wrong
+
+
+async def _went_online(acc: Account, strat, version: str = "", extra: list[str] | None = None) -> None:
     """Felles ONLINE-melding: EA-en er tilbake (fra heartbeat eller startmelding)."""
-    was_down = get_setting(f"ea_down:{acc.id}") == "1"
-    since = get_setting(f"ea_down_since:{acc.id}") or ""
-    set_setting(f"ea_down:{acc.id}", "0")
-    set_setting(f"ea_online_at:{acc.id}", str(int(guards.now_utc().timestamp())))
+    eid = _eid(acc, strat)
+    was_down = get_setting(f"ea_down:{eid}") == "1"
+    since = get_setting(f"ea_down_since:{eid}") or ""
+    set_setting(f"ea_down:{eid}", "0")
+    set_setting(f"ea_online_at:{eid}", str(int(guards.now_utc().timestamp())))
     lines = []
     if version:
         lines.append(f"⚙️ EA v{version} kjører")
@@ -98,30 +150,31 @@ async def _went_online(acc: Account, version: str = "", extra: list[str] | None 
     elif not was_down:
         lines.append("🔄 Startet på nytt")
     lines.append("✅ Klar til å handle")
-    await _tell(_status_msg(acc, True, "", lines))
+    await _tell(_status_msg(acc, strat, True, lines))
 
 
-async def _ea_seen(acc: Account, old_algo: str | None, algo: str, conn: str = "") -> None:
+async def _ea_seen(acc: Account, strat, old_algo: str | None, algo: str, conn: str = "") -> None:
     """Varsle når EA-en kommer tilbake, Algo Trading slås av/på, eller MT5 mister megleren."""
-    if get_setting(f"ea_down:{acc.id}") == "1":
-        st = guards.get_state(acc.id)
-        await _went_online(acc, st.ea_version if st and st.ea_version else "")
+    eid = _eid(acc, strat)
+    if get_setting(f"ea_down:{eid}") == "1":
+        st = ea_state(eid)
+        await _went_online(acc, strat, st.version if st and st.version else "")
     if algo in ("0", "1") and old_algo in ("0", "1") and algo != old_algo:
         if algo == "0":
-            await _tell(_status_msg(acc, False, "", [
+            await _tell(_status_msg(acc, strat, False, [
                 "❓ Grunn: Algo Trading er slått AV i MT5",
                 "⛔ EA-en kan ikke handle før den slås på igjen"]))
         else:
-            await _tell(_status_msg(acc, True, "", ["✅ Algo Trading er på igjen. Klar til å handle"]))
+            await _tell(_status_msg(acc, strat, True, ["✅ Algo Trading er på igjen. Klar til å handle"]))
     now = guards.now_utc().timestamp()
-    lost_key = f"conn_lost:{acc.id}"
+    lost_key = f"conn_lost:{eid}"
     since = get_setting(lost_key) or ""
     if conn == "0":
         if not since:
             set_setting(lost_key, str(int(now)))
         elif not since.endswith("!") and now - float(since) >= config.CONN_LOST_ALERT_SECONDS:
             set_setting(lost_key, since + "!")
-            await _tell(_status_msg(acc, False, "", [
+            await _tell(_status_msg(acc, strat, False, [
                 f"⏱ Borte i {_ago(now - float(since))}",
                 "❓ Grunn: MT5 har mistet forbindelsen til megleren",
                 "    (megler-serveren svarer ikke, eller nettet på VPS-en er nede)",
@@ -130,7 +183,7 @@ async def _ea_seen(acc: Account, old_algo: str | None, algo: str, conn: str = ""
     elif conn == "1" and since:
         set_setting(lost_key, "")
         if since.endswith("!"):
-            await _tell(_status_msg(acc, True, "", [
+            await _tell(_status_msg(acc, strat, True, [
                 "🔌 Forbindelsen til megleren er tilbake",
                 f"⏱ Var borte i {_ago(now - float(since.rstrip('!')))}",
                 "✅ Klar til å handle"]))
@@ -138,67 +191,67 @@ async def _ea_seen(acc: Account, old_algo: str | None, algo: str, conn: str = ""
 
 async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
     """EA-en sier fra i OnDeinit at den stopper, med grunnen fra MT5."""
+    strat = _strat_for(acc, strategy)
+    eid = _eid(acc, strat)
     text, restarts = DEINIT.get(reason, (f"ukjent grunn ({reason})", False))
-    set_setting(f"ea_bye:{acc.id}", text)
+    set_setting(f"ea_bye:{eid}", text)
     if restarts:
         return  # starter igjen med en gang; ingen grunn til å varsle
-    _mark_down(acc, guards.now_utc().timestamp())
+    _mark_down(eid, guards.now_utc().timestamp())
     what_now = ("🔁 MT5-vakta på VPS-en starter den igjen innen 5 min" if reason == "9" else
                 "👉 Må startes igjen manuelt" if reason in ("1", "4", "7", "8") else "")
     lines = [f"❓ Grunn: {text[0].upper() + text[1:]}", "⛔ Ingen nye handler"]
     if what_now:
         lines.append(what_now)
     lines.append("🛡 Åpne handler har SL/TP hos megleren")
-    await _tell(_status_msg(acc, False, "", lines))
+    await _tell(_status_msg(acc, strat, False, lines))
 
 
 async def ea_watchdog_loop() -> None:
-    """Varsle hvis en EA slutter å sende i mer enn EA_DOWN_ALERT_SECONDS."""
+    """Varsle hvis en EA slutter å sende i mer enn EA_DOWN_ALERT_SECONDS (hver EA for seg)."""
     import asyncio
     while True:
         try:
-            for acc in registry.get().accounts.values():
-                if not acc.enabled or not acc.ea_key():
-                    continue
-                st = guards.get_state(acc.id)
-                age = guards.ea_age_seconds(st)
-                if age is None or age < config.EA_DOWN_ALERT_SECONDS:
-                    continue
-                if get_setting(f"ea_down:{acc.id}") != "1":
-                    _mark_down(acc, guards.aware(st.last_poll).timestamp())
-                    await _tell(_status_msg(acc, False, "", [
-                        f"⏱ Ingen kontakt på {_ago(age)}",
-                        "❓ Grunn: Ingen beskjed fra EA-en. Trolig har MT5 eller VPS-en krasjet,",
-                        "    VPS-en startet på nytt, eller nettet på VPS-en er nede",
-                        "🔁 MT5-vakta starter MT5 igjen hvis den er lukket",
-                        "🛡 Åpne handler har SL/TP hos megleren"]))
+            await check_eas()
         except Exception:
             log.exception("EA-vakt feilet")
         await asyncio.sleep(60)
 
 
+async def check_eas() -> None:
+    reg = registry.get()
+    with SessionLocal() as s:
+        rows = s.query(EAState).all()
+    for st in rows:
+        acc = reg.account(st.account_id)
+        strat = reg.strategy(st.strategy_id) if st.strategy_id else None
+        if not acc or not acc.enabled or (st.strategy_id and (not strat or strat.account_id != acc.id)):
+            continue  # fjernet fra strategies.yaml
+        if strat and not strat.enabled:
+            continue
+        age = (guards.now_utc() - guards.aware(st.last_seen)).total_seconds() if st.last_seen else None
+        if age is None or age < config.EA_DOWN_ALERT_SECONDS:
+            continue
+        if get_setting(f"ea_down:{st.id}") != "1":
+            _mark_down(st.id, guards.aware(st.last_seen).timestamp())
+            await _tell(_status_msg(acc, strat, False, [
+                f"⏱ Ingen kontakt på {_ago(age)}",
+                "❓ Grunn: Ingen beskjed fra EA-en. Trolig har MT5 eller VPS-en krasjet,",
+                "    VPS-en startet på nytt, eller nettet på VPS-en er nede",
+                "🔁 MT5-vakta starter MT5 igjen hvis den er lukket",
+                "🛡 Åpne handler har SL/TP hos megleren"]))
+
+
 async def next_order(acc: Account, *, login: str = "", algo: str = "", vps: str = "", balance: str = "",
                      equity: str = "", positions: str = "", version: str = "") -> str:
     reg = registry.get()
-    old = guards.get_state(acc.id)
-    old_algo = old.algo if old else None
-    st = guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
-                             algo=algo, vps=vps, version=version)
-    await _ea_seen(acc, old_algo, algo)
-
+    _, old_algo = _touch(acc, None, login=login, algo=algo, vps=vps, version=version)
+    await _ea_seen(acc, None, old_algo, algo)
     # Feil terminal: noekkelen tilhoerer en annen konto enn den MT5 er logget inn paa
-    if acc.login and login and login != acc.login:
-        if not st.login_warned:
-            with SessionLocal() as s:
-                s.get(AccountState, acc.id).login_warned = True
-                s.commit()
-            await _tell(f"⚠️ [{acc.name}] EA med nøkkelen for {acc.id} kjører på MT5-konto {login}, "
-                        f"men {acc.id} er {acc.login}. Ingen ordre sendes dit.")
+    if not await _check_login(acc, None, login):
         return "NONE"
-    if st.login_warned and (not login or login == acc.login):
-        with SessionLocal() as s:
-            s.get(AccountState, acc.id).login_warned = False
-            s.commit()
+    guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
+                        algo=algo, vps=vps, version=version)
 
     if positions == "0":
         await _reconcile_closed(acc)
@@ -359,20 +412,20 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
                     balance: str = "", equity: str = "", positions: str = "", version: str = "",
                     conn: str = "") -> str:
     """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler)."""
-    reg = registry.get()
-    old = guards.get_state(acc.id)
-    old_algo = old.algo if old else None
-    st = guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
-                             algo=algo, vps=vps, version=version)
-    await _ea_seen(acc, old_algo, algo, conn)
-    if acc.login and login and login != acc.login:
-        if not st.login_warned:
-            with SessionLocal() as s:
-                s.get(AccountState, acc.id).login_warned = True
-                s.commit()
-            await _tell(f"⚠️ [{acc.name}] EA med nøkkelen for {acc.id} kjører på MT5-konto {login}, "
-                        f"men {acc.id} er {acc.login}.")
+    strat = _strat_for(acc, strategy)
+    _, old_algo = _touch(acc, strat, login=login, algo=algo, vps=vps, version=version)
+    await _ea_seen(acc, strat, old_algo, algo, conn)
+    if not await _check_login(acc, strat, login):
         return "block=feil MT5-konto for denne noekkelen"
+    if strategy and not strat:
+        key = f"unknown_strat:{acc.id}:{strategy[:32]}"
+        if get_setting(key) != "1":
+            set_setting(key, "1")
+            await _tell(f"⚠️ [{acc.name}] En EA melder seg med strategi-id «{strategy[:32]}», som ikke finnes "
+                        f"på denne kontoen i strategies.yaml. Sjekk InpStrategyId i EA-en.")
+    # Balanse/equity/posisjoner gjelder hele kontoen; alle EA-ene paa kontoen melder det samme
+    guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
+                        algo=algo, vps=vps, version=version)
     if positions == "0":
         await _reconcile_closed(acc)
     alerts, flatten = guards.evaluate_account(acc)
@@ -381,7 +434,6 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
     if flatten:
         return "cmd=close_all;reason=risk"
     why = guards.account_block(acc)
-    strat = reg.strategy(strategy)
     if not why and strat:
         if not strat.enabled:
             why = "strategien er slaatt av i strategies.yaml"
@@ -462,10 +514,12 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
     if m:
         bars = re.search(r"Leste (\d+)/(\d+) 1M-bars", text)
         extra = [f"📊 Leste {bars.group(1)}/{bars.group(2)} 1M-bars"] if bars else []
-        online_at = get_setting(f"ea_online_at:{acc.id}") or "0"
-        if get_setting(f"ea_down:{acc.id}") != "1" and guards.now_utc().timestamp() - float(online_at) < 120:
+        strat = _strat_for(acc, strategy)
+        eid = _eid(acc, strat)
+        online_at = get_setting(f"ea_online_at:{eid}") or "0"
+        if get_setting(f"ea_down:{eid}") != "1" and guards.now_utc().timestamp() - float(online_at) < 120:
             return  # ONLINE er nettopp meldt fra heartbeat
-        await _went_online(acc, m.group(1), extra)
+        await _went_online(acc, strat, m.group(1), extra)
         return
     strat = _strat_for(acc, strategy)
     head = tag(strat, acc) if strat else f"[{acc.name}]"

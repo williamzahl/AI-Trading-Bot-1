@@ -248,12 +248,14 @@ def parse(doc: dict) -> Registry:
     accounts = {str(k): _parse_account(str(k), v or {}) for k, v in (doc.get("accounts") or {}).items()}
     strategies = {str(k): _parse_strategy(str(k), v or {}, accounts)
                   for k, v in (doc.get("strategies") or {}).items()}
-    seen_magic: dict[int, str] = {}
+    seen_magic: dict[tuple, str] = {}
     seen_match: dict[str, str] = {}
     for s in strategies.values():
-        if s.magic in seen_magic:
-            raise RegistryError(f"strategies.{s.id}: magic {s.magic} brukes allerede av {seen_magic[s.magic]}")
-        seen_magic[s.magic] = s.id
+        # Samme EA (samme magic) kan kjoere paa flere kontoer, men aldri to ganger paa én konto
+        if (s.account_id, s.magic) in seen_magic:
+            raise RegistryError(f"strategies.{s.id}: magic {s.magic} brukes allerede av "
+                                f"{seen_magic[(s.account_id, s.magic)]} paa kontoen {s.account_id}")
+        seen_magic[(s.account_id, s.magic)] = s.id
         for m in s.match:
             if m.upper() in seen_match:
                 raise RegistryError(f"strategies.{s.id}: match '{m}' brukes allerede av {seen_match[m.upper()]}")
