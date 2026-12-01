@@ -8,7 +8,7 @@
 # miljoevariabelen i Render som holder dem (ea_key_env).
 #
 # Oppsett: flere strategier (EA-er) kan dele én konto.
-#   1. x1r   -> ftmo1   (SMT-X1R, FTMO 50k 1515452918)        AKTIV
+#   1. x1r   -> ftmo1   (SMT-X1R, FTMO 50k 1515466555)        AKTIV
 #   2. nyod  -> konto2  (NYSE-OD1, Pepperstone 62161676)       AKTIV, alene paa kontoen
 #   3. nyod2 -> ftmo1   (NYSE-OD2, samme EA som nyod, paa FTMO) AKTIV
 #   4. x1r3  -> konto3  (SMT-X1R2, Pepperstone 62161681)    alene paa kontoen
@@ -28,8 +28,8 @@ accounts:
   ftmo1:
     name: FTMO 50k
     ea_key_env: EA_KEY_FTMO1         # lag en ny tilfeldig noekkel i Render, lim samme inn i EA-en
-    login: "1515452918"              # FTMO-Demo. EA paa feil konto faar ingen ordre
-    initial_balance: 50000           # FTMO Free Trial 2-Step 50k
+    login: "1515466555"              # FTMO-Demo (Free Trial Swing 2-Step, fra 1.12.2026). EA paa feil konto faar ingen ordre
+    initial_balance: 50000           # FTMO Free Trial Swing 2-Step 50k
     day_tz: Europe/Prague            # FTMO nullstiller dagen ved midnatt CE(S)T
     max_open_positions: 3            # X1R (1) + NYSE-OD2 (1 + halv posisjon ved +2R)
     symbols:                         # TradingView-navn -> MT5-navn paa denne kontoen
@@ -84,7 +84,7 @@ strategies:
     symbols: [NAS100]
     entry_events: [entry]            # bare "entry"-varsler blir ordre; exit/flytt-SL er info
     risk_pct: 0.5                    # % av balansen per trade
-    rr: 2.5
+    rr: 3                            # v3.20: TP 3R + trailing fra +2R (i EA-en)
     sl_mode: level                   # SL noeyaktig paa smt_level fra varselet (buffer er alt med)
     max_losses_per_day: 3
     max_sl_pct: 1.0                  # hopp over hvis SL er lenger unna enn 1 %
@@ -126,7 +126,7 @@ strategies:
     symbols: [NAS100]
     entry_events: [entry]
     risk_pct: 0.5
-    rr: 2.5
+    rr: 3
     sl_mode: level
     max_losses_per_day: 3
     max_sl_pct: 1.0

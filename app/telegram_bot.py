@@ -231,9 +231,16 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
              "   " + _ea_status(ea)]
     if ea is not None and getattr(ea, "login", None) and acc.login and ea.login != acc.login:
         lines.append(f"   ⚠️ EA kjører på feil konto ({ea.login})")
+    from app.ea_bridge import off_account  # lokal import: ea_bridge importerer denne modulen
+    off = off_account(strat.id)
+    seen = getattr(ea, "last_seen", None) if ea is not None else None
+    if off and (datetime.now(timezone.utc).timestamp() - off[1] < config.EA_STALE_SECONDS
+                and (seen is None or off[1] > guards.aware(seen).timestamp())):
+        lines.append("   ⚠️ MT5 er ikke logget inn på noen konto" if off[0] == "0"
+                     else f"   ⚠️ MT5 er logget inn på feil konto ({html.escape(off[0])})")
     trades, losses, pnl = guards.strategy_counts(strat, acc)
     cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
-    lines.append(f"   📅 I dag: {trades} trades · {losses}{cap} tap · {_money(pnl, True)} $")
+    lines.append(f"   I dag: {trades} trades · {losses}{cap} tap · {_money(pnl, True)} $")
     return lines
 
 
@@ -253,7 +260,7 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
     lines.append("")
     if lv.day_pnl is not None:
         pct = f" ({lv.day_pnl / lv.initial * 100:+.2f} %)" if lv.initial else ""
-        lines.append(f"📅 Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
+        lines.append(f"Konto i dag: {_money(lv.day_pnl, True)} ${pct}")
     g = acc.guards
     if g.daily_loss_pct is not None:
         stop = f" ({g.stop_daily_pct:g} %)" if g.stop_daily_pct is not None else ""

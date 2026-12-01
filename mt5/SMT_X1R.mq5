@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_X1R.mq5  (v3.10)                                             |
+//| SMT_X1R.mq5  (v3.20)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -16,7 +16,10 @@
 //|  - ingen signaler 16:55-18:15 New York-tid                        |
 //|  - nullstilling ved pause i feeden (>= 15 min)                    |
 //|  - entry paa close av 1M-candlen, SL = SMT-nivaa -/+ 0,25 ATR,    |
-//|    minst 0,25 % av prisen, TP 2,5R, ingen BE, maks 24 t           |
+//|    minst 0,25 % av prisen, TP 3R, maks 24 t                       |
+//|  - v3.20: trailing SL fra +2R, 1,5R bak beste pris (lukkede 1M- |
+//|    barer). Backtest des. 2021-nov. 2026: +434R / maks DD 29R mot |
+//|    +310R / 47R med TP 2,5R uten trailing.                        |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -32,8 +35,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-X1R"
-#property description "SMT-X1R v3.10: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
-#property version   "3.10"
+#property description "SMT-X1R v3.20: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
+#property version   "3.20"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -62,7 +65,9 @@ input int    InpGapMin        = 15;     // Pause i feeden som nullstiller (min)
 input string InpBlockNY       = "1655-1815"; // Ingen signaler i dette vinduet (New York-tid)
 
 input group "Handel"
-input double InpRR            = 2.5;    // Take profit (R)
+input double InpRR            = 3.0;    // Take profit (R)
+input double InpTrailStartR   = 2.0;    // Trailing SL: start ved +R (0 = av)
+input double InpTrailDistR    = 1.5;    // Trailing SL: avstand bak beste pris (R)
 input double InpBufATR        = 0.25;   // SL-buffer bak SMT-nivaaet (x ATR)
 input double InpMinSLPct      = 0.25;   // Min SL-avstand (% av pris)
 input double InpMinSLPts      = 0.0;    // Min SL-avstand (punkter)
@@ -817,6 +822,7 @@ void OnSignal(const Sig &s)
       double sl2 = NormalizeDouble(b ? fill - risk : fill + risk, dg), tp2 = NormalizeDouble(b ? fill + InpRR * risk : fill - InpRR * risk, dg);
       if(trade.PositionModify(pos, sl2, tp2)) { sl = sl2; tp = tp2; }
      }
+   GlobalVariableSet("X1R_RISK_" + IntegerToString((long)pos), risk);
    double realRisk = lot * risk / tickSize * tickValue;
    PrintFormat("X1R: %s %.2f lot %s @ %.2f SL %.2f TP %.2f risiko %.0f $ (posisjon %I64u)", b ? "KJOEP" : "SALG", lot, InpSymNas, fill, sl, tp, realRisk, pos);
    if(StringLen(InpKey) > 0)
@@ -831,7 +837,7 @@ void OnSignal(const Sig &s)
      }
   }
 
-// Tidsstopp (Pine: maks tid i handel)
+// Tidsstopp (Pine: maks tid i handel) og trailing SL
 void ManageOpen()
   {
    datetime now = TimeTradeServer();
@@ -840,8 +846,47 @@ void ManageOpen()
       ulong tk = PositionGetTicket(i);
       if(tk == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
       if(now - (datetime)PositionGetInteger(POSITION_TIME) >= InpMaxHoldMin * 60)
+        {
          if(trade.PositionClose(tk)) Print("X1R: lukket ", tk, " (maks tid i handel)");
+         continue;
+        }
+      TrailPosition(tk);
      }
+  }
+
+// Trailing SL som i backtesten: beste pris fra lukkede 1M-barer siden entry. Naar handelen har
+// naadd +InpTrailStartR, flyttes SL til (beste - InpTrailDistR) R. SL flyttes bare i handelens favoer.
+void TrailPosition(ulong tk)
+  {
+   if(InpTrailStartR <= 0 || !PositionSelectByTicket(tk)) return;
+   datetime lastClosed = iTime(InpSymNas, PERIOD_M1, 1);
+   if(lastClosed <= 0) return;
+   string gv = "X1R_RISK_" + IntegerToString((long)PositionGetInteger(POSITION_IDENTIFIER));
+   double open = PositionGetDouble(POSITION_PRICE_OPEN), sl = PositionGetDouble(POSITION_SL), tp = PositionGetDouble(POSITION_TP);
+   bool b = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+   double risk = GlobalVariableCheck(gv) ? GlobalVariableGet(gv) : (tp > 0 && InpRR > 0 ? MathAbs(tp - open) / InpRR : 0);
+   if(risk <= 0) return;
+   datetime opened = (datetime)PositionGetInteger(POSITION_TIME);
+   datetime fromBar = opened - opened % 60;          // baren der handelen ble aapnet
+   if(lastClosed < fromBar) return;
+   double hi[], lo[];
+   int n = CopyHigh(InpSymNas, PERIOD_M1, fromBar, lastClosed, hi);
+   if(n <= 0 || CopyLow(InpSymNas, PERIOD_M1, fromBar, lastClosed, lo) != n) return;
+   MqlTick t;
+   if(!SymbolInfoTick(InpSymNas, t) || t.bid <= 0) return;
+   double spread = t.ask - t.bid;
+   double best = b ? hi[ArrayMaximum(hi)] : lo[ArrayMinimum(lo)] + spread;   // short: ask-low som i backtesten
+   double mfeR = b ? (best - open) / risk : (open - best) / risk;
+   if(mfeR < InpTrailStartR) return;
+   int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
+   double tick = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_SIZE);
+   double newSL = NormalizeDouble(b ? open + (mfeR - InpTrailDistR) * risk : open - (mfeR - InpTrailDistR) * risk, dg);
+   if(b ? newSL < sl + tick : (sl > 0 && newSL > sl - tick)) return;          // bare bedre SL
+   // Megleren krever minsteavstand fra prisen; er prisen allerede forbi, la eksisterende SL/TP ta det
+   double stopsLvl = SymbolInfoInteger(InpSymNas, SYMBOL_TRADE_STOPS_LEVEL) * SymbolInfoDouble(InpSymNas, SYMBOL_POINT);
+   if(b ? newSL > t.bid - stopsLvl : newSL < t.ask + stopsLvl) return;
+   if(trade.PositionModify(tk, newSL, tp))
+      PrintFormat("X1R: trailing SL %I64u flyttet til %.2f (beste %.2fR, SL = %+.2fR)", tk, newSL, mfeR, mfeR - InpTrailDistR);
   }
 
 //+------------------------------------------------------------------+

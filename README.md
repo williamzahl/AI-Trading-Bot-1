@@ -68,7 +68,7 @@ Dagsrapport sendes kl. `DAILY_SUMMARY_TIME` (norsk tid, standard 23:00).
 1. Installer en **egen** MT5 for kontoen (egen mappe), f.eks. FTMOs MT5-installer, eller kopier
    MT5-mappen og start med `terminal64.exe /portable`. Én terminal kan bare være logget inn på én
    konto om gangen, så hver konto trenger sin egen terminal.
-2. Logg inn på kontoen (FTMO: login 1515452918, server FTMO-Demo).
+2. Logg inn på kontoen (FTMO: login 1515466555, server FTMO-Demo).
 3. Tools → Options → Expert Advisors: huk av *Allow algorithmic trading* og
    *Allow WebRequest for listed URL*, legg til Render-adressen.
 4. Kopier `mt5/SMT_Render_Bridge.mq5` (v2.00) til `MQL5/Experts`, kompiler, dra den på et

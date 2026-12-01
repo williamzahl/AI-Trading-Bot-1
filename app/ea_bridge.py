@@ -10,7 +10,8 @@ risikovaktene bruker. Svar:
 """
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from app import config, guards, registry, telegram_bot
 from app.db import SessionLocal, get_setting, set_setting
@@ -50,7 +51,7 @@ DEINIT = {
     "3": ("symbol eller tidsramme på chartet ble byttet", True),
     "4": ("chartet med EA-en ble lukket", False),
     "5": ("innstillingene til EA-en ble endret", True),
-    "6": ("MT5 byttet konto eller logget inn på nytt", False),
+    "6": ("MT5 byttet konto eller logget inn på nytt", True),
     "7": ("en ny mal ble lagt på chartet", False),
     "8": ("EA-en klarte ikke å starte", False),
     "9": ("MT5 ble lukket", False),
@@ -118,26 +119,60 @@ def _touch(acc: Account, strat, *, login: str = "", algo: str = "", vps: str = "
         return st, old_algo
 
 
-async def _check_login(acc: Account, strat, login: str) -> bool:
-    """False hvis EA-en kjoerer paa en annen MT5-konto enn kontoen i fila.
+NO_LOGIN_GRACE = 60  # sek uten innlogget konto foer det varsles (et kontobytte gaar fortere)
 
-    Da lagres ingenting fra den (den skal ikke blandes med den ekte EA-en), og varselet
-    sendes hoeyst én gang per 6 timer for samme EA og samme feil konto.
+
+def off_account(eid: str) -> tuple[str, float] | None:
+    """(login, tidspunkt) hvis EA-en nylig meldte seg fra feil eller ingen MT5-konto."""
+    v = get_setting(f"offacct:{eid}") or ""
+    if "|" not in v:
+        return None
+    login, ts = v.split("|", 1)
+    try:
+        return login, float(ts)
+    except ValueError:
+        return None
+
+
+async def _check_login(acc: Account, strat, login: str) -> bool:
+    """False hvis EA-en kjoerer paa en annen MT5-konto enn kontoen i fila, eller paa ingen konto (0).
+
+    Da lagres ingenting fra den (den skal ikke blandes med den ekte EA-en). Varselet er felles for
+    kontoen (én melding selv om flere EA-er bytter samtidig), og sendes én gang per 6 timer for samme
+    feil konto. Ingen innlogget konto varsles først etter NO_LOGIN_GRACE sek, saa et vanlig kontobytte
+    gir bare meldingen om den nye kontoen.
     """
-    if not (acc.login and login and login != acc.login):
+    if not login or not acc.login or (login == acc.login and login != "0"):
         return True
-    names, _ = _who(acc, strat)
-    key = f"login_warn:{_eid(acc, strat)}:{login[:32]}"
+    eid = _eid(acc, strat)
     now = guards.now_utc().timestamp()
+    prev = off_account(eid)
+    first = prev[1] if prev and prev[0] == login and now - prev[1] < 300 else now
+    set_setting(f"offacct:{eid}", f"{login[:32]}|{now:.3f}")
+    set_setting(f"offacct_first:{eid}", str(int(first)))
+    if login == "0" and now - first < NO_LOGIN_GRACE:
+        return False
+    key = f"login_warn:{acc.id}:{login[:32]}"
     last = get_setting(key)
     try:
         recent = last is not None and now - float(last) < 6 * 3600
     except ValueError:
         recent = False
-    if not recent:
-        set_setting(key, str(int(now)))
-        await _tell(f"⚠️ {names}: EA-en med nøkkelen til {acc.name} ({acc.login}) kjører på "
-                    f"MT5-konto {login}. Ingen ordre sendes dit. Sjekk InpKey og InpStrategyId i EA-en.")
+    if recent:
+        return False
+    set_setting(key, str(int(now)))
+    set_setting(f"login_warn_last:{acc.id}", login[:32])
+    names, account_line = _who(acc, None)
+    if login == "0":
+        await _tell("\n".join([f"🔴 OFFLINE · {names}", account_line, "",
+                               "❓ Grunn: MT5 er ikke logget inn på noen konto",
+                               "⛔ Ingen nye handler",
+                               "🛡 Åpne handler har SL/TP hos megleren"]))
+    else:
+        await _tell("\n".join([f"⚠️ FEIL KONTO · {names}", account_line, "",
+                               f"🖥 MT5 er logget inn på konto {login[:32]}",
+                               f"⛔ Ingen nye handler før EA-ene kjører på {acc.login} igjen",
+                               "👉 Logg inn på riktig konto, eller endre login for kontoen i strategies.yaml"]))
     return False
 
 
@@ -148,6 +183,9 @@ async def _went_online(acc: Account, strat, version: str = "", extra: list[str] 
     since = get_setting(f"ea_down_since:{eid}") or ""
     set_setting(f"ea_down:{eid}", "0")
     set_setting(f"ea_online_at:{eid}", str(int(guards.now_utc().timestamp())))
+    last_bad = get_setting(f"login_warn_last:{acc.id}")
+    if last_bad:  # tilbake paa riktig konto: neste kontobytte skal varsles igjen
+        set_setting(f"login_warn:{acc.id}:{last_bad}", "")
     lines = []
     if version:
         lines.append(f"⚙️ EA v{version} kjører")
@@ -250,6 +288,9 @@ async def check_eas() -> None:
             continue
         if get_setting(f"ea_down:{st.id}") != "1":
             _mark_down(st.id, guards.aware(st.last_seen).timestamp())
+            off = off_account(st.id)
+            if off and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS:
+                continue  # EA-en lever, men paa feil/ingen konto: det er alt varslet
             await _tell(_status_msg(acc, strat, False, [
                 f"⏱ Ingen kontakt på {_ago(age)}",
                 "❓ Grunn: Ingen beskjed fra EA-en. Trolig har MT5 eller VPS-en krasjet,",
@@ -330,6 +371,22 @@ async def _reconcile_closed(acc: Account) -> None:
 
 _NO = {"aapne": "åpne", "slaatt": "slått", "utfoert": "utført", "maa": "må", "paa": "på", "naermere": "nærmere",
        "foer": "før", "broet": "brøt", "hoey": "høy", "halvert": "halvert", "kjoep": "kjøp", "KJOEP": "KJØP", "SALG": "SALG"}
+
+
+def _srv_to_oslo(srv: str) -> str:
+    """MT5-servertid (New York + 7 t) -> norsk klokkeslett, f.eks. "01.12 kl. 15:04"."""
+    try:
+        t = datetime.strptime(srv, "%Y.%m.%d %H:%M") - timedelta(hours=7)
+        t = t.replace(tzinfo=ZoneInfo("America/New_York")).astimezone(ZoneInfo("Europe/Oslo"))
+        return t.strftime("%d.%m kl. %H:%M")
+    except ValueError:
+        return srv
+
+
+def _skip_msg(head: str, buy: bool, srv_time: str, why: str) -> str:
+    side = "🟢 KJØP" if buy else "🔴 SALG"
+    return "\n".join([f"⏭ {head}", "", f"{side} · {_srv_to_oslo(srv_time)}",
+                      "🚫 Signalet ble ikke tatt", f"❓ Grunn: {why[:1].upper() + why[1:]}"])
 
 
 def _norsk(text: str) -> str:
@@ -439,7 +496,7 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
                         f"på denne kontoen i strategies.yaml. Den får ikke handle før InpStrategyId er rettet.")
         return "block=ukjent strategi-id for denne noekkelen"
     if not await _check_login(acc, strat, login):
-        return "block=feil MT5-konto for denne noekkelen"
+        return "block=ingen MT5-konto innlogget" if login == "0" else "block=feil MT5-konto for denne noekkelen"
     _, old_algo = _touch(acc, strat, login=login, algo=algo, vps=vps, version=version)
     await _ea_seen(acc, strat, old_algo, algo, conn)
     # Balanse/equity/posisjoner gjelder hele kontoen; alle EA-ene paa kontoen melder det samme
@@ -530,6 +587,9 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
 async def record_event(acc: Account, *, strategy: str, text: str) -> None:
     """Fri tekst fra EA-en (oppstart, hoppet over signal, egen tapsgrense ...) til Telegram."""
     m = re.search(r"v([\d.]+) startet", text)
+    k = re.search(r"startet paa konto (\d+)", text)
+    if m and k and (k.group(1) == "0" or (acc.login and k.group(1) != acc.login)):
+        return  # feil eller ingen konto: heartbeaten sier fra, ingen ONLINE
     if m:
         bars = re.search(r"Leste (\d+)/(\d+) 1M-bars", text)
         extra = [f"📊 Leste {bars.group(1)}/{bars.group(2)} 1M-bars"] if bars else []
@@ -542,6 +602,10 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
         return
     strat = _strat_for(acc, strategy)
     head = tag(strat, acc) if strat else f"[{acc.name}]"
+    sk = re.match(r"Signal (KJOEP|SALG) (\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}) ble ikke tatt: (.*)", text, re.S)
+    if sk:
+        await _tell(_skip_msg(head, sk.group(1) == "KJOEP", sk.group(2), _norsk(sk.group(3))))
+        return
     icon = "📭 " if text.startswith("Ingen") else "⏭ " if text.startswith("Signal hoppet over") else \
         "⚠️ " if text.startswith("Ordre feilet") else "🛑 " if text.startswith("Hard-stopp") else ""
     await _tell(f"{icon}{head} {_norsk(text)}"[:1000])
