@@ -11,6 +11,7 @@
 #   1. x1r   -> ftmo1   (SMT-X1R, FTMO 50k 1515452918)        AKTIV
 #   2. nyod  -> konto2  (NYSE-OD1, Pepperstone 62161676)       AKTIV, alene paa kontoen
 #   3. nyod2 -> ftmo1   (NYSE-OD2, samme EA som nyod, paa FTMO) AKTIV
+#   4. x1r3  -> konto3  (SMT-X1R2, Pepperstone 62161681)    alene paa kontoen
 #
 # Hver EA melder seg med kontoens noekkel (InpKey) + sin strategi-id
 # (InpStrategyId). Render skiller EA-ene paa samme konto med strategi-id-en.
@@ -51,12 +52,20 @@ accounts:
     symbols: {NAS100: NAS100, US500: US500}
     guards: {}                       # EA-en har egen hard-stopp
 
+  konto3:
+    name: Pepperstone 2
+    ea_key_env: EA_KEY_KONTO3        # ny tilfeldig noekkel i Render, lim samme inn i X1R-EA-en paa kontoen
+    login: "62161681"                # PepperstoneUK-Demo
+    day_tz: Europe/Oslo
+    max_open_positions: 1            # bare SMT-X1R paa denne kontoen
+    symbols: {NAS100: NAS100, US500: US500}
+    guards: {}                       # ingen prop-firm-grenser
+
 # ------------------------------------------------------------------
 # PLANLAGT: kontoer som ikke er satt opp ennaa. Vises som egne plasser
 # nederst i /status (i denne rekkefoelgen), til kontoen legges inn over.
 # ------------------------------------------------------------------
-planned:
-  - SMT alene
+planned: []                          # f.eks. [Strategi 4]
 
 # ------------------------------------------------------------------
 # STRATEGIER: hver strategi handler paa én konto.
@@ -107,6 +116,22 @@ strategies:
     rr: 8
     sl_mode: level
     # EA-en paa FTMO: InpKey = verdien av EA_KEY_FTMO1, InpStrategyId = nyod2
+
+  x1r3:
+    name: SMT-X1R2
+    account: konto3                  # samme EA som x1r, alene paa Pepperstone 62161681
+    enabled: true
+    mode: auto
+    magic: 26113001                  # samme magic som paa FTMO er greit: det er en annen konto
+    symbols: [NAS100]
+    entry_events: [entry]
+    risk_pct: 0.5
+    rr: 2.5
+    sl_mode: level
+    max_losses_per_day: 3
+    max_sl_pct: 1.0
+    # EA-en: InpKey = verdien av EA_KEY_KONTO3, InpStrategyId = x1r3,
+    # InpSymNas = NAS100, InpSymSpx = US500
 
 # ------------------------------------------------------------------
 # MAL for strategi 2-4. Fjern # foran linjene og fyll inn.
