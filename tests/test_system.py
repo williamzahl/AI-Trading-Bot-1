@@ -381,9 +381,15 @@ def test_wrong_strategy_id_or_account_warns_once(setup):
     assert sum("InpStrategyId" in m for m in SENT) == 1
     SENT.clear()
     assert hb2(c, "nyod", key="nyod-key", login="1515452918").text.startswith("block=")
-    hb2(c, "nyod", key="nyod-key", login="1515452918")
+    # Den ekte NYSE-OD1 paa Pepperstone og en feilkonfigurert kopi paa FTMO sender om hverandre:
+    # varselet kommer likevel bare én gang, og kopien roter ikke til statusen til den ekte
+    for _ in range(5):
+        hb2(c, "nyod", key="nyod-key", login="62161676", ver="4.20")
+        hb2(c, "nyod", key="nyod-key", login="1515452918")
     warn = [m for m in SENT if "kjører på MT5-konto 1515452918" in m]
     assert len(warn) == 1 and "NYSE-OD1" in warn[0]
+    with SessionLocal() as s:
+        assert s.get(EAState, "nyod").login == "62161676"
 
 
 def test_same_magic_allowed_on_different_accounts_only():
