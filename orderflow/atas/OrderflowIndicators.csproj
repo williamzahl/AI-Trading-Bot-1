@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Bygger RoundAbsorption og DomLogger til én DLL for ATAS 7/8 (.NET 8).
+    Bygg:  dotnet build -c Release
+    Ligger ATAS et annet sted:  dotnet build -c Release -p:AtasDir="D:\ATAS Platform"
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>OrderflowIndicators</AssemblyName>
+    <RootNamespace>OrderflowIndicators</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Kopier ikke ATAS sine DLL-er ut, ATAS har dem selv -->
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <!-- Finn ATAS automatisk: Program Files (x86) først, så Program Files -->
+  <PropertyGroup Condition="'$(AtasDir)' == '' And Exists('C:\Program Files (x86)\ATAS Platform\ATAS.Indicators.dll')">
+    <AtasDir>C:\Program Files (x86)\ATAS Platform</AtasDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AtasDir)' == '' And Exists('C:\Program Files\ATAS Platform\ATAS.Indicators.dll')">
+    <AtasDir>C:\Program Files\ATAS Platform</AtasDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AtasDir)' == ''">
+    <AtasDir>C:\Program Files (x86)\ATAS Platform</AtasDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="ATAS.Indicators" Condition="Exists('$(AtasDir)\ATAS.Indicators.dll')">
+      <HintPath>$(AtasDir)\ATAS.Indicators.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ATAS.DataFeedsCore" Condition="Exists('$(AtasDir)\ATAS.DataFeedsCore.dll')">
+      <HintPath>$(AtasDir)\ATAS.DataFeedsCore.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ATAS.Types" Condition="Exists('$(AtasDir)\ATAS.Types.dll')">
+      <HintPath>$(AtasDir)\ATAS.Types.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="OFT.Attributes" Condition="Exists('$(AtasDir)\OFT.Attributes.dll')">
+      <HintPath>$(AtasDir)\OFT.Attributes.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="OFT.Rendering" Condition="Exists('$(AtasDir)\OFT.Rendering.dll')">
+      <HintPath>$(AtasDir)\OFT.Rendering.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Utils.Common" Condition="Exists('$(AtasDir)\Utils.Common.dll')">
+      <HintPath>$(AtasDir)\Utils.Common.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckAtas" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(AtasDir)\ATAS.Indicators.dll')"
+           Text="Fant ikke ATAS.Indicators.dll i '$(AtasDir)'. Bygg med -p:AtasDir=&quot;mappen der ATAS er installert&quot;." />
+    <Message Importance="high" Text="ATAS-mappe: $(AtasDir)" />
+  </Target>
+
+</Project>
