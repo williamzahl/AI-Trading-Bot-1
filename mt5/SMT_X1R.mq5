@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_X1R.mq5  (v3.00)                                             |
+//| SMT_X1R.mq5  (v3.10)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -19,9 +19,12 @@
 //|    minst 0,25 % av prisen, TP 2,5R, ingen BE, maks 24 t           |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
-//| Risiko: 0,5 % av balansen. Egen hard-stopp som Render-vakten:     |
-//|  ingen nye handler ved 4 % dagstap / 9 % totaltap, lukk alt ved   |
-//|  4,5 % / 9,5 % (FTMO-dag = midnatt Praha-tid).                    |
+//| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
+//|                 InpChallenge = false -> 0,3 % (funded)            |
+//| Felles kontovakt med NYSE-OD (samme konto): ingen nye handler ved |
+//|  4 % dagstap / 9 % totaltap paa equity, lukk ALT ved 4,5 % / 9,5 %|
+//|  (FTMO-dag = midnatt Praha-tid). Stoppflaggene deles mellom EA-ene|
+//|  via globale variabler FTMO_GUARD_*, saa stopper én, stopper begge.|
 //| Render (valgfritt): melder status og handler til Telegram. Handel |
 //| skjer ALLTID her i MT5, ogsaa naar Render er nede.                |
 //|                                                                  |
@@ -29,8 +32,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-X1R"
-#property description "SMT-X1R v3: SMT NAS100/US500 paa 1M, handler selv i MT5 (ingen TradingView). Magic 26113001."
-#property version   "3.01"
+#property description "SMT-X1R v3.10: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
+#property version   "3.10"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -65,7 +68,9 @@ input double InpMinSLPct      = 0.25;   // Min SL-avstand (% av pris)
 input double InpMinSLPts      = 0.0;    // Min SL-avstand (punkter)
 input int    InpMaxLossesDay  = 3;      // Maks tapende handler per dag (0 = av)
 input int    InpMaxHoldMin    = 1440;   // Maks tid i handel (min)
-input double InpRiskPct       = 0.5;    // Risiko per handel (% av balansen)
+input bool   InpChallenge     = true;   // Challenge (fase 1/2) = true, funded = false
+input double InpRiskChallenge = 0.5;    // Risiko per handel i challenge (% av balansen)
+input double InpRiskFunded    = 0.3;    // Risiko per handel naar funded (% av balansen)
 input double InpMaxLot        = 20.0;   // Maks lot
 input double InpMaxSLPctSkip  = 1.0;    // Ekstra: hopp over hvis SL er lenger unna enn % av pris (0 = av)
 input double InpMaxSpreadPts  = 8.0;    // Ekstra: hopp over hvis spread > punkter (0 = av)
@@ -73,7 +78,7 @@ input int    InpMaxSignalAgeSec = 90;   // Bare handle signaler som er ferskere 
 input long   InpMagic         = 26113001; // Magic number (samme som x1r i strategies.yaml)
 input int    InpSlippagePts   = 300;    // Maks slippage (points)
 
-input group "Egen tapsgrense (som Render-vakten)"
+input group "Felles kontovakt (deles med NYSE-OD paa samme konto)"
 input double InpInitialBalance = 50000; // Startbalanse (FTMO 50k)
 input double InpStopDailyPct   = 4.0;   // Ingen nye handler ved dagstap % (0 = av)
 input double InpStopMaxPct     = 9.0;   // Ingen nye handler ved totaltap % (0 = av)
@@ -96,7 +101,8 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.01";
+const string VER = "3.10";
+double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 bool IsNA(const double x) { return x == NA; }
 
@@ -579,15 +585,21 @@ int OnInit()
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(InpSlippagePts);
    long login = AccountInfoInteger(ACCOUNT_LOGIN);
-   GV_HALTMAX = "X1R_haltmax_" + IntegerToString(login);
-   GV_HALTDAY = "X1R_haltday_" + IntegerToString(login);
-   if(InpClearMaxHalt && GlobalVariableCheck(GV_HALTMAX)) { GlobalVariableDel(GV_HALTMAX); Print("X1R: kontostopp opphevet."); }
+   // Felles stoppflagg for alle EA-ene paa kontoen (samme navn i NYSE_OpeningDrive.mq5)
+   GV_HALTMAX = "FTMO_GUARD_haltmax_" + IntegerToString(login);
+   GV_HALTDAY = "FTMO_GUARD_haltday_" + IntegerToString(login);
+   // Flytt gamle X1R-flagg (v3.01) over til de felles navnene
+   string oldMax = "X1R_haltmax_" + IntegerToString(login), oldDay = "X1R_haltday_" + IntegerToString(login);
+   if(GlobalVariableCheck(oldMax)) { GlobalVariableSet(GV_HALTMAX, GlobalVariableGet(oldMax)); GlobalVariableDel(oldMax); }
+   if(GlobalVariableCheck(oldDay)) { GlobalVariableSet(GV_HALTDAY, GlobalVariableGet(oldDay)); GlobalVariableDel(oldDay); }
+   if(InpClearMaxHalt && GlobalVariableCheck(GV_HALTMAX)) { GlobalVariableDel(GV_HALTMAX); Print("X1R: kontostopp opphevet (gjelder begge EA-ene)."); }
    g_fn.Reset(); g_fs.Reset(); g_eng.Reset();
    g_eng.nTick = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_SIZE);
    g_eng.sTick = SymbolInfoDouble(InpSymSpx, SYMBOL_TRADE_TICK_SIZE);
    g_warm = false; g_lastEngT = 0;
    EventSetMillisecondTimer(250);
-   PrintFormat("X1R v%s startet. %s mot %s, risiko %.2f %%, RR %.2f, magic %I64d.", VER, InpSymNas, InpSymSpx, InpRiskPct, InpRR, InpMagic);
+   PrintFormat("X1R v%s startet. %s mot %s, %s: risiko %.2f %%, RR %.2f, magic %I64d.", VER, InpSymNas, InpSymSpx,
+               InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpRR, InpMagic);
    if(StringLen(InpKey) == 0) Print("X1R: InpKey er tom. EA-en handler, men melder ingenting til Render/Telegram.");
    return(INIT_SUCCEEDED);
   }
@@ -658,8 +670,9 @@ void Pump()
         }
       Feed(nr, sr, false);
       g_warm = true;
-      string msg = StringFormat("X1R v%s startet paa konto %d. Leste %d/%d 1M-bars, siste %s. Handler %s.",
-                                VER, AccountInfoInteger(ACCOUNT_LOGIN), a, b, TimeToString(g_lastEngT, TIME_DATE | TIME_MINUTES), InpSymNas);
+      string msg = StringFormat("X1R v%s startet paa konto %d. Leste %d/%d 1M-bars, siste %s. Handler %s. Modus %s, risiko %.2f %%.",
+                                VER, AccountInfoInteger(ACCOUNT_LOGIN), a, b, TimeToString(g_lastEngT, TIME_DATE | TIME_MINUTES), InpSymNas,
+                                InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct());
       Print(msg);
       Notify(msg);
       return;
@@ -775,7 +788,7 @@ void OnSignal(const Sig &s)
    if(tickValue <= 0) tickValue = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_VALUE);
    if(tickSize <= 0 || tickValue <= 0) { Skip(s, "mangler tickverdi for " + InpSymNas); return; }
    double lossPerLot = risk / tickSize * tickValue;
-   double riskUsd = AccountInfoDouble(ACCOUNT_BALANCE) * InpRiskPct / 100.0;
+   double riskUsd = AccountInfoDouble(ACCOUNT_BALANCE) * RiskPct() / 100.0;
    double lot = MathMin(riskUsd / lossPerLot, InpMaxLot);
    double marginPerLot = 0;
    if(OrderCalcMargin(b ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, InpSymNas, 1.0, entry, marginPerLot) && marginPerLot > 0)
