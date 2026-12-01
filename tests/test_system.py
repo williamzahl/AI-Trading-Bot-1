@@ -469,7 +469,7 @@ def test_status_outcomes_in_italics_and_no_loss_text_without_trades(setup):
     txt = telegram_bot.status_text()
     assert "🟢 NY-OD-2: 0 trades\n" in txt and "🟢 SMT-EMA-1: 0 trades\n" in txt
     assert "   I dag: 0 trades · 0/3 tap" in txt  # kontoblokken viser tapsgrensen til SMT
-    assert "💵 <b>P/L i dag: +0 $</b>" in txt and "✅ Konto: Åpen" in txt
+    assert "━\n💰 <b>SUM ALLE KONTOER</b>\n💵 <b>P/L i dag: +0 $</b>" in txt and "━\n📊 <b>OVERSIKT I DAG</b>" in txt and "✅ Konto: Åpen" in txt
     # TP, SL og trailing SL i pluss
     for pos, profit, reason in (("A1", 750, "TP"), ("A2", -250, "SL"), ("A3", 375, "SL")):
         c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash",
