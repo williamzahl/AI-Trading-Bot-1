@@ -340,7 +340,7 @@ def overview_text(accounts: list) -> str:
     now = datetime.now(timezone.utc)
     sums = [sum(r[3] for r in pnl_rows(now - timedelta(days=d), now + timedelta(seconds=1)).values())
             for d in (7, 30)]
-    lines += ["", LINE, "💰 <b>SUM ALLE KONTOER</b>", f"💵 <b>P/L i dag: {_money(total, True)} $</b>",
+    lines += ["", LINE, "💰 <b>Sum totalt:</b>", f"💵 <b>P/L i dag: {_money(total, True)} $</b>",
               f"💵 P/L siste 7 dager: {_money(sums[0], True)} $",
               f"💵 P/L siste 30 dager: {_money(sums[1], True)} $",
               "", "🟢 kjører", "⛔ stoppet", "🔴 EA ikke sett"]
