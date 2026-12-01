@@ -40,7 +40,7 @@ def x1r(event="entry", side="BUY", price=21000.0, sl=20950.0, strategy="SMT-X1R"
             "rr": 2.5, "trend_aligned": True, "timeframe": "1"}
 
 
-def poll(c, key="ftmo-key", login="1515452918", balance=50000, equity=None, pos=0):
+def poll(c, key="ftmo-key", login="1515466555", balance=50000, equity=None, pos=0):
     equity = balance if equity is None else equity
     r = c.get("/mt5/next", params={"key": key, "account": login, "algo": "1", "vps": "1",
                                    "balance": balance, "equity": equity, "pos": pos, "ver": "2.00"})
@@ -201,7 +201,7 @@ def test_registry_validation_errors():
 
 def hb(c, balance=50000, equity=None, pos=0, strategy="x1r"):
     equity = balance if equity is None else equity
-    return c.get("/mt5/heartbeat", params={"key": "ftmo-key", "strategy": strategy, "account": "1515452918",
+    return c.get("/mt5/heartbeat", params={"key": "ftmo-key", "strategy": strategy, "account": "1515466555",
                                            "algo": "1", "vps": "1", "balance": balance, "equity": equity,
                                            "pos": pos, "ver": "3.00"})
 
@@ -260,7 +260,7 @@ def test_early_loss_warning_algo_off_and_ea_down(setup):
     assert sum("Dagens tap er" in m for m in SENT) == 1
     hb(c, balance=50000, equity=48400)            # 3.2 %: tre fjerdedeler
     assert any("Dagens tap er 3.20 %" in m for m in SENT)
-    c.get("/mt5/heartbeat", params={"key": "ftmo-key", "strategy": "x1r", "account": "1515452918",
+    c.get("/mt5/heartbeat", params={"key": "ftmo-key", "strategy": "x1r", "account": "1515466555",
                                     "algo": "0", "vps": "1", "balance": 50000, "equity": 48400, "pos": 0})
     assert any("Algo Trading er slått AV i MT5" in m for m in SENT)
     with SessionLocal() as s:
@@ -301,7 +301,7 @@ def test_ea_bye_reason_and_broker_connection(setup, monkeypatch):
     hb(c)
     assert any("🟢 ONLINE" in m and "Var borte i" in m for m in SENT)
     monkeypatch.setattr(config, "CONN_LOST_ALERT_SECONDS", 0)
-    p = {"key": "ftmo-key", "strategy": "x1r", "account": "1515452918", "algo": "1", "vps": "1",
+    p = {"key": "ftmo-key", "strategy": "x1r", "account": "1515466555", "algo": "1", "vps": "1",
          "balance": 50000, "equity": 50000, "pos": 0, "conn": "0"}
     c.get("/mt5/heartbeat", params=p)
     c.get("/mt5/heartbeat", params=p)
@@ -316,7 +316,7 @@ def test_startup_message_becomes_online_once(setup):
     c = setup
     hb(c)
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
-                                 "text": "X1R v3.01 startet paa konto 1515452918. Leste 5999/6000 1M-bars, siste x. Handler US100.cash."})
+                                 "text": "X1R v3.01 startet paa konto 1515466555. Leste 5999/6000 1M-bars, siste x. Handler US100.cash."})
     assert sum("🟢 ONLINE" in m and "Startet på nytt" in m for m in SENT) == 1
     with SessionLocal() as s:
         st = s.get(AccountState, "ftmo1")
@@ -328,7 +328,7 @@ def test_startup_message_becomes_online_once(setup):
     assert sum("Var borte i" in m for m in SENT) == 1
 
 
-def hb2(c, strategy, key="ftmo-key", login="1515452918", **kw):
+def hb2(c, strategy, key="ftmo-key", login="1515466555", **kw):
     params = {"key": key, "strategy": strategy, "account": login, "algo": "1", "vps": "1",
               "balance": 50000, "equity": 50000, "pos": 0, "ver": "x", "conn": "1"} | kw
     return c.get("/mt5/heartbeat", params=params)
@@ -343,7 +343,7 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
     assert hb2(c, "nyod2", ver="4.20").text == "NONE"
     # NYSE-OD alene paa Pepperstone med sin egen noekkel
     assert hb2(c, "nyod", key="nyod-key", login="62161676", ver="4.20").text == "NONE"
-    assert not any("kjører på MT5-konto" in m for m in SENT)
+    assert not any("FEIL KONTO" in m for m in SENT)
     # Handler fra begge EA-ene paa FTMO havner paa riktig strategi
     for strat, pos in (("x1r", "1001"), ("nyod2", "2002")):
         r = c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": strat, "symbol": "US100.cash",
@@ -359,7 +359,7 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
         assert rows["nyod2"].close_profit == -250 and rows["x1r"].closed_at is None
     # /status: én blokk for FTMO med begge EA-ene, egen blokk for Pepperstone
     txt = telegram_bot.status_text()
-    assert txt.count("FTMO 50k</b> · 1515452918") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "NYSE-OD2" in txt and "NYSE-OD1" in txt
+    assert txt.count("FTMO 50k</b> · 1515466555") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "NYSE-OD2" in txt and "NYSE-OD1" in txt
     assert "v3.10" in txt and "v4.20" in txt
     # Bare NYSE-OD2 forsvinner: OFFLINE gjelder bare den
     with SessionLocal() as s:
@@ -368,7 +368,7 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
     SENT.clear()
     aio.run(ea_bridge.check_eas())
     offline = [m for m in SENT if "OFFLINE" in m]
-    assert len(offline) == 1 and "NYSE-OD2" in offline[0] and "FTMO 50k · 1515452918" in offline[0]
+    assert len(offline) == 1 and "NYSE-OD2" in offline[0] and "FTMO 50k · 1515466555" in offline[0]
     SENT.clear()
     hb2(c, "nyod2", ver="4.20")
     assert len(SENT) == 1 and "🟢 ONLINE · NYSE-OD2" in SENT[0] and "Var borte" in SENT[0]
@@ -394,13 +394,13 @@ def test_wrong_strategy_id_or_account_warns_once(setup):
     with SessionLocal() as s:
         assert s.get(EAState, "ftmo1") is None
     SENT.clear()
-    assert hb2(c, "nyod", key="nyod-key", login="1515452918").text.startswith("block=")
+    assert hb2(c, "nyod", key="nyod-key", login="1515466555").text.startswith("block=")
     # Den ekte NYSE-OD1 paa Pepperstone og en feilkonfigurert kopi paa FTMO sender om hverandre:
     # varselet kommer likevel bare én gang, og kopien roter ikke til statusen til den ekte
     for _ in range(5):
         hb2(c, "nyod", key="nyod-key", login="62161676", ver="4.20")
-        hb2(c, "nyod", key="nyod-key", login="1515452918")
-    warn = [m for m in SENT if "kjører på MT5-konto 1515452918" in m]
+        hb2(c, "nyod", key="nyod-key", login="1515466555")
+    warn = [m for m in SENT if "MT5 er logget inn på konto 1515466555" in m]
     assert len(warn) == 1 and "NYSE-OD1" in warn[0]
     with SessionLocal() as s:
         assert s.get(EAState, "nyod").login == "62161676"
@@ -446,3 +446,32 @@ def test_skipped_signal_message_is_formatted(setup):
                                  "text": "Signal SALG 2026.12.01 16:04 ble ikke tatt: 3 tap i dag (maks 3)"})
     m = SENT[-1]
     assert "🔴 SALG · 01.12 kl. 15:04" in m and "❓ Grunn: 3 tap i dag (maks 3)" in m and m.startswith("⏭ ")
+
+
+
+def test_account_switch_gives_one_clear_message(setup):
+    """Begge EA-ene bytter til en annen konto: én FEIL KONTO-melding, ingen ONLINE, ingen falsk OFFLINE."""
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    c = setup
+    hb2(c, "x1r", ver="3.10"); hb2(c, "nyod2", ver="4.20")
+    SENT.clear()
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "6"})
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "6"})
+    for strat in ("x1r", "nyod2"):
+        c.post("/mt5/event", params={"key": "ftmo-key", "strategy": strat,
+                                     "text": "X1R v3.10 startet paa konto 1515452918. Leste 5999/5999 1M-bars, siste x."})
+        assert hb2(c, strat, login="1515452918").text == "block=feil MT5-konto for denne noekkelen"
+    assert len(SENT) == 1 and "FEIL KONTO · SMT-X1R + NYSE-OD2" in SENT[0] and "1515452918" in SENT[0]
+    assert "feil konto (1515452918)" in telegram_bot.status_text()
+    # 10 min senere: EA-vakta sier ikke «ingen kontakt», fordi EA-ene lever paa feil konto
+    with SessionLocal() as s:
+        for e in ("x1r", "nyod2"):
+            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(minutes=10)
+        s.commit()
+    hb2(c, "x1r", login="1515452918"); hb2(c, "nyod2", login="1515452918")
+    asyncio.run(ea_bridge.check_eas())
+    assert len(SENT) == 1
+    # Tilbake paa riktig konto: ONLINE for hver EA
+    hb2(c, "x1r", ver="3.10"); hb2(c, "nyod2", ver="4.20")
+    assert sum("🟢 ONLINE" in m for m in SENT) == 2

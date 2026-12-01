@@ -27,7 +27,7 @@ EA-en `SMT_X1R.mq5` finner SMT-signalene selv i MT5 og handler med en gang. Den 
 
 ## 4. Sjekk at alt virker
 - *Toolbox > Experts* skal vise «X1R v3.01 startet. US100.cash mot US500.cash …», og så «Leste … 1M-bars».
-- Telegram skal få meldingen «X1R v3.01 startet på konto 1515452918».
+- Telegram skal få meldingen «X1R v3.01 startet på konto 1515466555».
 - `/status` i Telegram skal vise **EA v3.01 🟢 VPS Algo PÅ**.
 - Når en handel tas, kommer «✅ TRADE TATT … (EA)» i Telegram, og «TRADE LUKKET» når den lukkes, akkurat som før.
 
