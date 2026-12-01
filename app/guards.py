@@ -277,6 +277,27 @@ def strategy_counts(strat: Strategy, acc: Account) -> tuple[int, int, float]:
     return trades, losses, float(pnl or 0)
 
 
+OUTCOME_ORDER = ("SL", "TP", "tSL", "manuell", "annet")
+
+
+def strategy_outcomes(strat: Strategy, acc: Account) -> dict[str, int]:
+    """Utfall i dag for strategien: {"SL": n, "TP": n, "tSL": n, ...}. tSL = trailing SL i pluss."""
+    _, start, end = day_window(acc)
+    cut = count_from(acc)
+    if cut and cut > aware(start):
+        start = cut
+    out: dict[str, int] = {}
+    with SessionLocal() as s:
+        rows = s.query(Signal.close_reason, Signal.close_profit).filter(
+            Signal.strategy_id == strat.id, Signal.closed_at >= start, Signal.closed_at < end).all()
+    for reason, profit in rows:
+        r = (reason or "").upper()
+        k = ("TP" if r == "TP" else "tSL" if r == "SL" and (profit or 0) > 0 else "SL" if r == "SL"
+             else "manuell" if r == "MANUAL" else "annet")
+        out[k] = out.get(k, 0) + 1
+    return {k: out[k] for k in OUTCOME_ORDER if k in out}
+
+
 def strategy_block(strat: Strategy, acc: Account) -> str | None:
     if not strat.enabled:
         return "strategien er slått av i strategies.yaml"
