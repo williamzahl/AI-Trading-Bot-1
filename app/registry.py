@@ -98,6 +98,7 @@ class Strategy:
 class Registry:
     accounts: dict[str, Account]
     strategies: dict[str, Strategy]
+    planned: tuple = ()  # navn paa kontoer som ikke er satt opp ennaa (vises i /status)
 
     def account(self, account_id: str | None) -> Account | None:
         return self.accounts.get(account_id or "")
@@ -265,7 +266,8 @@ def parse(doc: dict) -> Registry:
         if a.ea_key_env in envs:
             raise RegistryError(f"accounts.{a.id}: ea_key_env {a.ea_key_env} brukes allerede av {envs[a.ea_key_env]}")
         envs[a.ea_key_env] = a.id
-    return Registry(accounts=accounts, strategies=strategies)
+    planned = tuple(str(p) for p in (doc.get("planned") or []))
+    return Registry(accounts=accounts, strategies=strategies, planned=planned)
 
 
 def load(path: str | None = None) -> Registry:

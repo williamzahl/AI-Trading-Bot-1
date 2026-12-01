@@ -216,10 +216,14 @@ def _account_head(acc: registry.Account) -> str:
     return f"🏦 <b>{html.escape(acc.name)}</b>{html.escape(login)}"
 
 
-def _strategy_lines(num: str, strat: registry.Strategy, acc: registry.Account) -> list[str]:
+def _num(n: int) -> str:
+    return NUM[n - 1] if 0 < n <= len(NUM) else f"{n}."
+
+
+def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str]:
     why = guards.strategy_block(strat, acc)
     ea = _ea_for(strat, acc)
-    lines = [f"{num} <b>{html.escape(strat.name)}</b> · magic {strat.magic}",
+    lines = [f"▶️ <b>{html.escape(strat.name)}</b> · magic {strat.magic}",
              "   " + ("✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}"),
              "   " + _ea_status(ea)]
     if ea is not None and getattr(ea, "login", None) and acc.login and ea.login != acc.login:
@@ -230,12 +234,15 @@ def _strategy_lines(num: str, strat: registry.Strategy, acc: registry.Account) -
     return lines
 
 
-def account_block(acc: registry.Account, numbers: dict | None = None) -> str:
-    """Én konto samlet: balanse, grenser og hver strategi (EA) på kontoen."""
+def account_block(acc: registry.Account, n: int | None = None) -> str:
+    """Én konto samlet: nummer, balanse, grenser og hver strategi (EA) på kontoen."""
     st = guards.get_state(acc.id)
     lv = guards.levels(acc, st)
     why = guards.account_block(acc)
-    lines = [_account_head(acc), "", "✅ Konto: åpen for handel" if not why else f"⛔ Konto: {html.escape(why)}"]
+    lines = []
+    if n:
+        lines.append(_num(n))
+    lines += [_account_head(acc), "", "✅ Konto: åpen for handel" if not why else f"⛔ Konto: {html.escape(why)}"]
     if st and st.balance is not None:
         lines += [f"💰 Balanse: {_money(st.balance)} $",
                   f"📈 Equity: {_money(lv.equity)} $",
@@ -253,9 +260,8 @@ def account_block(acc: registry.Account, numbers: dict | None = None) -> str:
     strats = registry.get().strategies_for(acc.id)
     if not strats:
         lines.append("\n<i>Ingen strategier på kontoen</i>")
-    for i, strat in enumerate(strats, 1):
-        n = (numbers or {}).get(strat.id, i)
-        lines += [""] + _strategy_lines(NUM[n - 1] if 0 < n <= len(NUM) else f"{n}.", strat, acc)
+    for strat in strats:
+        lines += [""] + _strategy_lines(strat, acc)
     return "\n".join(lines)
 
 
@@ -263,7 +269,7 @@ def account_text(acc: registry.Account) -> str:
     return account_block(acc)
 
 
-STATUS_SLOTS = 4  # antall plasser i /status; ledige vises som «ikke satt opp»
+STATUS_SLOTS = 4  # antall kontoplasser i /status; ledige vises som «ledig plass»
 
 
 def _light(strat: registry.Strategy, acc: registry.Account) -> str:
@@ -275,46 +281,53 @@ def _light(strat: registry.Strategy, acc: registry.Account) -> str:
     return "🟢" if age is not None and age <= config.EA_STALE_SECONDS else "🔴"
 
 
-def overview_text(pairs: list) -> str:
+def _empty_slots(start: int) -> list[tuple[str, str]]:
+    """[(nummer, navn)] for planlagte og ledige plasser etter de ekte kontoene."""
+    planned = list(registry.get().planned)
+    out = []
+    for i in range(start, max(STATUS_SLOTS, start - 1 + len(planned)) + 1):
+        out.append((_num(i), planned[i - start] if i - start < len(planned) else ""))
+    return out
+
+
+def overview_text(accounts: list) -> str:
+    """Oversikt nummerert per konto, med strategiene på kontoen under."""
     lines = ["📊 <b>OVERSIKT I DAG</b>", ""]
     total = 0.0
-    for i in range(max(STATUS_SLOTS, len(pairs))):
-        num = NUM[i] if i < len(NUM) else f"{i + 1}."
-        if i >= len(pairs):
-            lines += [f"{num} <i>Ledig plass</i>", ""]
-            continue
-        strat, acc = pairs[i]
-        trades, losses, pnl = guards.strategy_counts(strat, acc)
-        total += pnl or 0
-        cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
-        lines += [f"{num} {_light(strat, acc)} <b>{html.escape(strat.name)}</b> · {html.escape(acc.name)}",
-                  f"     {trades} trades · {losses}{cap} tap · {_money(pnl, True)} $", ""]
-    lines.append(f"💵 <b>Sum i dag: {_money(total, True)} $</b>")
-    lines.append("🟢 kjører · 🔴 EA ikke sett · ⛔ stoppet")
+    for n, acc in enumerate(accounts, 1):
+        lines.append(f"{_num(n)} 🏦 <b>{html.escape(acc.name)}</b>")
+        for strat in registry.get().strategies_for(acc.id):
+            trades, losses, pnl = guards.strategy_counts(strat, acc)
+            total += pnl or 0
+            cap = f"/{strat.max_losses_per_day}" if strat.max_losses_per_day else ""
+            lines.append(f"   {_light(strat, acc)} {html.escape(strat.name)}: "
+                         f"{trades} trades · {losses}{cap} tap · {_money(pnl, True)} $")
+        lines.append("")
+    for num, name in _empty_slots(len(accounts) + 1):
+        lines.append(f"{num} <i>{html.escape(name)} · ikke satt opp ennå</i>" if name else f"{num} <i>Ledig plass</i>")
+    lines += ["", f"💵 <b>Sum i dag: {_money(total, True)} $</b>",
+              "🟢 kjører · 🔴 EA ikke sett · ⛔ stoppet"]
     return "\n".join(lines)
 
 
 def status_text(target: str | None = None) -> str:
     reg = registry.get()
+    accounts = list(reg.accounts.values())
     if target:
         strat = reg.strategy(target)
         acc = reg.account(strat.account_id) if strat else reg.account(target)
         if not acc:
             return f"Fant ingen konto eller strategi «{html.escape(target)}». Se /strategier."
-        return account_block(acc)
+        return account_block(acc, accounts.index(acc) + 1)
     head = [f"📋 <b>STATUS</b> · {datetime.now(OSLO).strftime('%d.%m %H:%M')}"]
     if not config.EXECUTION_ENABLED:
         head.append("⛔ EXECUTION_ENABLED er AV i Render: ingen ordre sendes")
     elif guards.is_paused("all"):
         head.append("⛔ ALT ER PAUSET (/resume alle)")
-    # Strategiene nummereres i kontorekkefoelge, saa nummeret er det samme i oversikten og under kontoen
-    pairs = [(s, a) for a in reg.accounts.values() for s in reg.strategies_for(a.id)]
-    numbers = {s.id: i for i, (s, _) in enumerate(pairs, 1)}
-    parts = ["\n".join(head), overview_text(pairs)]
-    parts += [account_block(a, numbers) for a in reg.accounts.values()]
-    for i in range(len(pairs) + 1, STATUS_SLOTS + 1):
-        num = NUM[i - 1] if i <= len(NUM) else f"{i}."
-        parts.append(f"{num} <b>Strategi {i}</b>\n\n<i>Ikke satt opp ennå.</i>")
+    top = "\n".join(head) + "\n\n" + overview_text(accounts)
+    parts = [top] + [account_block(a, n) for n, a in enumerate(accounts, 1)]
+    for num, name in _empty_slots(len(accounts) + 1):
+        parts.append(f"{num}\n<b>{html.escape(name) if name else 'Ledig plass'}</b>\n<i>Ikke satt opp ennå.</i>")
     return f"\n\n{LINE}\n\n".join(parts)
 
 

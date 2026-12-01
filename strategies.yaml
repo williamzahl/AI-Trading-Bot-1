@@ -52,6 +52,13 @@ accounts:
     guards: {}                       # EA-en har egen hard-stopp
 
 # ------------------------------------------------------------------
+# PLANLAGT: kontoer som ikke er satt opp ennaa. Vises som egne plasser
+# nederst i /status (i denne rekkefoelgen), til kontoen legges inn over.
+# ------------------------------------------------------------------
+planned:
+  - SMT alene
+
+# ------------------------------------------------------------------
 # STRATEGIER: hver strategi handler paa én konto.
 # match = navnet TradingView sender i "strategy" eller "indicator".
 # magic = unikt tall per strategi (MT5 bruker det til aa skille ordre).

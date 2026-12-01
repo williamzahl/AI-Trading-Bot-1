@@ -359,7 +359,7 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
         assert rows["nyod2"].close_profit == -250 and rows["x1r"].closed_at is None
     # /status: én blokk for FTMO med begge EA-ene, egen blokk for Pepperstone
     txt = telegram_bot.status_text()
-    assert txt.count("FTMO 50k</b>") == 1 and "NYSE-OD2" in txt and "NYSE-OD1" in txt
+    assert txt.count("FTMO 50k</b> · 1515452918") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "SMT alene · ikke satt opp" in txt and "NYSE-OD2" in txt and "NYSE-OD1" in txt
     assert "v3.10" in txt and "v4.20" in txt
     # Bare NYSE-OD2 forsvinner: OFFLINE gjelder bare den
     with SessionLocal() as s:
