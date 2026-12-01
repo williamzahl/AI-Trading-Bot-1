@@ -627,3 +627,23 @@ def test_manual_sl_tp_move_and_manual_close_and_stats(setup):
     txt = telegram_bot.stats_text()
     assert "1 trade · 100 % vunnet" in txt and "1 manuell" in txt and "✋ Grep inn: 1 handel" in txt
     assert "Ingen lukkede handler ennå" in txt   # NYSE-OD
+    assert "<b>1️⃣ SMT-EMA-1</b>\n<b>[FTMO 50k]</b>" in txt and "\n   📅 fra " in txt
+    # /nullstill: handler foer reset telles ikke i /stats
+    from app import guards, registry
+    guards.reset_account(registry.get().account("ftmo1"))
+    txt = telegram_bot.stats_text()
+    assert "<b>1️⃣ SMT-EMA-1</b>\n<b>[FTMO 50k]</b>\n   <i>Ingen lukkede handler ennå</i>" in txt
+
+
+def test_pnl_respects_reset_even_without_account_id(setup):
+    from app import guards, registry
+    from app.db import SessionLocal
+    from app.models import Signal
+    from datetime import datetime, timezone, timedelta
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as s:
+        s.add(Signal(raw={}, strategy_id="x1r", account_id=None, closed_at=now - timedelta(hours=1), close_profit=750.0))
+        s.commit()
+    assert telegram_bot.pnl_rows(now - timedelta(days=7), now)["x1r"][3] == 750.0
+    guards.reset_account(registry.get().account("ftmo1"))
+    assert "x1r" not in telegram_bot.pnl_rows(now - timedelta(days=7), now + timedelta(seconds=1))
