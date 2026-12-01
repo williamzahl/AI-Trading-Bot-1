@@ -40,3 +40,10 @@ EA-en handler som normalt. Meldingene legges i kø og sendes når Render svarer 
 3. Legg `https://smt-webhook-4dgq.onrender.com` til under *Tools > Options > Expert Advisors > Allow WebRequest*.
 4. Fjern EA-en fra chartet og dra den inn igjen. Lim nøkkelen inn i **InpKey** og trykk OK.
 5. `/status` viser nå «NYSE-OD1» med EA-status, og handlene kommer i Telegram.
+
+## Oppdatering v3.20: TP 3R og trailing SL
+- Nytt i v3.20: TP er 3R (før 2,5R). Når handelen har nådd +2R, flytter EA-en SL til 1,5R bak beste pris (først til +0,5R, så videre etter hvert som prisen går). SL flyttes bare i handelens favør. Beste pris måles på lukkede 1M-barer, som i backtesten.
+- Nye innstillinger: **InpTrailStartR** = 2.0 (0 slår av trailing) og **InpTrailDistR** = 1.5.
+- Backtest des. 2021–nov. 2026 (alle signaler, én handel om gangen): +434R og maks DD 29R, mot +310R og 47R med det gamle oppsettet. Siste 12 mnd var omtrent likt (+80R mot +87R). Fordelen er lavere drawdown. Se `backtest/x1r_mgmt/RAPPORT.md` i prosjektmappen.
+- Oppdatering: bytt ut `SMT_X1R.mq5` i *MQL5 > Experts*, trykk F7 og legg EA-en på chartet igjen. **Sjekk at InpRR står på 3.0 under Inputs.** MT5 beholder gamle verdier når du laster EA-en på nytt.
+- En handel som var åpen før oppdateringen, får også trailing. Risikoen regnes da ut fra TP-avstanden, så den blir riktig bare hvis TP-en ble satt med samme RR.

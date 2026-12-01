@@ -84,7 +84,7 @@ strategies:
     symbols: [NAS100]
     entry_events: [entry]            # bare "entry"-varsler blir ordre; exit/flytt-SL er info
     risk_pct: 0.5                    # % av balansen per trade
-    rr: 2.5
+    rr: 3                            # v3.20: TP 3R + trailing fra +2R (i EA-en)
     sl_mode: level                   # SL noeyaktig paa smt_level fra varselet (buffer er alt med)
     max_losses_per_day: 3
     max_sl_pct: 1.0                  # hopp over hvis SL er lenger unna enn 1 %
@@ -126,7 +126,7 @@ strategies:
     symbols: [NAS100]
     entry_events: [entry]
     risk_pct: 0.5
-    rr: 2.5
+    rr: 3
     sl_mode: level
     max_losses_per_day: 3
     max_sl_pct: 1.0

@@ -65,7 +65,7 @@ def test_x1r_entry_routes_to_ftmo_with_symbol_map_and_pct_risk(setup):
     body = poll(c).text
     f = fields(body)
     assert f["symbol"] == "US100.cash" and f["side"] == "BUY"
-    assert f["magic"] == "26113001" and f["rr"] == "2.5" and f["buffer"] == "0"
+    assert f["magic"] == "26113001" and f["rr"] == "3" and f["buffer"] == "0"
     assert float(f["risk_usd"]) == 250.0  # 0.5 % av 50 000
     assert float(f["smt_level"]) == 20950.0
     assert any("[SMT-X1R · FTMO 50k]" in t for t in SENT)

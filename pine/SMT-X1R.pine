@@ -4,7 +4,7 @@ indicator("SMT-X1R", shorttitle="SMT-X1R", overlay=true, max_lines_count=500, ma
 // SMT on 1M candles, pivot 3, min strength 60, both "NAS holds" and "NAS sweeps",
 // no Bollinger filter, trend = NAS100 close vs EMA200 on 1M (with-trend only),
 // entry at the close of the confirming 1M candle, SL = SMT level -/+ 0.25 x 1M ATR,
-// at least 0.25 % of price, TP 2.5R, no break-even, max 3 losing trades per day,
+// at least 0.25 % of price, TP 3R, trailing stop from +2R (1.5R behind the best price), max 3 losing trades per day,
 // risk 0.5 % of the account per trade. Use it on a PEPPERSTONE:NAS100 1-minute chart.
 // Based on the CFD version of the MNQ/MES 1M SMT indicator, built for Pepperstone's feed so
 // the TradingView signal matches the prices in the Pepperstone MT5 account.
@@ -89,12 +89,16 @@ int bbLength = input.int(30, "Bollinger length (1M candles)", minval=2, maxval=5
 float bbMult = input.float(2.5, "Bollinger width (x stdev)", minval=0.5, maxval=5.0, step=0.05, group=GROUP_NYC,
      tooltip="Only used when the Bollinger filter is not Off.")
 string bbMarket = input.string("Off", "Sweep candle must be outside Bollinger on", options=["Off", "S&P (US500)", "NAS100", "Either"], group=GROUP_NYC)
-float nycRR = input.float(2.5, "Take profit (R)", minval=0.5, maxval=10.0, step=0.25, group=GROUP_NYC)
+float nycRR = input.float(3.0, "Take profit (R)", minval=0.5, maxval=10.0, step=0.25, group=GROUP_NYC)
 float nycMinSL = input.float(0.0, "Minimum stop distance (points)", minval=0.0, maxval=500.0, step=1.0, group=GROUP_NYC)
 float nycMinSLPct = input.float(0.25, "Minimum stop distance (% of price)", minval=0.0, maxval=5.0, step=0.01, group=GROUP_NYC,
      tooltip="0.25 % = about 67 points at NAS100 26 700. The larger of this and the points value above is used.")
 float nycBufATR = input.float(0.25, "Stop buffer beyond SMT level (x 1M ATR)", minval=0.0, maxval=5.0, step=0.05, group=GROUP_NYC)
 float nycBeR = input.float(0.0, "Move stop to entry at +R (0 = off)", minval=0.0, maxval=10.0, step=0.25, group=GROUP_NYC)
+float nycTrailStartR = input.float(2.0, "Trailing stop: start at +R (0 = off)", minval=0.0, maxval=10.0, step=0.25, group=GROUP_NYC,
+     tooltip="When the trade has reached this many R (closed 1M candles), the stop follows the best price at the distance below. Backtest Dec 2021-Nov 2026: TP 3R + trail from 2R at 1.5R gave +434R and max DD 29R, against +310R / 47R for TP 2.5R without trailing.")
+float nycTrailDistR = input.float(1.5, "Trailing stop: distance behind best price (R)", minval=0.25, maxval=10.0, step=0.25, group=GROUP_NYC,
+     tooltip="1.5 = when the trade reaches +2R the stop moves to +0.5R, at +2.5R to +1R, and so on. The stop only moves in the trade's favour.")
 int nycMaxLosses = input.int(3, "Max losing trades per day (0 = off)", minval=0, maxval=20, group=GROUP_NYC,
      tooltip="Day = 23:00-23:00 Norway time (22:00 UTC). After this many losses no new X1R trades that day.")
 int nycMaxHoldMin = input.int(1440, "Max time in a trade (minutes)", minval=10, maxval=10000, group=GROUP_NYC)
@@ -1397,7 +1401,8 @@ if canRunEngine
 // X1R trade engine (NAS100 chart only). Same rules as the backtest:
 // entry at the close of the confirming 1M candle (+spread on longs),
 // SL beyond the SMT level + buffer (min distance), TP at nycRR,
-// stop to entry after +nycBeR, one trade at a time, max losing trades per day.
+// stop to entry after +nycBeR, trailing stop from +nycTrailStartR at nycTrailDistR behind the best price,
+// one trade at a time, max losing trades per day.
 // Trades are managed on closed chart candles (use a 1-minute chart).
 //====================================================
 varip bool tOpen = false
@@ -1410,6 +1415,7 @@ varip float tTP = na
 varip float tRisk = na
 varip float tMfe = 0.0
 varip bool tBeDone = false
+varip bool tTrailDone = false
 varip float tRiskUsd = na
 varip float tLots = na
 varip int tDayKey = na
@@ -1467,7 +1473,7 @@ if nycEnabled and chartIsNAS
         else if tBull
             if low <= tSL
                 exitR := (tSL - tEntry) / tRisk
-                exitWhy := tBeDone ? "BE" : "SL"
+                exitWhy := tTrailDone ? "TRAIL" : tBeDone ? "BE" : "SL"
             else if high >= tTP
                 exitR := nycRR
                 exitWhy := "TP"
@@ -1476,7 +1482,7 @@ if nycEnabled and chartIsNAS
         else
             if high + nycSpread >= tSL
                 exitR := (tEntry - tSL) / tRisk
-                exitWhy := tBeDone ? "BE" : "SL"
+                exitWhy := tTrailDone ? "TRAIL" : tBeDone ? "BE" : "SL"
             else if low + nycSpread <= tTP
                 exitR := nycRR
                 exitWhy := "TP"
@@ -1487,6 +1493,13 @@ if nycEnabled and chartIsNAS
             tBeDone := true
             if sendMgmtAlerts and nycLive and tEntryTime > realtimeStart
                 alert(f_nycJson("move_sl_to_entry", tBull, tEntry, tSL, tTP, tRisk, tRiskUsd, tLots, na), alert.freq_all)
+        if na(exitR) and nycTrailStartR > 0 and tMfe >= nycTrailStartR
+            float trailSL = tBull ? tEntry + (tMfe - nycTrailDistR) * tRisk : tEntry - (tMfe - nycTrailDistR) * tRisk
+            if tBull ? trailSL > tSL : trailSL < tSL
+                tSL := trailSL
+                tTrailDone := true
+                if sendMgmtAlerts and nycLive and tEntryTime > realtimeStart
+                    alert(f_nycJson("move_sl_trail", tBull, close, tSL, tTP, tRisk, tRiskUsd, tLots, na), alert.freq_all)
         if not na(exitR)
             tOpen := false
             lastR := exitR
@@ -1544,6 +1557,7 @@ if nycEnabled and chartIsNAS
             tTP := b ? entryFill + nycRR * riskPts : entryFill - nycRR * riskPts
             tMfe := 0.0
             tBeDone := false
+            tTrailDone := false
             tDayKey := sigDayKey
             tRiskUsd := simBalance <= -accountSize * reduceAtPct / 100.0 ? riskReduced : riskNormal
             tLots := usdPerPointPerLot > 0 ? tRiskUsd / (riskPts * usdPerPointPerLot) : na
