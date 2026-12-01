@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| NYSE_OpeningDrive.mq5  (v4)                                      |
+//| NYSE_OpeningDrive.mq5  (v4.20)                                   |
 //| NAS100 premarket-range breakout ved NY cash open, med US500-filter|
 //|                                                                  |
 //| Regler (NY-tid, Pepperstone servertid = NY + 7 t):               |
@@ -14,24 +14,29 @@
 //| 6. SL = motsatt side av rangen (minst InpMinSLPct av prisen).    |
 //| 7. TP = 8R. Ved +2R: legg til 1/2 posisjon, SL på alt til entry. |
 //| 8. Alt lukkes 16:00 NY (22:00 Oslo). Maks én handel per dag.     |
-//| Risiko: InpRiskPct av balanse; halveres når balansen er mer enn   |
-//| InpDDHalvePct under toppen. Ingen nye handler under hard-stopp.   |
+//| Risiko (v4.20): InpChallenge = true -> 1,0 % (fase 1 og 2),       |
+//| false -> 0,6 % (funded). Halveres når balansen er mer enn         |
+//| InpDDHalvePct under toppen.                                       |
+//| Felles kontovakt med SMT-X1R (samme konto): ingen nye handler ved |
+//| 4 % dagstap / 9 % totaltap paa equity, lukk ALT ved 4,5 % / 9,5 % |
+//| (FTMO-dag = midnatt Praha-tid). Stoppflaggene deles via globale   |
+//| variabler FTMO_GUARD_*, saa stopper én EA, stopper begge.         |
 //| v4.1: melder status og handler til Render/Telegram (valgfritt,    |
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NYSE Opening Drive v4"
-#property description "NYSE Opening Drive v4.12: NAS100 breakout ved NY open (15:30) med US500-filter, melder til Telegram. Magic 260930."
-#property version   "4.12"
+#property description "NYSE Opening Drive v4.20: NAS100 breakout ved NY open (15:30) med US500-filter. Challenge-bryter og felles kontovakt med X1R. Magic 260930."
+#property version   "4.20"
 #property strict
 
 #include <Trade/Trade.mqh>
 
-input string InpSymNas        = "NAS100";  // NAS-symbol (handles)
-input string InpSymSpx        = "US500";   // US500-symbol (filter)
-input double InpRiskPct       = 0.6;       // Risiko per handel i % av balanse
+input string InpSymNas        = "US100.cash"; // NAS-symbol (handles). Pepperstone: NAS100
+input string InpSymSpx        = "US500.cash"; // US500-symbol (filter). Pepperstone: US500
+input bool   InpChallenge     = true;      // Challenge (fase 1/2) = true, funded = false
+input double InpRiskChallenge = 1.0;       // Risiko per handel i challenge (% av balansen)
+input double InpRiskFunded    = 0.6;       // Risiko per handel naar funded (% av balansen)
 input double InpDDHalvePct    = 5.0;       // Halver risiko når balansen er så mange % under toppen (0 = av)
-input double InpHardStopPct   = 8.0;       // Ingen nye handler når balansen er så mange % under startbalansen (0 = av)
-input double InpStartBalance  = 0.0;       // Startbalanse for hard-stopp (0 = første balanse EA-en ser)
 input double InpTP_R          = 8.0;       // Take profit i R
 input double InpAddAtR        = 2.0;       // Legg til posisjon ved +R (0 = av)
 input double InpAddSize       = 0.5;       // Størrelse på påfyll (andel av første posisjon)
@@ -49,6 +54,13 @@ input int    InpSlippagePts   = 300;       // Maks slippage (i points, 300 = 3,0
 input string InpBaseUrl       = "https://smt-webhook-4dgq.onrender.com"; // Render-adresse (Telegram)
 input string InpKey           = "";        // EA-nøkkel (EA_KEY_KONTO2 i Render). Tom = ingen melding
 input string InpStrategyId    = "nyod";    // Strategi-id i strategies.yaml
+input group "Felles kontovakt (deles med SMT-X1R paa samme konto)"
+input double InpInitialBalance  = 50000;   // Startbalanse (FTMO 50k)
+input double InpStopDailyPct    = 4.0;     // Ingen nye handler ved dagstap % (0 = av)
+input double InpStopMaxPct      = 9.0;     // Ingen nye handler ved totaltap % (0 = av)
+input double InpFlattenDailyPct = 4.5;     // Lukk ALT ved dagstap % (0 = av)
+input double InpFlattenMaxPct   = 9.5;     // Lukk ALT ved totaltap % (0 = av)
+input bool   InpClearMaxHalt    = false;   // Sett til true én gang for aa oppheve kontostopp (totaltap)
 
 CTrade trade;
 
@@ -63,7 +75,11 @@ ulong    g_ticket1 = 0;
 double   g_entry = 0, g_risk = 0, g_tp = 0, g_lot1 = 0;
 int      g_dir = 0;
 bool     g_added = false;
-string   GV_PEAK, GV_START;
+string   GV_PEAK, GV_HALTMAX, GV_HALTDAY;
+int      g_srvOffset = 0;   // servertid - UTC (sek)
+bool     g_tester = false;
+double   g_dayLossPct = 0, g_totLossPct = 0;
+double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 //+------------------------------------------------------------------+
 int OnInit()
@@ -74,18 +90,23 @@ int OnInit()
    trade.SetDeviationInPoints(InpSlippagePts);
    long login = AccountInfoInteger(ACCOUNT_LOGIN);
    GV_PEAK  = "NYSE_OD_peak_"  + IntegerToString(login);
-   GV_START = "NYSE_OD_start_" + IntegerToString(login);
+   // Felles stoppflagg for alle EA-ene paa kontoen (samme navn i SMT_X1R.mq5)
+   GV_HALTMAX = "FTMO_GUARD_haltmax_" + IntegerToString(login);
+   GV_HALTDAY = "FTMO_GUARD_haltday_" + IntegerToString(login);
+   if(InpClearMaxHalt && GlobalVariableCheck(GV_HALTMAX)) { GlobalVariableDel(GV_HALTMAX); Print("NYSE-OD: kontostopp opphevet (gjelder begge EA-ene)."); }
+   g_tester = (bool)MQLInfoInteger(MQL_TESTER);
+   UpdateSrvOffset();
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    if(!GlobalVariableCheck(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
-   if(!GlobalVariableCheck(GV_START)) GlobalVariableSet(GV_START, InpStartBalance > 0 ? InpStartBalance : bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NYSE-OD v4.12 startet paa konto %I64d. Risiko %.2f %%, NY = server - %d t.", login, InpRiskPct, InpServerMinusNY));
+   Say(StringFormat("NYSE-OD v4.20 startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", login,
+                    InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY));
    return(INIT_SUCCEEDED);
   }
 
 void OnDeinit(const int reason) { EventKillTimer(); SendBye(reason); }
-void OnTimer() { Step(); NetPump(); }
+void OnTimer() { UpdateSrvOffset(); Guard(); Step(); NetPump(); }
 void OnTick()  { Step(); }
 
 //+------------------------------------------------------------------+
@@ -200,10 +221,9 @@ void TryEnter(datetime bt, double nasClose)
 
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double peak = MathMax(GlobalVariableGet(GV_PEAK), bal); GlobalVariableSet(GV_PEAK, peak);
-   double start = GlobalVariableGet(GV_START);
-   if(InpHardStopPct > 0 && bal < start * (1.0 - InpHardStopPct / 100.0))
-     { Say(StringFormat("Hard-stopp: balansen er over %.1f %% under start. Ingen nye handler.", InpHardStopPct)); return; }
-   double riskPct = InpRiskPct;
+   string gb = GuardBlock();
+   if(gb != "") { Say("Ingen NYSE-trade i dag: " + gb); return; }
+   double riskPct = RiskPct();
    if(InpDDHalvePct > 0 && bal < peak * (1.0 - InpDDHalvePct / 100.0))
      {
       riskPct *= 0.5;
@@ -232,7 +252,7 @@ void TryEnter(datetime bt, double nasClose)
    g_entry = e; g_risk = MathAbs(e - sl); g_tp = tp; g_dir = d; g_lot1 = lot; g_added = false;
    GlobalVariableSet("NYSE_OD_risk_" + IntegerToString((long)g_ticket1), g_risk);
    PrintFormat("NYSE-OD: %s %.2f lot @ %.1f SL %.1f TP %.1f (risiko %.2f %%, RS %.1f bp)", d > 0 ? "LONG" : "SHORT", lot, e, sl, tp, riskPct, rs);
-   ReportOpened(g_ticket1, d, e, sl, tp, lot, LotRisk(lot, g_risk), StringFormat("rs_bp=%.1f&risk_pct=%.2f&halved=%d&range_lo=%.1f&range_hi=%.1f", rs, riskPct, riskPct < InpRiskPct ? 1 : 0, g_rL, g_rH));
+   ReportOpened(g_ticket1, d, e, sl, tp, lot, LotRisk(lot, g_risk), StringFormat("rs_bp=%.1f&risk_pct=%.2f&halved=%d&range_lo=%.1f&range_hi=%.1f", rs, riskPct, riskPct < RiskPct() ? 1 : 0, g_rL, g_rH));
   }
 
 double LotFor(double money, double dist)
@@ -264,6 +284,8 @@ void ManagePosition()
    double addLot = MathFloor(g_lot1 * InpAddSize / step) * step;
    g_added = true;
    trade.PositionModify(g_ticket1, be, g_tp);
+   string gb = GuardBlock();
+   if(gb != "") { Say("SL flyttet til entry, men ikke paafyll: " + gb); return; }
    if(addLot >= SymbolInfoDouble(InpSymNas, SYMBOL_VOLUME_MIN))
      {
       bool ok = g_dir > 0 ? trade.Buy(addLot, InpSymNas, 0, be, g_tp, "NYSE-OD add") : trade.Sell(addLot, InpSymNas, 0, be, g_tp, "NYSE-OD add");
@@ -332,6 +354,119 @@ void RecoverPosition()
    Print("NYSE-OD: gjenopprettet åpen posisjon ", first);
   }
 //+------------------------------------------------------------------+
+
+//+------------------------------------------------------------------+
+//| Felles kontovakt (samme regler og flagg som i SMT_X1R.mq5)       |
+//+------------------------------------------------------------------+
+
+datetime MakeTime(int y, int m, int d, int h)
+  {
+   MqlDateTime s; ZeroMemory(s);
+   s.year = y; s.mon = m; s.day = d; s.hour = h;
+   return StructToTime(s);
+  }
+int DowOf(datetime t) { MqlDateTime s; TimeToStruct(t, s); return s.day_of_week; }
+int YearOf(datetime t) { MqlDateTime s; TimeToStruct(t, s); return s.year; }
+datetime NthSunday(int y, int m, int nth, int h)
+  {
+   datetime d = MakeTime(y, m, 1, h);
+   int first = (7 - DowOf(d)) % 7;
+   return d + (first + 7 * (nth - 1)) * 86400;
+  }
+datetime LastSunday(int y, int m, int h)
+  {
+   int nm = m == 12 ? 1 : m + 1, ny = m == 12 ? y + 1 : y;
+   datetime d = MakeTime(ny, nm, 1, h) - 86400;
+   return d - DowOf(d) * 86400;
+  }
+bool USDst(datetime utc) { int y = YearOf(utc); return utc >= NthSunday(y, 3, 2, 7) && utc < NthSunday(y, 11, 1, 6); }
+bool EUDst(datetime utc) { int y = YearOf(utc); return utc >= LastSunday(y, 3, 1) && utc < LastSunday(y, 10, 1); }
+datetime SrvToUTC(datetime srv)
+  {
+   if(g_tester)
+     {
+      datetime nyLocal = srv - InpServerMinusNY * 3600;
+      return nyLocal + (USDst(nyLocal + 5 * 3600) ? 4 : 5) * 3600;
+     }
+   return srv - g_srvOffset;
+  }
+datetime UTCToSrv(datetime utc) { return g_tester ? utc + InpServerMinusNY * 3600 - (USDst(utc) ? 4 : 5) * 3600 : utc + g_srvOffset; }
+datetime PragueDayStartUTC(datetime utc)
+  {
+   int off = (EUDst(utc) ? 2 : 1) * 3600;
+   datetime local = utc + off;
+   return local - local % 86400 - off;
+  }
+void UpdateSrvOffset()
+  {
+   if(g_tester) return;
+   long d = (long)(TimeTradeServer() - TimeGMT());
+   g_srvOffset = (int)(MathRound(d / 900.0) * 900);
+  }
+
+// Balansen ved starten av FTMO-dagen (alle EA-er og manuelle handler teller med)
+double DayStartBalance()
+  {
+   datetime fromSrv = UTCToSrv(PragueDayStartUTC(SrvToUTC(TimeTradeServer())));
+   double closed = 0;
+   if(HistorySelect(fromSrv, TimeTradeServer() + 86400))
+      for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+        {
+         ulong d = HistoryDealGetTicket(i);
+         long ty = HistoryDealGetInteger(d, DEAL_TYPE);
+         if(ty != DEAL_TYPE_BUY && ty != DEAL_TYPE_SELL) continue;
+         closed += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION);
+        }
+   return AccountInfoDouble(ACCOUNT_BALANCE) - closed;
+  }
+
+string GuardBlock()
+  {
+   long pragueDay = (long)(PragueDayStartUTC(SrvToUTC(TimeTradeServer())) / 86400);
+   if(GlobalVariableCheck(GV_HALTMAX)) return StringFormat("kontostopp: totaltap naadde %.1f %% (sett InpClearMaxHalt=true for aa oppheve)", InpStopMaxPct);
+   if(GlobalVariableCheck(GV_HALTDAY) && (long)GlobalVariableGet(GV_HALTDAY) == pragueDay)
+      return StringFormat("dagsstopp: dagstapet naadde %.1f %%", InpStopDailyPct);
+   return "";
+  }
+
+void CloseAllAccount(const string why)
+  {
+   bool any = false;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0) continue;
+      any = true;
+      if(!trade.PositionClose(tk)) Print("NYSE-OD: klarte ikke lukke ", tk, ": ", trade.ResultRetcodeDescription());
+     }
+   static datetime lastMsg = 0;
+   if(any && TimeLocal() - lastMsg > 60) { lastMsg = TimeLocal(); Say("Lukker ALLE posisjoner: " + why); }
+   if(any) g_ticket1 = 0;
+  }
+
+void Guard()
+  {
+   if(InpInitialBalance <= 0) return;
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   double dayStart = DayStartBalance();
+   g_dayLossPct = MathMax(0.0, (dayStart - eq) / InpInitialBalance * 100.0);
+   g_totLossPct = MathMax(0.0, (InpInitialBalance - eq) / InpInitialBalance * 100.0);
+   long pragueDay = (long)(PragueDayStartUTC(SrvToUTC(TimeTradeServer())) / 86400);
+   if(InpStopDailyPct > 0 && g_dayLossPct >= InpStopDailyPct &&
+      !(GlobalVariableCheck(GV_HALTDAY) && (long)GlobalVariableGet(GV_HALTDAY) == pragueDay))
+     {
+      GlobalVariableSet(GV_HALTDAY, (double)pragueDay);
+      Say(StringFormat("Dagsstopp: dagens tap %.2f %% (stopp ved %.1f %%). Ingen nye handler foer i morgen.", g_dayLossPct, InpStopDailyPct));
+     }
+   if(InpStopMaxPct > 0 && g_totLossPct >= InpStopMaxPct && !GlobalVariableCheck(GV_HALTMAX))
+     {
+      GlobalVariableSet(GV_HALTMAX, 1);
+      Say(StringFormat("Kontostopp: totalt tap %.2f %% (stopp ved %.1f %%). Ingen nye handler.", g_totLossPct, InpStopMaxPct));
+     }
+   bool flat = (InpFlattenDailyPct > 0 && g_dayLossPct >= InpFlattenDailyPct) || (InpFlattenMaxPct > 0 && g_totLossPct >= InpFlattenMaxPct);
+   if(flat && PositionsTotal() > 0)
+      CloseAllAccount(StringFormat("felles tapsgrense: dag %.2f %%, totalt %.2f %%", g_dayLossPct, g_totLossPct));
+  }
 
 //+------------------------------------------------------------------+
 //| Render / Telegram (valgfritt). Meldinger legges i kø og sendes   |
@@ -453,7 +588,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.12";
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.20";
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
