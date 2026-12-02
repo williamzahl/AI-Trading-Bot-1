@@ -16,14 +16,25 @@ indicator("SMT-X1R", shorttitle="SMT-X1R", overlay=true, max_lines_count=500, ma
 // Settings
 //====================================================
 string GROUP_TABLE = "X1R table (on/off)"
-string tableModeInput = input.string("Compact (mobile)", "X1R table", options=["Full", "Compact (mobile)", "Off"], group=GROUP_TABLE,
-     tooltip="Quick toggle: tap the indicator name on the chart > Settings (gear), this is the first setting. Compact (mobile) = 8 short rows for the phone (default): period, today, live trade with SL/TP/tSL, last trade and balance. Full = all statistics. Off = hidden.")
+string tableModeInput = input.string("Compact (mobile)", "X1R table", options=["Full", "Compact (mobile)", "Mini (3 rows)", "Off"], group=GROUP_TABLE,
+     tooltip="Quick toggle: tap the indicator name on the chart > Settings (gear), this is the first setting. Compact (mobile) = 8 short rows for the phone (default): period, today, live trade with SL/TP/tSL, last trade and balance. Mini = only status, live trade and P/L (smallest on the phone). Full = all statistics (PC). Off = hidden.")
 string tablePosInput = input.string("Top right", "Table position", options=["Top right", "Top left", "Middle right", "Bottom right", "Bottom left"], group=GROUP_TABLE)
 string tableSizeInput = input.string("Auto", "Table text size", options=["Auto", "Tiny", "Small", "Normal", "Large"], group=GROUP_TABLE,
      tooltip="Auto = Normal. Choose Small or Tiny if the table is too big.")
 int tableGap = input.int(2, "Empty rows above the table", minval=0, maxval=5, group=GROUP_TABLE,
      tooltip="Moves the table down so it does not cover the symbol name at the top of the chart (on the phone too).")
+bool tableAutoTheme = input.bool(true, "Colors follow chart theme (light/dark)", group=GROUP_TABLE,
+     tooltip="Text and background follow the chart colors, so the table is readable on both light and dark charts, on PC and phone.")
+int tableBgTransp = input.int(15, "Table background transparency", minval=0, maxval=90, group=GROUP_TABLE)
+string GROUP_LOOK = "Trade drawings (look)"
+string openLabelSizeInput = input.string("Small", "Open trade label size", options=["Tiny", "Small", "Normal"], group=GROUP_LOOK,
+     tooltip="Small fits the phone. Normal is easier to read on a big PC screen.")
+bool showZones = input.bool(true, "Shade risk (red) and target (green) on the open trade", group=GROUP_LOOK)
+string pastLabelMode = input.string("Small", "Labels on closed trades", options=["Small", "Tiny", "Hide"], group=GROUP_LOOK,
+     tooltip="Hide or shrink the result labels on old trades if the chart gets crowded (on the phone).")
 bool showTradeTable = tableModeInput != "Off"
+color uiText = tableAutoTheme ? chart.fg_color : color.white
+color uiBg = tableAutoTheme ? color.new(chart.bg_color, tableBgTransp) : color.new(#131722, tableBgTransp)
 string GROUP_SYMBOLS = "Symbols"
 string nasSymbolInput = input.symbol("PEPPERSTONE:NAS100", "Nasdaq 100 CFD", group=GROUP_SYMBOLS)
 string spxSymbolInput = input.symbol("PEPPERSTONE:US500", "S&P 500 CFD", group=GROUP_SYMBOLS,
@@ -1546,12 +1557,13 @@ if nycEnabled and chartIsNAS
                     lossDayKey := tDayKey
                     lossDayCount := 1
             color resultColor = exitR > 0.01 ? bullishColor : exitR < -0.01 ? bearishColor : color.gray
-            line.new(tEntryTime, tEntry, time, tEntry, xloc=xloc.bar_time, color=color.new(color.white, 30), width=1)
+            line.new(tEntryTime, tEntry, time, tEntry, xloc=xloc.bar_time, color=color.new(uiText, 30), width=1)
             line.new(tEntryTime, tSL0, time, tSL0, xloc=xloc.bar_time, color=color.new(bearishColor, 30), width=1, style=line.style_dashed)
             line.new(tEntryTime, tTP, time, tTP, xloc=xloc.bar_time, color=color.new(bullishColor, 30), width=1, style=line.style_dashed)
-            label.new(tEntryTime, tSL0, (tBull ? "X1R BUY " : "X1R SELL ") + (exitR >= 0 ? "+" : "") + str.tostring(exitR, "0.0") + "R (" + exitWhy + ")",
-                 xloc=xloc.bar_time, style=tBull ? label.style_label_up : label.style_label_down, size=size.small,
-                 color=color.new(resultColor, 10), textcolor=color.black)
+            if pastLabelMode != "Hide"
+                label.new(tEntryTime, tSL0, (pastLabelMode == "Tiny" ? "" : tBull ? "X1R BUY " : "X1R SELL ") + (exitR >= 0 ? "+" : "") + str.tostring(exitR, "0.0") + "R" + (pastLabelMode == "Tiny" ? "" : " (" + exitWhy + ")"),
+                     xloc=xloc.bar_time, style=tBull ? label.style_label_up : label.style_label_down, size=pastLabelMode == "Tiny" ? size.tiny : size.small,
+                     color=color.new(resultColor, 10), textcolor=color.black)
             if sendMgmtAlerts and nycLive and tEntryTime > realtimeStart
                 alert(f_nycJson("exit_" + exitWhy, tBull, close, tSL, tTP, tRisk, tRiskUsd, tLots, exitR), alert.freq_all)
     // 2) New X1R signals: open one if no trade is running and the day is not stopped.
@@ -1591,20 +1603,31 @@ var line openEntryLine = na
 var line openStopLine = na
 var line openTargetLine = na
 var label openLabel = na
+var linefill openRiskFill = na
+var linefill openTargetFill = na
 if barstate.islast
+    linefill.delete(openRiskFill)
+    linefill.delete(openTargetFill)
     line.delete(openEntryLine)
     line.delete(openStopLine)
     line.delete(openTargetLine)
     label.delete(openLabel)
     if nycEnabled and chartIsNAS and tOpen
         int x2 = math.max(time, tEntryTime + 60000)
-        openEntryLine := line.new(tEntryTime, tEntry, x2, tEntry, xloc=xloc.bar_time, extend=extend.right, color=color.white, width=2)
+        openEntryLine := line.new(tEntryTime, tEntry, x2, tEntry, xloc=xloc.bar_time, extend=extend.right, color=uiText, width=2)
         openStopLine := line.new(tEntryTime, tSL, x2, tSL, xloc=xloc.bar_time, extend=extend.right, color=bearishColor, width=2)
         openTargetLine := line.new(tEntryTime, tTP, x2, tTP, xloc=xloc.bar_time, extend=extend.right, color=bullishColor, width=2)
+        if showZones
+            openRiskFill := linefill.new(openEntryLine, openStopLine, color.new(bearishColor, 85))
+            if not na(tTP)
+                openTargetFill := linefill.new(openEntryLine, openTargetLine, color.new(bullishColor, 85))
+        float openLiveR = tBull ? (close - tEntry) / tRisk : (tEntry - (close + nycSpread)) / tRisk
         openLabel := label.new(tEntryTime, tEntry, (tBull ? "X1R BUY " : "X1R SELL ") + str.tostring(tEntry, format.mintick) +
-             "\nSL " + str.tostring(tSL, format.mintick) + (tBeDone ? " (BE)" : "") + "  TP " + (na(tTP) ? "none" : str.tostring(tTP, format.mintick)) +
-             "\nRisk $" + str.tostring(tRiskUsd, "0") + " = " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot",
-             xloc=xloc.bar_time, style=tBull ? label.style_label_up : label.style_label_down, size=size.normal,
+             "  " + (openLiveR >= 0 ? "+" : "") + str.tostring(openLiveR, "0.00") + "R" +
+             "\n" + (tTrailDone ? "tSL " : tBeDone ? "BE " : "SL ") + str.tostring(tSL, format.mintick) + "  TP " + (na(tTP) ? "none" : str.tostring(tTP, format.mintick)) +
+             (openLabelSizeInput == "Tiny" ? "" : "\nRisk $" + str.tostring(tRiskUsd, "0") + " = " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot"),
+             xloc=xloc.bar_time, style=tBull ? label.style_label_up : label.style_label_down,
+             size=openLabelSizeInput == "Tiny" ? size.tiny : openLabelSizeInput == "Normal" ? size.normal : size.small,
              color=color.new(tBull ? bullishColor : bearishColor, 10), textcolor=color.black)
 // Results table. Mode, position and size are the first settings (tap the indicator name > Settings,
 // also on the TradingView mobile app). Pine Script has no clickable buttons on the chart, so this is
@@ -1617,17 +1640,18 @@ f_money(float v) =>
     (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
 var table nycTable = table.new(f_pos(tablePosInput), 2, 22, border_width=1)
 f_row(int r, string k, string v, color c, string sz) =>
-    table.cell(nycTable, 0, r + tableGap, k, text_color=color.white, text_size=sz, text_halign=text.align_left)
-    table.cell(nycTable, 1, r + tableGap, v, text_color=c, text_size=sz, text_halign=text.align_right)
+    color rowBg = uiBg
+    table.cell(nycTable, 0, r + tableGap, k, text_color=color.new(uiText, 25), bgcolor=rowBg, text_size=sz, text_halign=text.align_left)
+    table.cell(nycTable, 1, r + tableGap, v, text_color=c, bgcolor=rowBg, text_size=sz, text_halign=text.align_right)
 if barstate.islast and showTradeTable
-    bool compact = tableModeInput == "Compact (mobile)"
+    bool mini = tableModeInput == "Mini (3 rows)"
+    bool compact = tableModeInput == "Compact (mobile)" or mini
     string sz = f_size(tableSizeInput, compact)
     table.clear(nycTable, 0, 0, 1, 21)
     if tableGap > 0
         for g = 0 to tableGap - 1
             table.cell(nycTable, 0, g, " ", text_size=f_size(tableSizeInput, false))
-    color hdr = color.new(color.blue, 55)
-    color txt = color.white
+    color txt = uiText
     bool todayStopped = nycMaxLosses > 0 and f_dayKey(timenow) == lossDayKey and lossDayCount >= nycMaxLosses
     string status = not chartIsNAS ? "Put me on a NAS100 chart" : not nycEnabled ? "Off" : tOpen ? "In a trade" : todayStopped ? (compact ? "Trading stopped (" + str.tostring(lossDayCount) + "L)" : "Stopped for today (" + str.tostring(lossDayCount) + " losses)") : compact ? "Wait" : "Waiting for signal"
     float nextRisk = simBalance <= -accountSize * reduceAtPct / 100.0 ? riskReduced : riskNormal
@@ -1676,9 +1700,14 @@ if barstate.islast and showTradeTable
     color lastCol = na(lastR) ? txt : lastR > 0.01 ? bullishColor : lastR < -0.01 ? bearishColor : txt
     string balText = "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.00") + "%)"
     color balCol = liveBal >= accountSize ? bullishColor : bearishColor
-    table.cell(nycTable, 0, tableGap, compact ? "X1R · " + mgmtShort : "X1R (1M SMT) · " + mgmtShort, text_color=txt, bgcolor=hdr, text_size=sz)
-    table.cell(nycTable, 1, tableGap, status, text_color=txt, bgcolor=hdr, text_size=sz)
-    if compact
+    // Header colored by state: green = in a trade, red = stopped for today, blue = waiting.
+    color hdr = tOpen ? color.new(bullishColor, 35) : todayStopped ? color.new(bearishColor, 35) : color.new(color.blue, 45)
+    table.cell(nycTable, 0, tableGap, compact ? "X1R · " + mgmtShort : "X1R (1M SMT) · " + mgmtShort, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
+    table.cell(nycTable, 1, tableGap, status, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
+    if mini
+        f_row(1, tOpen ? "Live" : "Today", tOpen ? f_money(liveUsd) + " · " + (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.00") + "R" : str.tostring(todayN) + " tr · " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R", tOpen ? openNowCol : todayR >= 0 ? txt : bearishColor, sz)
+        f_row(2, "P/L", f_money(wBal) + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.0") + "%)", wBal >= 0 ? bullishColor : bearishColor, sz)
+    else if compact
         string stopTag = tTrailDone ? "tSL " : tBeDone ? "BE " : "SL "
         string pxTP = na(tTP) ? "none" : str.tostring(tTP, format.mintick)
         string lastSide = na(tEntry) ? "" : (tBull ? "BUY " : "SELL ")
