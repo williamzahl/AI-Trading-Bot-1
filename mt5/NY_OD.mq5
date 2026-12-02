@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| NYSE_OpeningDrive.mq5  (v4.30)                                   |
+//| NY_OD.mq5  (v4.31)                                               |
 //| NAS100 premarket-range breakout ved NY cash open, med US500-filter|
 //|                                                                  |
 //| Regler (NY-tid, Pepperstone servertid = NY + 7 t):               |
@@ -28,9 +28,9 @@
 //| v4.1: melder status og handler til Render/Telegram (valgfritt,    |
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
-#property copyright "NYSE Opening Drive v4"
-#property description "NYSE Opening Drive v4.30: NAS100 breakout ved NY open (15:30) med US500-filter. Challenge-bryter og felles kontovakt med X1R. Magic 260930."
-#property version   "4.30"
+#property copyright "NY-OD"
+#property description "NY-OD v4.31 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
+#property version   "4.31"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -91,7 +91,7 @@ double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 int OnInit()
   {
    if(!SymbolSelect(InpSymNas, true) || !SymbolSelect(InpSymSpx, true))
-     { Print("NYSE-OD: finner ikke ", InpSymNas, " eller ", InpSymSpx); return(INIT_PARAMETERS_INCORRECT); }
+     { Print("NY-OD: finner ikke ", InpSymNas, " eller ", InpSymSpx); return(INIT_PARAMETERS_INCORRECT); }
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(InpSlippagePts);
    long login = AccountInfoInteger(ACCOUNT_LOGIN);
@@ -99,14 +99,14 @@ int OnInit()
    // Felles stoppflagg for alle EA-ene paa kontoen (samme navn i SMT_X1R.mq5)
    GV_HALTMAX = "FTMO_GUARD_haltmax_" + IntegerToString(login);
    GV_HALTDAY = "FTMO_GUARD_haltday_" + IntegerToString(login);
-   if(InpClearMaxHalt && GlobalVariableCheck(GV_HALTMAX)) { GlobalVariableDel(GV_HALTMAX); Print("NYSE-OD: kontostopp opphevet (gjelder begge EA-ene)."); }
+   if(InpClearMaxHalt && GlobalVariableCheck(GV_HALTMAX)) { GlobalVariableDel(GV_HALTMAX); Print("NY-OD: kontostopp opphevet (gjelder begge EA-ene)."); }
    g_tester = (bool)MQLInfoInteger(MQL_TESTER);
    UpdateSrvOffset();
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    if(!GlobalVariableCheck(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NYSE-OD v4.30 startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", login,
+   Say(StringFormat("NY-OD v4.31 startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", login,
                     InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY));
    return(INIT_SUCCEEDED);
   }
@@ -178,7 +178,7 @@ void OnClosedBar(datetime bt)
       if(m != openMin) { if(m > openMin) g_state = 3; return; }
       datetime a = SrvAtNYMin(bt, openMin - InpRangeMin), b = SrvAtNYMin(bt, openMin);
       if(!RangeOf(InpSymNas, a, b, g_rH, g_rL, g_n0) || !RangeOf(InpSymSpx, a, b, g_sH, g_sL, g_s0))
-        { Say("Ingen NYSE-trade i dag: mangler premarket-data"); g_state = 3; return; }
+        { Say("Ingen NY-OD-trade i dag: mangler premarket-data"); g_state = 3; return; }
       if(PositionsForMagic() > 0) { g_state = 3; return; }
       g_state = 1;
       Log(StringFormat("Range klar: NAS %.1f-%.1f, US500 %.1f-%.1f. Venter paa sweep.", g_rL, g_rH, g_sL, g_sH));
@@ -190,15 +190,15 @@ void OnClosedBar(datetime bt)
 
    if(g_state == 1)
      {
-      if(idx >= InpBreakWindow) { g_state = 3; Say("Ingen NYSE-trade i dag: ingen sweep av range innen vinduet"); return; }
+      if(idx >= InpBreakWindow) { g_state = 3; Say("Ingen NY-OD-trade i dag: ingen sweep av range innen vinduet"); return; }
       bool up = r.high > g_rH, dn = r.low < g_rL;
-      if(up && dn) { g_state = 3; Say("Ingen NYSE-trade i dag: begge sider av range tatt i samme candle"); return; }
+      if(up && dn) { g_state = 3; Say("Ingen NY-OD-trade i dag: begge sider av range tatt i samme candle"); return; }
       if(!up && !dn) return;
       g_side = up ? 1 : -1; g_k = idx; g_state = 2;
      }
    if(g_state == 2)
      {
-      if(idx > g_k + InpConfirmWait) { g_state = 3; Say("Ingen NYSE-trade i dag: ingen close utenfor range"); return; }
+      if(idx > g_k + InpConfirmWait) { g_state = 3; Say("Ingen NY-OD-trade i dag: ingen close utenfor range"); return; }
       bool ok = g_side > 0 ? r.close > g_rH : r.close < g_rL;
       if(!ok) return;
       g_state = 3;
@@ -217,18 +217,18 @@ void TryEnter(datetime bt, double nasClose)
          MqlRates u;
          if(!BarAt(InpSymSpx, SrvAtNYMin(bt, 570 + i), u)) continue;
          if((d > 0 && u.high > g_sH) || (d < 0 && u.low < g_sL))
-           { Say("Ingen NYSE-trade i dag: US500 broet range foer NAS"); return; }
+           { Say("Ingen NY-OD-trade i dag: US500 broet range foer NAS"); return; }
         }
    // regel 2: relativ styrke
    MqlRates s;
-   if(!BarAt(InpSymSpx, bt, s)) { Say("Ingen NYSE-trade i dag: mangler US500-bar"); return; }
+   if(!BarAt(InpSymSpx, bt, s)) { Say("Ingen NY-OD-trade i dag: mangler US500-bar"); return; }
    double rs = d * ((nasClose / g_n0 - 1.0) - (s.close / g_s0 - 1.0)) * 1e4;
-   if(rs <= InpMinRS_bp) { Say(StringFormat("Ingen NYSE-trade i dag: NAS ikke sterk nok mot US500 (%.1f bp)", rs)); return; }
+   if(rs <= InpMinRS_bp) { Say(StringFormat("Ingen NY-OD-trade i dag: NAS ikke sterk nok mot US500 (%.1f bp)", rs)); return; }
 
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double peak = MathMax(GlobalVariableGet(GV_PEAK), bal); GlobalVariableSet(GV_PEAK, peak);
    string gb = GuardBlock();
-   if(gb != "") { Say("Ingen NYSE-trade i dag: " + gb); return; }
+   if(gb != "") { Say("Ingen NY-OD-trade i dag: " + gb); return; }
    double riskPct = RiskPct();
    if(InpDDHalvePct > 0 && bal < peak * (1.0 - InpDDHalvePct / 100.0))
      {
@@ -249,7 +249,7 @@ void TryEnter(datetime bt, double nasClose)
    double tp = e + d * InpTP_R * risk;
    int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
    sl = NormalizeDouble(sl, dg); tp = NormalizeDouble(tp, dg);
-   bool ok = d > 0 ? trade.Buy(lot, InpSymNas, 0, sl, tp, "NYSE-OD") : trade.Sell(lot, InpSymNas, 0, sl, tp, "NYSE-OD");
+   bool ok = d > 0 ? trade.Buy(lot, InpSymNas, 0, sl, tp, "NY-OD") : trade.Sell(lot, InpSymNas, 0, sl, tp, "NY-OD");
    if(!ok) { Say(StringFormat("Ordre feilet: %d %s", trade.ResultRetcode(), trade.ResultComment())); return; }
    g_ticket1 = trade.ResultOrder();
    ulong deal = trade.ResultDeal();
@@ -258,7 +258,7 @@ void TryEnter(datetime bt, double nasClose)
    g_entry = e; g_risk = MathAbs(e - sl); g_tp = tp; g_dir = d; g_lot1 = lot; g_added = false;
    Known(g_ticket1, sl, tp);
    GlobalVariableSet("NYSE_OD_risk_" + IntegerToString((long)g_ticket1), g_risk);
-   PrintFormat("NYSE-OD: %s %.2f lot @ %.1f SL %.1f TP %.1f (risiko %.2f %%, RS %.1f bp)", d > 0 ? "LONG" : "SHORT", lot, e, sl, tp, riskPct, rs);
+   PrintFormat("NY-OD: %s %.2f lot @ %.1f SL %.1f TP %.1f (risiko %.2f %%, RS %.1f bp)", d > 0 ? "LONG" : "SHORT", lot, e, sl, tp, riskPct, rs);
    ReportOpened(g_ticket1, d, e, sl, tp, lot, LotRisk(lot, g_risk), StringFormat("rs_bp=%.1f&risk_pct=%.2f&halved=%d&range_lo=%.1f&range_hi=%.1f", rs, riskPct, riskPct < RiskPct() ? 1 : 0, g_rL, g_rH));
   }
 
@@ -313,7 +313,7 @@ void TrailAll()
       if(EAModify(tk, newSL, tp)) moved = true;
      }
    if(moved)
-      PrintFormat("NYSE-OD: trailing SL flyttet til %.1f (beste %.2fR, SL = %+.2fR)", newSL, mfeR, mfeR - InpTrailDistR);
+      PrintFormat("NY-OD: trailing SL flyttet til %.1f (beste %.2fR, SL = %+.2fR)", newSL, mfeR, mfeR - InpTrailDistR);
   }
 
 void ManagePosition()
@@ -334,8 +334,8 @@ void ManagePosition()
    if(gb != "") { Say("SL flyttet til entry, men ikke paafyll: " + gb); return; }
    if(addLot >= SymbolInfoDouble(InpSymNas, SYMBOL_VOLUME_MIN))
      {
-      bool ok = g_dir > 0 ? trade.Buy(addLot, InpSymNas, 0, be, g_tp, "NYSE-OD add") : trade.Sell(addLot, InpSymNas, 0, be, g_tp, "NYSE-OD add");
-      PrintFormat("NYSE-OD: +%.1fR, påfyll %.2f lot %s, SL til entry %.1f", InpAddAtR, addLot, ok ? "OK" : "FEILET", be);
+      bool ok = g_dir > 0 ? trade.Buy(addLot, InpSymNas, 0, be, g_tp, "NY-OD add") : trade.Sell(addLot, InpSymNas, 0, be, g_tp, "NY-OD add");
+      PrintFormat("NY-OD: +%.1fR, påfyll %.2f lot %s, SL til entry %.1f", InpAddAtR, addLot, ok ? "OK" : "FEILET", be);
       if(ok)
         {
          ulong pid = trade.ResultOrder(), deal = trade.ResultDeal();
@@ -369,7 +369,7 @@ void CloseAll(const string why)
       if(PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != InpSymNas) continue;
       trade.PositionClose(t); any = true;
      }
-   if(any) { Print("NYSE-OD: lukket alt (", why, ")"); g_ticket1 = 0; }
+   if(any) { Print("NY-OD: lukket alt (", why, ")"); g_ticket1 = 0; }
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    if(bal > GlobalVariableGet(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
   }
@@ -398,7 +398,7 @@ void RecoverPosition()
    g_risk = GlobalVariableCheck(k) ? GlobalVariableGet(k) : MathAbs(g_tp - g_entry) / InpTP_R;
    g_added = cnt > 1;
    g_state = 3; g_day = NYDate(TimeTradeServer());
-   Print("NYSE-OD: gjenopprettet åpen posisjon ", first);
+   Print("NY-OD: gjenopprettet åpen posisjon ", first);
   }
 //+------------------------------------------------------------------+
 
@@ -484,7 +484,7 @@ void CloseAllAccount(const string why)
       ulong tk = PositionGetTicket(i);
       if(tk == 0) continue;
       any = true;
-      if(!trade.PositionClose(tk)) Print("NYSE-OD: klarte ikke lukke ", tk, ": ", trade.ResultRetcodeDescription());
+      if(!trade.PositionClose(tk)) Print("NY-OD: klarte ikke lukke ", tk, ": ", trade.ResultRetcodeDescription());
      }
    static datetime lastMsg = 0;
    if(any && TimeLocal() - lastMsg > 60) { lastMsg = TimeLocal(); Say("Lukker ALLE posisjoner: " + why); }
@@ -573,8 +573,8 @@ void Notify(const string text)
    Enqueue(InpBaseUrl + "/mt5/event?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId) + "&text=" + UrlEncode(text));
   }
 
-void Say(const string text) { Print("NYSE-OD: ", text); Notify(text); }   // logg + Telegram
-void Log(const string text) { Print("NYSE-OD: ", text); }                  // bare MT5-loggen
+void Say(const string text) { Print("NY-OD: ", text); Notify(text); }   // logg + Telegram
+void Log(const string text) { Print("NY-OD: ", text); }                  // bare MT5-loggen
 
 // extra: ferdige URL-felt, f.eks. "rs_bp=7.2&risk_pct=0.60"
 void ReportOpened(ulong pos, int dir, double price, double sl, double tp, double lot, double riskUsd, string extra)
@@ -597,7 +597,7 @@ int HttpCall(const string method, const string url, string &body)
       static datetime lastWarn = 0;
       if(TimeLocal() - lastWarn > 600)
         {
-         Print("NYSE-OD: Render svarer ikke (", GetLastError(), "). Handelen fortsetter. Er URL-en lagt til under Tools > Options > Expert Advisors?");
+         Print("NY-OD: Render svarer ikke (", GetLastError(), "). Handelen fortsetter. Er URL-en lagt til under Tools > Options > Expert Advisors?");
          lastWarn = TimeLocal();
         }
       return -1;
@@ -623,7 +623,7 @@ void NetPump()
      {
       int code = HttpCall("POST", g_queue[0], body);
       if(code == -1 || code >= 500) { NetFail(); return; }
-      if(code != 200) Print("NYSE-OD: Render avviste melding (", code, "): ", body);
+      if(code != 200) Print("NY-OD: Render avviste melding (", code, "): ", body);
       QueuePop();
       g_netFails = 0;
      }
@@ -635,7 +635,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.30";
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.31";
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
@@ -679,7 +679,7 @@ void CheckManualMod(ulong pos)
    if(MathAbs(sl - oldSL) <= half && MathAbs(tp - oldTP) <= half) return;   // EA-ens egen endring
    Known(pos, sl, tp);
    int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
-   PrintFormat("NYSE-OD: SL/TP flyttet manuelt paa %I64u: SL %.2f -> %.2f, TP %.2f -> %.2f", pos, oldSL, sl, oldTP, tp);
+   PrintFormat("NY-OD: SL/TP flyttet manuelt paa %I64u: SL %.2f -> %.2f, TP %.2f -> %.2f", pos, oldSL, sl, oldTP, tp);
    if(StringLen(InpKey) == 0) return;
    Enqueue(InpBaseUrl + "/mt5/modified?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId) +
            "&position=" + IntegerToString((long)pos) + "&sl=" + DoubleToString(sl, dg) + "&tp=" + DoubleToString(tp, dg) +

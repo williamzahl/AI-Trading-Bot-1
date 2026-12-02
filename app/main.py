@@ -233,12 +233,12 @@ async def mt5_modified(key: str = Query(...), strategy: str = Query(""), positio
 async def mt5_heartbeat(key: str = Query(...), strategy: str = Query(""), account: str = Query(""),
                         algo: str = Query(""), vps: str = Query(""), balance: str = Query(""),
                         equity: str = Query(""), pos: str = Query(""), ver: str = Query(""),
-                        conn: str = Query(""), mgmt: str = Query("")):
+                        conn: str = Query(""), mgmt: str = Query(""), abc: str = Query("")):
     """Status fra en EA som handler selv. Svar: NONE, cmd=close_all;reason=.. eller block=<grunn>."""
     acc = ea_account(key)
     return await ea_bridge.heartbeat(acc, strategy=strategy, login=account, algo=algo, vps=vps,
                                      balance=balance, equity=equity, positions=pos, version=ver, conn=conn,
-                                     mgmt=mgmt)
+                                     mgmt=mgmt, abc=abc)
 
 
 @app.post("/mt5/bye", response_class=PlainTextResponse)

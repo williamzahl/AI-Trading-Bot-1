@@ -424,10 +424,10 @@ def test_x1r_alone_on_konto3(setup):
                                       "position": "9", "price": 27000, "sl": 27050, "tp": 26875, "lot": 1,
                                       "risk": 250})
     assert r.text.startswith("id=")
-    assert any("3️⃣ SMT-EMA-2 · [Pepperstone 2]" in m for m in SENT)
+    assert any("3️⃣ SMT-EMA-1 · [Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
     assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣\n🏦 <b>Pepperstone 3</b> · 62161682" in txt
-    assert "🟢 SMT-EMA-2: 1 trade · 0/3 tap\n" in txt and "SMT-EMA-2.0" in txt
+    assert "🟢 SMT-EMA-1: 1 trade · 0/3 tap\n" in txt and "SMT-EMA-2: 0 trades" in txt
 
 
 def test_no_account_logged_in_is_silent(setup):
@@ -750,3 +750,23 @@ def test_abc_setup_shown_on_trade(setup):
                                   "setup": "C", "bias": "1", "zone": "0", "lon": "1", "abc": "1", "risk_pct": "0.25"})
     m = [x for x in SENT if "TRADE TATT" in x][0]
     assert "Oppsett: C (SMT-bias + London)" in m
+
+
+def test_status_shows_abc_and_mgmt(setup):
+    c = setup
+    c.get("/mt5/heartbeat", params={"key": "x1r3-key", "strategy": "x1r3", "account": "62161681", "algo": "1",
+                                    "vps": "0", "balance": 50000, "equity": 50000, "pos": 0, "ver": "3.53",
+                                    "mgmt": "trail2", "abc": "1:1.5:1:0.5"})
+    txt = telegram_bot.status_text()
+    assert "🎯 Trailing SL fra +2R, 1,5R bak, TP 3R" in txt
+    assert "⚖️ A/B/C-risiko PÅ: A 0.75 % · B 0.5 % · C 0.25 %" in txt
+    assert "🎯 TP 10R · ½ påfyll og BE ved +2R · trail fra +5R · ut 16:00 NY" in txt
+
+
+def test_no_trade_today_message_is_clean(setup):
+    c = setup
+    SENT.clear()
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2",
+                                 "text": "Ingen NY-OD-trade i dag: ingen sweep av range innen vinduet"})
+    m = [x for x in SENT if "Ingen trade i dag" in x][0]
+    assert m.startswith("1️⃣\n📭 NY-OD-2 · FTMO 50k\n\nIngen trade i dag\nGrunn: ingen sweep av range innen vinduet")

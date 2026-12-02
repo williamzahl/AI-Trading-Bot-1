@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_X1R.mq5  (v3.51)                                             |
+//| SMT_EMA.mq5  (v3.53)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -28,6 +28,8 @@
 //|  - v3.41: bruker faktisk fyllpris (SL/TP og risiko stemmer).     |
 //|  - v3.50: A/B/C-oppsett (SMT-bias 4 t, 1H-sone), valgfri risiko.  |
 //|  - v3.51: London-oekta (02-08 NY) teller som C (SMT-EMA-2.0).     |
+//|  - v3.52: nytt navn SMT-EMA (tidligere SMT-X1R), samme regler.    |
+//|  - v3.53: melder A/B/C av/på til Render (vises i /status).        |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -42,9 +44,9 @@
 //| Oppsett: Tools > Options > Expert Advisors > Allow WebRequest for |
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
-#property copyright "SMT-X1R"
-#property description "SMT-X1R v3.51: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
-#property version   "3.51"
+#property copyright "SMT-EMA"
+#property description "SMT-EMA v3.53 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
+#property version   "3.53"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -64,7 +66,7 @@ input group "Symboler"
 input string InpSymNas        = "US100.cash";  // NAS100-symbol (handles)
 input string InpSymSpx        = "US500.cash";  // US500-symbol (sammenlignes)
 
-input group "SMT-deteksjon (som SMT-X1R.pine)"
+input group "SMT-deteksjon (som SMT-EMA-1.pine)"
 input int    InpPivot         = 3;      // Pivot (1M bars paa hver side)
 input int    InpMajorBars     = 24;     // Major swing: laveste/hoeyeste av siste N bars
 input double InpMinSwingATR   = 1.0;    // Major swing: min bevegelse bort fra nivaaet (x ATR)
@@ -132,7 +134,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.51";
+const string VER = "3.53";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -591,7 +593,7 @@ public:
          datetime utc = SrvToUTC(t);
          bool blocked = InBlock(utc);
          if(InpVerbose)
-            PrintFormat("X1R: SMT %s %s styrke %.0f, sweep %s, trend %d%s", bull ? "bullish" : "bearish",
+            PrintFormat("SMT-EMA: SMT %s %s styrke %.0f, sweep %s, trend %d%s", bull ? "bullish" : "bearish",
                         TimeToString(t, TIME_DATE | TIME_MINUTES), bstr, bnas ? "NAS" : "US500", N.tdir,
                         blocked ? " (blokkert tidsvindu)" : (withTrend ? "" : " (mot trend, ikke handlet)"));
          if(!withTrend || blocked || bstr < InpTradeMinStrength) continue;
@@ -628,7 +630,7 @@ int OnInit()
    g_tester = (bool)MQLInfoInteger(MQL_TESTER);
    if(!SymbolSelect(InpSymNas, true) || !SymbolSelect(InpSymSpx, true))
      {
-      Print("X1R: finner ikke ", InpSymNas, " eller ", InpSymSpx, ". Sjekk symbolnavnene i Market Watch.");
+      Print("SMT-EMA: finner ikke ", InpSymNas, " eller ", InpSymSpx, ". Sjekk symbolnavnene i Market Watch.");
       return(INIT_PARAMETERS_INCORRECT);
      }
    if(StringLen(InpBlockNY) >= 9)
@@ -646,16 +648,16 @@ int OnInit()
    string oldMax = "X1R_haltmax_" + IntegerToString(login), oldDay = "X1R_haltday_" + IntegerToString(login);
    if(GlobalVariableCheck(oldMax)) { GlobalVariableSet(GV_HALTMAX, GlobalVariableGet(oldMax)); GlobalVariableDel(oldMax); }
    if(GlobalVariableCheck(oldDay)) { GlobalVariableSet(GV_HALTDAY, GlobalVariableGet(oldDay)); GlobalVariableDel(oldDay); }
-   if(InpClearMaxHalt && GlobalVariableCheck(GV_HALTMAX)) { GlobalVariableDel(GV_HALTMAX); Print("X1R: kontostopp opphevet (gjelder begge EA-ene)."); }
+   if(InpClearMaxHalt && GlobalVariableCheck(GV_HALTMAX)) { GlobalVariableDel(GV_HALTMAX); Print("SMT-EMA: kontostopp opphevet (gjelder begge EA-ene)."); }
    g_fn.Reset(); g_fs.Reset(); g_eng.Reset();
    g_eng.nTick = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_SIZE);
    g_eng.sTick = SymbolInfoDouble(InpSymSpx, SYMBOL_TRADE_TICK_SIZE);
    g_warm = false; g_lastEngT = 0;
    EventSetMillisecondTimer(250);
-   PrintFormat("X1R v%s startet. %s mot %s, %s: risiko %.2f %%, risikokontroll %s (TP %.1fR, BE %.1fR, trail %.1fR/%.1fR), magic %I64d.",
+   PrintFormat("SMT-EMA v%s startet. %s mot %s, %s: risiko %.2f %%, risikokontroll %s (TP %.1fR, BE %.1fR, trail %.1fR/%.1fR), magic %I64d.",
                VER, InpSymNas, InpSymSpx, InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), g_mgmt, g_rr, g_be,
                g_trStart, g_trDist, InpMagic);
-   if(StringLen(InpKey) == 0) Print("X1R: InpKey er tom. EA-en handler, men melder ingenting til Render/Telegram.");
+   if(StringLen(InpKey) == 0) Print("SMT-EMA: InpKey er tom. EA-en handler, men melder ingenting til Render/Telegram.");
    return(INIT_SUCCEEDED);
   }
 
@@ -723,12 +725,12 @@ void Pump()
       int b = CopyClosed(InpSymSpx, 0, upto, InpWarmupBars, sr);
       if(a < 500 || b < 500)
         {
-         PrintFormat("X1R: venter paa historikk (%s %d bars, %s %d bars)...", InpSymNas, a, InpSymSpx, b);
+         PrintFormat("SMT-EMA: venter paa historikk (%s %d bars, %s %d bars)...", InpSymNas, a, InpSymSpx, b);
          return;
         }
       Feed(nr, sr, false);
       g_warm = true;
-      string msg = StringFormat("X1R v%s startet paa konto %d. Leste %d/%d 1M-bars, siste %s. Handler %s. Modus %s, risiko %.2f %%.",
+      string msg = StringFormat("SMT-EMA v%s startet paa konto %d. Leste %d/%d 1M-bars, siste %s. Handler %s. Modus %s, risiko %.2f %%.",
                                 VER, AccountInfoInteger(ACCOUNT_LOGIN), a, b, TimeToString(g_lastEngT, TIME_DATE | TIME_MINUTES), InpSymNas,
                                 InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct());
       Print(msg);
@@ -845,17 +847,17 @@ void Skip(const Sig &s, const string why)
   {
    string m = StringFormat("Signal %s %s ble ikke tatt: %s", s.bull ? "KJOEP" : "SALG",
                            TimeToString(s.t + 60, TIME_DATE | TIME_MINUTES), why);
-   Print("X1R: ", m);
+   Print("SMT-EMA: ", m);
    Notify(m);
   }
 
 void OnSignal(const Sig &s)
   {
    datetime now = TimeTradeServer();
-   PrintFormat("X1R: SIGNAL %s, candle %s, close %.2f, SMT-nivaa %.2f, styrke %.0f %%, sweep %s",
+   PrintFormat("SMT-EMA: SIGNAL %s, candle %s, close %.2f, SMT-nivaa %.2f, styrke %.0f %%, sweep %s",
                s.bull ? "KJOEP" : "SALG", TimeToString(s.t, TIME_DATE | TIME_MINUTES), s.price, s.level, s.strength, s.nasSw ? "NAS" : "US500");
    if(now - (s.t + 60) > InpMaxSignalAgeSec) { Skip(s, "signalet er for gammelt (EA-en var forsinket)"); return; }
-   if(PositionsForMagic() > 0) { Print("X1R: hopper over, en X1R-handel er allerede aapen."); return; }
+   if(PositionsForMagic() > 0) { Print("SMT-EMA: hopper over, en SMT-EMA-handel er allerede aapen."); return; }
    long dk = DayKey(SrvToUTC(s.t + 60));
    if(InpMaxLossesDay > 0)
      {
@@ -890,18 +892,18 @@ void OnSignal(const Sig &s)
    string setup = SetupClass(s, sBias, sZone, sLon);
    double mult = !InpABC ? 1.0 : setup == "A" ? InpMultA : setup == "C" ? InpMultC : InpMultB;
    double riskUsd = AccountInfoDouble(ACCOUNT_BALANCE) * RiskPct() * mult / 100.0;
-   PrintFormat("X1R: oppsett %s (bias %s, 1H-sone %s, London %s), risiko %.2f %%", setup, sBias ? "ja" : "nei", sZone ? "ja" : "nei", sLon ? "ja" : "nei", RiskPct() * mult);
+   PrintFormat("SMT-EMA: oppsett %s (bias %s, 1H-sone %s, London %s), risiko %.2f %%", setup, sBias ? "ja" : "nei", sZone ? "ja" : "nei", sLon ? "ja" : "nei", RiskPct() * mult);
    double lot = MathMin(riskUsd / lossPerLot, InpMaxLot);
    double marginPerLot = 0;
    if(OrderCalcMargin(b ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, InpSymNas, 1.0, entry, marginPerLot) && marginPerLot > 0)
      {
       double maxByMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE) * 0.9 / marginPerLot;
-      if(lot > maxByMargin) { PrintFormat("X1R: lot kuttet fra %.2f til %.2f pga. margin", lot, maxByMargin); lot = maxByMargin; }
+      if(lot > maxByMargin) { PrintFormat("SMT-EMA: lot kuttet fra %.2f til %.2f pga. margin", lot, maxByMargin); lot = maxByMargin; }
      }
    lot = NormalizeLot(lot);
    if(lot <= 0) { Skip(s, "lot blir mindre enn minste lot"); return; }
 
-   string comment = "SMT-X1R";
+   string comment = "SMT-EMA";
    bool sent = b ? trade.Buy(lot, InpSymNas, 0, sl, tp, comment) : trade.Sell(lot, InpSymNas, 0, sl, tp, comment);
    uint rc = trade.ResultRetcode();
    if(!sent || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED && rc != TRADE_RETCODE_DONE_PARTIAL))
@@ -925,7 +927,7 @@ void OnSignal(const Sig &s)
    if(!GlobalVariableCheck("X1R_SL_" + IntegerToString((long)pos))) Known(pos, sl, tp);
    GlobalVariableSet("X1R_RISK_" + IntegerToString((long)pos), risk);
    double realRisk = lot * risk / tickSize * tickValue;
-   PrintFormat("X1R: %s %.2f lot %s @ %.2f SL %.2f TP %.2f risiko %.0f $ (posisjon %I64u)", b ? "KJOEP" : "SALG", lot, InpSymNas, fill, sl, tp, realRisk, pos);
+   PrintFormat("SMT-EMA: %s %.2f lot %s @ %.2f SL %.2f TP %.2f risiko %.0f $ (posisjon %I64u)", b ? "KJOEP" : "SALG", lot, InpSymNas, fill, sl, tp, realRisk, pos);
    if(StringLen(InpKey) > 0)
      {
       string url = InpBaseUrl + "/mt5/opened?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId) +
@@ -950,7 +952,7 @@ void ManageOpen()
       if(tk == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
       if(now - (datetime)PositionGetInteger(POSITION_TIME) >= InpMaxHoldMin * 60)
         {
-         if(trade.PositionClose(tk)) Print("X1R: lukket ", tk, " (maks tid i handel)");
+         if(trade.PositionClose(tk)) Print("SMT-EMA: lukket ", tk, " (maks tid i handel)");
          continue;
         }
       TrailPosition(tk);
@@ -993,7 +995,7 @@ void TrailPosition(ulong tk)
    double stopsLvl = SymbolInfoInteger(InpSymNas, SYMBOL_TRADE_STOPS_LEVEL) * SymbolInfoDouble(InpSymNas, SYMBOL_POINT);
    if(b ? newSL > t.bid - stopsLvl : newSL < t.ask + stopsLvl) return;
    if(EAModify(tk, newSL, tp))
-      PrintFormat("X1R: %s %I64u: SL flyttet til %.2f (beste %.2fR, SL = %+.2fR)", slR == 0 ? "BE" : "trailing SL", tk, newSL, mfeR, slR);
+      PrintFormat("SMT-EMA: %s %I64u: SL flyttet til %.2f (beste %.2fR, SL = %+.2fR)", slR == 0 ? "BE" : "trailing SL", tk, newSL, mfeR, slR);
   }
 
 //+------------------------------------------------------------------+
@@ -1034,10 +1036,10 @@ void CloseAllAccount(const string why)
       ulong tk = PositionGetTicket(i);
       if(tk == 0) continue;
       any = true;
-      if(!trade.PositionClose(tk)) Print("X1R: klarte ikke lukke ", tk, ": ", trade.ResultRetcodeDescription());
+      if(!trade.PositionClose(tk)) Print("SMT-EMA: klarte ikke lukke ", tk, ": ", trade.ResultRetcodeDescription());
      }
    static datetime lastMsg = 0;
-   if(any && TimeLocal() - lastMsg > 60) { lastMsg = TimeLocal(); Print("X1R: lukker ALLE posisjoner (", why, ")"); Notify("Lukker ALLE posisjoner: " + why); }
+   if(any && TimeLocal() - lastMsg > 60) { lastMsg = TimeLocal(); Print("SMT-EMA: lukker ALLE posisjoner (", why, ")"); Notify("Lukker ALLE posisjoner: " + why); }
   }
 
 void Guard()
@@ -1055,13 +1057,13 @@ void Guard()
      {
       GlobalVariableSet(GV_HALTDAY, (double)pragueDay);
       string m = StringFormat("Dagsstopp: dagens tap %.2f %% (stopp ved %.1f %%). Ingen nye handler foer i morgen.", g_dayLossPct, InpStopDailyPct);
-      Print("X1R: ", m); Notify(m);
+      Print("SMT-EMA: ", m); Notify(m);
      }
    if(InpStopMaxPct > 0 && g_totLossPct >= InpStopMaxPct && !GlobalVariableCheck(GV_HALTMAX))
      {
       GlobalVariableSet(GV_HALTMAX, 1);
       string m = StringFormat("Kontostopp: totalt tap %.2f %% (stopp ved %.1f %%). Ingen nye handler.", g_totLossPct, InpStopMaxPct);
-      Print("X1R: ", m); Notify(m);
+      Print("SMT-EMA: ", m); Notify(m);
      }
    bool flat = (InpFlattenDailyPct > 0 && g_dayLossPct >= InpFlattenDailyPct) || (InpFlattenMaxPct > 0 && g_totLossPct >= InpFlattenMaxPct);
    if(flat && PositionsTotal() > 0)
@@ -1100,7 +1102,7 @@ int Http(const string method, const string url, string &body)
       static datetime lastWarn = 0;
       if(TimeLocal() - lastWarn > 600)
         {
-         Print("X1R: Render svarer ikke (", err, "). Handelen fortsetter. Er URL-en lagt til under Tools > Options > Expert Advisors?");
+         Print("SMT-EMA: Render svarer ikke (", err, "). Handelen fortsetter. Er URL-en lagt til under Tools > Options > Expert Advisors?");
          lastWarn = TimeLocal();
         }
       return -1;
@@ -1154,7 +1156,7 @@ void NetPump()
      {
       int code = Http("POST", g_queue[0], body);
       if(code == -1 || code >= 500) { NetFail(); return; }
-      if(code != 200) Print("X1R: Render avviste melding (", code, "): ", body);
+      if(code != 200) Print("SMT-EMA: Render avviste melding (", code, "): ", body);
       Shift(g_queue);
       g_netFails = 0;
      }
@@ -1166,17 +1168,18 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=" + VER + "&mgmt=" + g_mgmt;
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=" + VER + "&mgmt=" + g_mgmt +
+                "&abc=" + (InpABC ? "1" : "0") + ":" + DoubleToString(InpMultA, 2) + ":" + DoubleToString(InpMultB, 2) + ":" + DoubleToString(InpMultC, 2);
    int code = Http("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
-   if(code != 200) { Print("X1R: Render svarte ", code, ": ", body); return; }
+   if(code != 200) { Print("SMT-EMA: Render svarte ", code, ": ", body); return; }
    if(!InpObeyRender) return;
    if(Field(body, "cmd") == "close_all") { CloseAllAccount("Render: " + Field(body, "reason")); return; }
    string blk = Field(body, "block");
    if(blk != "")
      {
-      if(blk != g_renderBlock) Print("X1R: Render sier ingen nye handler: ", blk);
+      if(blk != g_renderBlock) Print("SMT-EMA: Render sier ingen nye handler: ", blk);
       g_renderBlock = blk; g_renderBlockAt = TimeLocal();
      }
    else g_renderBlock = "";
@@ -1219,7 +1222,7 @@ void CheckManualMod(ulong pos)
    if(MathAbs(sl - oldSL) <= half && MathAbs(tp - oldTP) <= half) return;   // EA-ens egen endring
    Known(pos, sl, tp);
    int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
-   PrintFormat("X1R: SL/TP flyttet manuelt paa %I64u: SL %.2f -> %.2f, TP %.2f -> %.2f", pos, oldSL, sl, oldTP, tp);
+   PrintFormat("SMT-EMA: SL/TP flyttet manuelt paa %I64u: SL %.2f -> %.2f, TP %.2f -> %.2f", pos, oldSL, sl, oldTP, tp);
    if(StringLen(InpKey) == 0) return;
    Enqueue(InpBaseUrl + "/mt5/modified?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId) +
            "&position=" + IntegerToString((long)pos) + "&sl=" + DoubleToString(sl, dg) + "&tp=" + DoubleToString(tp, dg) +
@@ -1254,7 +1257,7 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
    else if(rc == DEAL_REASON_SO) reason = "SO";
    else if(rc == DEAL_REASON_EXPERT) reason = "EA";
    else if(rc == DEAL_REASON_CLIENT || rc == DEAL_REASON_MOBILE || rc == DEAL_REASON_WEB) reason = "MANUAL";
-   PrintFormat("X1R: posisjon %I64d lukket (%s) %.2f $", posId, reason, profit);
+   PrintFormat("SMT-EMA: posisjon %I64d lukket (%s) %.2f $", posId, reason, profit);
    Enqueue(InpBaseUrl + "/mt5/closed?key=" + UrlEncode(InpKey) + "&id=&price=" + DoubleToString(price, dg) +
            "&profit=" + DoubleToString(profit, 2) + "&reason=" + reason + "&position=" + IntegerToString(posId));
   }

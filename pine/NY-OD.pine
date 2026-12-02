@@ -1,0 +1,334 @@
+//@version=6
+indicator("NY-OD", shorttitle="NY-OD", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=200, max_polylines_count=100)
+// NAS100 premarket-range breakout ved NY cash open, med US500-filter. Samme regler som MT5-EA-en NYSE_OpeningDrive.mq5.
+// Bruk på PEPPERSTONE:NAS100, 1-minutt chart.
+// 1. Range = high/low 09:00-09:29 NY (15:00-15:29 Oslo).
+// 2. Første candle som tar range-high/low må komme 09:30 eller 09:31. Begge sider i samme candle = ingen handel.
+// 3. Entry på close av første candle (innen 5 min etter sweep) som lukker utenfor rangen på samme side.
+// 4. Hopp over hvis US500 brøt sin range på samme side før NAS. 5. NAS >= 6 bp sterkere enn US500 siden 09:00.
+// 6. SL motsatt side av range. TP 10R. Ved +2R: +1/2 posisjon og SL på alt til entry.
+//    Fra +5R følger SL 3R bak beste pris (v4.30). Lukk 16:00 NY.
+//    Kun 1 handel per dag (NY-åpningen).
+//    v4.31 (kun visning): navn NY-OD-1/NY-OD-2, tabell som SMT-EMA (PC og mobil), simulert P/L,
+//    SL-spor (BE/trail-trapp), kryss ved utgang og prikket linje entry -> utgang.
+//    Backtest des. 2021-nov. 2026: +296R / maks DD 15R (siste 12 mnd +92R) mot +273R / 15R (+82R) for TP 8R uten trailing.
+
+//==================== Inputs
+string spxSym     = input.symbol("PEPPERSTONE:US500", "US500-symbol")
+int    rangeMin   = input.int(30, "Range-lengde før open (min)", minval=5, maxval=120)
+int    breakWin   = input.int(2, "Sweep innen (min etter 09:30)", minval=1, maxval=15)
+int    confirmW   = input.int(5, "Maks min fra sweep til close utenfor", minval=0, maxval=15)
+bool   skipUS     = input.bool(true, "Hopp over hvis US500 bryter først")
+float  minRS      = input.float(6.0, "Min relativ styrke NAS vs US500 (bp)", step=0.5)
+float  tpR        = input.float(10.0, "TP (R)", step=0.5)
+float  addR       = input.float(2.0, "Påfyll ved +R (0 = av)", step=0.5)
+float  addSize    = input.float(0.5, "Påfyll-størrelse", step=0.25)
+float  trStart    = input.float(5.0, "Trailing SL: start ved +R (0 = av)", step=0.5)
+float  trDist     = input.float(3.0, "Trailing SL: avstand bak beste pris (R)", step=0.5)
+int    exitMin    = input.int(960, "Tidsstopp (min etter midnatt NY)")
+float  minSLPct   = input.float(0.025, "Min SL (% av pris)", step=0.005)
+
+string GROUP_LOOK = "Navn, risiko og utseende"
+string odName     = input.string("NY-OD-2 (FTMO, 1,0 %)", "Strategi", options=["NY-OD-1 (Pepperstone 1, 0,6 %)", "NY-OD-2 (FTMO, 1,0 %)"], group=GROUP_LOOK,
+     tooltip="Samme regler. Bare navnet og risikoen i tabellen endres. NY-OD-1 kjører på Pepperstone 1 med 0,6 %, NY-OD-2 på FTMO med 1,0 %.")
+float  accountSize = input.float(50000.0, "Kontostørrelse ($)", minval=1000.0, group=GROUP_LOOK)
+float  riskOverride = input.float(0.0, "Risiko % (0 = etter strategi over)", minval=0.0, maxval=5.0, step=0.05, group=GROUP_LOOK)
+int    pnlFrom    = input.time(timestamp("01 Sep 2026 00:00 +0000"), "Tell P/L fra", group=GROUP_LOOK)
+bool   showPath   = input.bool(true, "Vis SL-spor og utgangskryss på lukkede handler", group=GROUP_LOOK,
+     tooltip="Trapp fra første SL gjennom BE (+2R) og trailing (fra +5R) til utgangen, og et kryss der handelen lukket. Hold musa over krysset for detaljer.")
+string tableMode  = input.string("Kompakt (mobil)", "Tabell", options=["Full", "Kompakt (mobil)", "Av"], group=GROUP_LOOK)
+string tablePos   = input.string("Oppe til høyre", "Tabellplassering", options=["Oppe til høyre", "Oppe til venstre", "Midt til høyre", "Nede til høyre", "Nede til venstre"], group=GROUP_LOOK)
+string tableSizeI = input.string("Auto", "Tekststørrelse", options=["Auto", "Tiny", "Small", "Normal", "Large"], group=GROUP_LOOK)
+int    tableGap   = input.int(2, "Tomme rader over tabellen", minval=0, maxval=5, group=GROUP_LOOK)
+bool   autoTheme  = input.bool(true, "Farger følger chart-tema (lys/mørk)", group=GROUP_LOOK)
+bool   showTable  = tableMode != "Av"
+string stratName  = str.startswith(odName, "NY-OD-1") ? "NY-OD-1" : "NY-OD-2"
+float  riskPct    = riskOverride > 0 ? riskOverride : stratName == "NY-OD-1" ? 0.6 : 1.0
+float  riskUsd    = accountSize * riskPct / 100.0
+color  uiText     = autoTheme ? chart.fg_color : color.white
+color  uiBg       = autoTheme ? color.new(chart.bg_color, 15) : color.new(#131722, 15)
+color  cWin       = #00E676
+color  cLoss      = #FF1744
+
+string TZ = "America/New_York"
+int openMin = 570
+
+[sH_, sL_, sC_] = request.security(spxSym, timeframe.period, [high, low, close], lookahead=barmerge.lookahead_off)
+
+int m = hour(time, TZ) * 60 + minute(time, TZ)
+int idx = m - openMin
+
+//==================== State
+var float rH = na
+var float rL = na
+var float sH = na
+var float sL = na
+var float n0 = na
+var float s0 = na
+var int   rStart = na
+var int   state = 0          // 0 range, 1 sweep, 2 confirm, 3 ferdig, 4 i handel
+var int   side = 0
+var int   kIdx = -1
+var int   usUp = -1
+var int   usDn = -1
+var string status = "Venter"
+var box   rBox = na
+// trade
+var float eP = na
+var float slP = na
+var float tpP = na
+var float riskP = na
+var bool  added = false
+var int   tDir = 0
+var float stopNow = na
+var float bestR = 0.0
+var bool  trailed = false
+var line  lE = na
+var line  lS = na
+var line  lT = na
+var line  lA = na
+var int   tradeTime = na
+var float slStart = na
+var bool  beDone = false
+var array<int> pathT = array.new<int>()
+var array<float> pathP = array.new<float>()
+var array<float> closedR = array.new<float>()
+var array<int> closedT = array.new<int>()
+var float lastR = na
+var string lastWhy = ""
+
+bool sigLong = false
+bool sigShort = false
+
+// ny range
+if m == openMin - rangeMin
+    rH := high
+    rL := low
+    sH := sH_
+    sL := sL_
+    n0 := close
+    s0 := sC_
+    rStart := time
+    state := 0
+    side := 0
+    kIdx := -1
+    usUp := -1
+    usDn := -1
+    status := "Måler range"
+else if m > openMin - rangeMin and m < openMin and not na(rH) and state == 0
+    rH := math.max(rH, high)
+    rL := math.min(rL, low)
+    sH := math.max(sH, sH_)
+    sL := math.min(sL, sL_)
+
+if m == openMin - 1 and not na(rH)
+    // Boksen = selve rangen 09:00-09:29 NY (15:00-15:29 norsk tid). Prikkede linjer = vinduet for sweep og close utenfor.
+    rBox := box.new(rStart, rH, time + 60000, rL, xloc=xloc.bar_time, border_color=color.new(color.blue, 30), bgcolor=color.new(color.blue, 88))
+    line.new(time + 60000, rH, time + 60000 * (1 + breakWin + confirmW), rH, xloc=xloc.bar_time, color=color.new(color.blue, 40), style=line.style_dotted)
+    line.new(time + 60000, rL, time + 60000 * (1 + breakWin + confirmW), rL, xloc=xloc.bar_time, color=color.new(color.blue, 40), style=line.style_dotted)
+
+if m == openMin and state == 0 and not na(rH)
+    state := 1
+
+if state == 1 or state == 2
+    // US500-brudd (registrer første minutt)
+    if usUp < 0 and sH_ > sH
+        usUp := idx
+    if usDn < 0 and sL_ < sL
+        usDn := idx
+
+if state == 1
+    if idx >= breakWin
+        state := 3
+        status := "Ingen sweep innen " + str.tostring(breakWin) + " min"
+    else
+        bool up = high > rH
+        bool dn = low < rL
+        if up and dn
+            state := 3
+            status := "Begge sider tatt, ingen handel"
+        else if up or dn
+            side := up ? 1 : -1
+            kIdx := idx
+            state := 2
+
+if state == 2
+    if idx > kIdx + confirmW
+        state := 3
+        status := "Ingen close utenfor"
+    else
+        bool ok = side > 0 ? close > rH : close < rL
+        if ok
+            state := 3
+            int usI = side > 0 ? usUp : usDn
+            bool usFirst = usI >= 0 and usI < kIdx
+            float rs = side * ((close / n0 - 1.0) - (sC_ / s0 - 1.0)) * 1e4
+            if skipUS and usFirst
+                status := "Hoppet over: US500 brøt først"
+                label.new(bar_index, side > 0 ? high : low, "US500 først", style=side > 0 ? label.style_label_down : label.style_label_up, color=color.new(color.gray, 20), textcolor=color.white, size=size.tiny)
+            else if rs <= minRS
+                status := "Hoppet over: RS " + str.tostring(rs, "#.0") + " bp"
+                label.new(bar_index, side > 0 ? high : low, "RS " + str.tostring(rs, "#.0"), style=side > 0 ? label.style_label_down : label.style_label_up, color=color.new(color.gray, 20), textcolor=color.white, size=size.tiny)
+            else
+                tDir := side
+                eP := close
+                float sl0 = side > 0 ? rL : rH
+                float minD = close * minSLPct / 100.0
+                slP := side > 0 ? math.min(sl0, close - minD) : math.max(sl0, close + minD)
+                riskP := math.abs(eP - slP)
+                tpP := eP + tDir * tpR * riskP
+                stopNow := slP
+                slStart := slP
+                beDone := false
+                array.clear(pathT)
+                array.clear(pathP)
+                bestR := 0.0
+                trailed := false
+                added := false
+                tradeTime := time
+                state := 4
+                sigLong := side > 0
+                sigShort := side < 0
+                status := (side > 0 ? "LONG" : "SHORT") + " @ " + str.tostring(eP, format.mintick) + "  RS " + str.tostring(rs, "#.0") + " bp"
+                int tEnd = time + (exitMin - m) * 60000
+                lE := line.new(time, eP, tEnd, eP, xloc=xloc.bar_time, color=color.gray, width=1)
+                lS := line.new(time, slP, tEnd, slP, xloc=xloc.bar_time, color=color.red, width=2)
+                lT := line.new(time, tpP, tEnd, tpP, xloc=xloc.bar_time, color=color.green, width=2)
+                if addR > 0
+                    float aP = eP + tDir * addR * riskP
+                    lA := line.new(time, aP, tEnd, aP, xloc=xloc.bar_time, color=color.orange, style=line.style_dashed)
+                label.new(bar_index, side > 0 ? low : high, stratName + (side > 0 ? " LONG" : " SHORT") + "\nSL " + str.tostring(slP, format.mintick) + "\nTP " + str.tostring(tpP, format.mintick), style=side > 0 ? label.style_label_up : label.style_label_down, color=side > 0 ? color.green : color.red, textcolor=color.white, size=size.small)
+                alert("NYSE-OD " + (side > 0 ? "LONG" : "SHORT") + " NAS100 @ " + str.tostring(eP, format.mintick) + " SL " + str.tostring(slP, format.mintick) + " TP " + str.tostring(tpP, format.mintick) + " | påfyll ved " + str.tostring(eP + tDir * addR * riskP, format.mintick), alert.freq_once_per_bar_close)
+
+// handelsoppfølging (estimat på chartdata, uten spread)
+if state == 4 and time > tradeTime
+    float res = na
+    string why = ""
+    float exitPx = na
+    bool hitS = tDir > 0 ? low <= stopNow : high >= stopNow
+    bool hitT = tDir > 0 ? high >= tpP : low <= tpP
+    float addPx = eP + tDir * addR * riskP
+    if hitS
+        float r1 = tDir * (stopNow - eP) / riskP
+        res := r1 + (added ? addSize * tDir * (stopNow - addPx) / riskP : 0.0)
+        why := trailed ? "TRAIL" : beDone ? "BE" : "SL"
+        exitPx := stopNow
+    else if hitT
+        res := tpR + (added ? addSize * (tpR - addR) : 0.0)
+        why := "TP"
+        exitPx := tpP
+    else if m >= exitMin
+        res := tDir * (close - eP) / riskP + (added ? addSize * tDir * (close - addPx) / riskP : 0.0)
+        why := "16:00"
+        exitPx := close
+    if na(res) and addR > 0 and not added and (tDir > 0 ? high >= addPx : low <= addPx)
+        added := true
+        stopNow := eP
+        beDone := true
+        array.push(pathT, time)
+        array.push(pathP, eP)
+        line.set_y1(lS, eP)
+        line.set_y2(lS, eP)
+        label.new(bar_index, addPx, "+½ / SL→BE", style=label.style_label_left, color=color.new(color.orange, 10), textcolor=color.white, size=size.tiny)
+        alert("NYSE-OD: +" + str.tostring(addR) + "R nådd. Legg til ½ og flytt SL til " + str.tostring(eP, format.mintick), alert.freq_once_per_bar_close)
+    if na(res)
+        bestR := math.max(bestR, tDir > 0 ? (high - eP) / riskP : (eP - low) / riskP)
+        if trStart > 0 and bestR >= trStart
+            float tsl = eP + tDir * (bestR - trDist) * riskP
+            if tDir > 0 ? tsl > stopNow : tsl < stopNow
+                if not trailed
+                    label.new(bar_index, tsl, "tSL", style=label.style_label_left, color=color.new(color.purple, 10), textcolor=color.white, size=size.tiny)
+                    alert("NYSE-OD: +" + str.tostring(trStart) + "R nådd. Trailing SL starter på " + str.tostring(tsl, format.mintick), alert.freq_once_per_bar_close)
+                trailed := true
+                stopNow := tsl
+                array.push(pathT, time)
+                array.push(pathP, tsl)
+                line.set_y1(lS, tsl)
+                line.set_y2(lS, tsl)
+    if not na(res)
+        state := 3
+        status := "Ferdig: " + str.tostring(res, "+#.0;-#.0") + "R"
+        label.new(bar_index, exitPx, stratName + " " + str.tostring(res, "+#.0;-#.0") + "R (" + why + ")", style=label.style_label_left, color=res > 0.01 ? color.new(cWin, 10) : res < -0.01 ? color.new(cLoss, 10) : color.gray, textcolor=color.black, size=size.small)
+        array.push(closedR, res)
+        array.push(closedT, tradeTime)
+        lastR := res
+        lastWhy := why
+        if showPath
+            if array.size(pathT) > 0
+                array<chart.point> pts = array.new<chart.point>()
+                array.push(pts, chart.point.from_time(tradeTime, slStart))
+                float lastP = slStart
+                for k = 0 to array.size(pathT) - 1
+                    array.push(pts, chart.point.from_time(array.get(pathT, k), lastP))
+                    lastP := array.get(pathP, k)
+                    array.push(pts, chart.point.from_time(array.get(pathT, k), lastP))
+                array.push(pts, chart.point.from_time(time, lastP))
+                polyline.new(pts, xloc=xloc.bar_time, line_color=res > 0.01 ? cWin : color.orange, line_width=2)
+            line.new(tradeTime, eP, time, exitPx, xloc=xloc.bar_time, color=color.new(uiText, 50), width=1, style=line.style_dotted)
+            label.new(time, exitPx, "", xloc=xloc.bar_time, style=label.style_xcross, size=size.tiny,
+                 color=res > 0.01 ? cWin : res < -0.01 ? cLoss : color.gray,
+                 tooltip=why + " " + str.tostring(exitPx, format.mintick) + " = " + str.tostring(res, "+0.00;-0.00") + "R · " + str.format_time(time, "dd.MM HH:mm", "Europe/Oslo"))
+        line.set_x2(lE, time)
+        line.set_x2(lS, time)
+        line.set_x2(lT, time)
+        if not na(lA)
+            line.set_x2(lA, time)
+
+alertcondition(sigLong, "NYSE-OD Long", "NYSE-OD LONG NAS100")
+alertcondition(sigShort, "NYSE-OD Short", "NYSE-OD SHORT NAS100")
+
+//==================== Tabell (samme oppsett som SMT-EMA: kompakt for mobil, farger etter chart-tema)
+f_pos(string p) =>
+    p == "Oppe til venstre" ? position.top_left : p == "Midt til høyre" ? position.middle_right : p == "Nede til høyre" ? position.bottom_right : p == "Nede til venstre" ? position.bottom_left : position.top_right
+f_sz(string x) =>
+    x == "Tiny" ? size.tiny : x == "Small" ? size.small : x == "Large" ? size.large : size.normal
+f_money(float v) =>
+    (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
+var table tb = table.new(f_pos(tablePos), 2, 20, border_width=1)
+f_row(int r, string k, string v, color c, string sz) =>
+    table.cell(tb, 0, r + tableGap, k, text_color=color.new(uiText, 25), bgcolor=uiBg, text_size=sz, text_halign=text.align_left)
+    table.cell(tb, 1, r + tableGap, v, text_color=c, bgcolor=uiBg, text_size=sz, text_halign=text.align_right)
+if showTable and barstate.islast
+    string sz = f_sz(tableSizeI)
+    bool compact = tableMode == "Kompakt (mobil)"
+    table.clear(tb, 0, 0, 1, 19)
+    if tableGap > 0
+        for g = 0 to tableGap - 1
+            table.cell(tb, 0, g, " ", text_size=sz)
+    // Simulert P/L fra datoen (bare handler som ligger på chartet)
+    float bal = 0.0
+    float peak = 0.0
+    float dd = 0.0
+    int nW = 0
+    int nN = 0
+    int firstT = na
+    int nC = array.size(closedR)
+    if nC > 0
+        for k = 0 to nC - 1
+            if array.get(closedT, k) >= pnlFrom
+                float r = array.get(closedR, k)
+                bal += r * riskUsd
+                peak := math.max(peak, bal)
+                dd := math.max(dd, peak - bal)
+                nN += 1
+                nW += r > 0.01 ? 1 : 0
+                firstT := na(firstT) ? array.get(closedT, k) : firstT
+    float liveR = state == 4 ? tDir * (close - eP) / riskP + (added ? addSize * tDir * (close - (eP + tDir * addR * riskP)) / riskP : 0.0) : na
+    float liveUsd = state == 4 ? liveR * riskUsd : 0.0
+    float liveBal = accountSize + bal + liveUsd
+    float rsNow = na(n0) or na(s0) ? na : ((close / n0 - 1.0) - (sC_ / s0 - 1.0)) * 1e4
+    color hdr = state == 4 ? color.new(cWin, 35) : color.new(color.blue, 45)
+    table.cell(tb, 0, tableGap, stratName + " · TP " + str.tostring(tpR, "#") + "R · tSL " + str.tostring(trStart, "#") + "R/" + str.tostring(trDist, "#") + "R", text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
+    table.cell(tb, 1, tableGap, state == 4 ? "I handel" : compact ? "1/dag" : "Kun 1 handel per dag", text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
+    f_row(1, "I dag", status, uiText, sz)
+    f_row(2, "Range", na(rH) ? "-" : str.tostring(rL, format.mintick) + " – " + str.tostring(rH, format.mintick) + (compact ? "" : " (" + str.tostring(rH - rL, "#.0") + " pt)"), uiText, sz)
+    f_row(3, "NAS vs US500", na(rsNow) ? "-" : str.tostring(rsNow, "+0.0;-0.0") + " bp (min " + str.tostring(minRS, "#.0") + ")", na(rsNow) ? uiText : math.abs(rsNow) > minRS ? cWin : uiText, sz)
+    f_row(4, "Periode", (na(firstT) ? "-" : "fra " + str.format_time(firstT, "dd.MM.yy", "Europe/Oslo")) + " · " + str.tostring(nN) + " tr", uiText, sz)
+    f_row(5, "P/L", f_money(bal) + " · " + (nN > 0 ? str.tostring(100.0 * nW / nN, "0") : "0") + "% vunnet", bal >= 0 ? cWin : cLoss, sz)
+    f_row(6, "Siste", na(lastR) ? "-" : str.tostring(lastR, "+0.0;-0.0") + "R (" + lastWhy + ")", na(lastR) ? uiText : lastR > 0.01 ? cWin : lastR < -0.01 ? cLoss : uiText, sz)
+    f_row(7, "SL / TP", state == 4 ? (trailed ? "tSL " : added ? "BE " : "SL ") + str.tostring(stopNow, format.mintick) + " / " + str.tostring(tpP, format.mintick) : "-", uiText, sz)
+    f_row(8, "Live", state == 4 ? f_money(liveUsd) + " · " + str.tostring(liveR, "+0.00;-0.00") + "R" + (added ? " · +½" : "") : "ingen åpen handel", state == 4 ? (liveR >= 0 ? cWin : cLoss) : uiText, sz)
+    f_row(9, "Balanse", "$" + str.tostring(liveBal, "#,##0") + " (" + str.tostring((liveBal / accountSize - 1) * 100, "+0.0;-0.0") + "%)", liveBal >= accountSize ? cWin : cLoss, sz)
+    if not compact
+        f_row(10, "Risiko", str.tostring(riskPct, "0.0#") + " % = $" + str.tostring(riskUsd, "#,##0") + (na(riskP) ? "" : " · " + str.tostring(riskP, "#.0") + " pt"), uiText, sz)
+        f_row(11, "Maks DD", "$" + str.tostring(dd, "#,##0"), uiText, sz)
