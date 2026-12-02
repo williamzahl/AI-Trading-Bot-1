@@ -1,7 +1,7 @@
 # SMT-EMA-2.0 på konto 4 (Pepperstone 3 · 62161682): steg for steg
 
 Filer:
-- EA: `mt5/SMT_X1R.mq5` (v3.51)
+- EA: `mt5/SMT_EMA.mq5` (v3.52)
 - TradingView: `pine/SMT-EMA-2.0.pine` (viser A/B/C på chartet, handler ikke)
 
 EA-en handler selv i MT5. TradingView er bare for å se signalene. Ikke lag noe alert eller webhook for konto 4.
@@ -16,7 +16,7 @@ EA-en handler selv i MT5. TradingView er bare for å se signalene. Ikke lag noe 
 
 ## 2. MT5 på VPS-en: logg inn og legg inn EA-en
 1. Åpne MT5-terminalen for **Strategi 4** og logg inn på **62161682** (PepperstoneUK-Demo).
-2. *File > Open Data Folder > MQL5 > Experts*. Legg den nye `SMT_X1R.mq5` der (erstatt den gamle hvis den finnes).
+2. *File > Open Data Folder > MQL5 > Experts*. Legg den nye `SMT_EMA.mq5` der (erstatt den gamle hvis den finnes).
 3. Trykk **F4** (MetaEditor), åpne filen og trykk **F7**. Det skal stå *0 errors* og versjon 3.51.
 4. Tilbake i MT5: høyreklikk i *Navigator* og velg *Refresh*.
 5. Sjekk at **NAS100** og **US500** står i Market Watch (Ctrl+M). Mangler de, høyreklikk og velg *Show All*.
@@ -26,7 +26,7 @@ EA-en handler selv i MT5. TradingView er bare for å se signalene. Ikke lag noe 
 
 ## 3. Start EA-en med riktige innstillinger
 1. Åpne et **NAS100**-chart. Tidsrammen spiller ingen rolle.
-2. Dra **SMT_X1R** inn på chartet.
+2. Dra **SMT_EMA** inn på chartet.
 3. Under *Common*: huk av «Allow Algo Trading».
 4. Under *Inputs*, endre bare disse:
 
@@ -49,9 +49,9 @@ EA-en handler selv i MT5. TradingView er bare for å se signalene. Ikke lag noe 
 Risikoen på en 50k-konto blir da A = 375 $, B = 250 $ og C = 125 $.
 
 ## 4. Sjekk at alt virker
-- *Toolbox > Experts* viser «X1R v3.51 startet. NAS100 mot US500 …».
-- Telegram får «X1R v3.51 startet på konto 62161682».
-- `/status` viser **4️⃣ Pepperstone 3** med **SMT-EMA-2.0** og EA v3.51 🟢.
+- *Toolbox > Experts* viser «SMT-EMA v3.52 startet. NAS100 mot US500 …».
+- Telegram får «SMT-EMA v3.52 startet på konto 62161682».
+- `/status` viser **4️⃣ Pepperstone 3** med **SMT-EMA-2.0** og EA v3.52 🟢.
 - Ved hver handel står det for eksempel «Oppsett: A (SMT-bias)» og «Risiko: 0.75 % av balansen» i TRADE TATT-meldingen.
 
 ## 5. TradingView (valgfritt, for å se A/B/C)
@@ -60,7 +60,7 @@ Risikoen på en 50k-konto blir da A = 375 $, B = 250 $ og C = 125 $.
 3. Labelene viser «SMT-EMA-2.0 BUY A …», og tabellen viser sum R per gruppe. Du trenger ikke lage noe alert.
 
 ## Konto 1 og 3
-Ikke endre dem. De kan fortsette på sin versjon. Oppdaterer du dem til v3.51 senere, står InpABC = false som standard, og de handler da helt likt som før.
+Ikke endre dem. De kan fortsette på sin versjon. Oppdaterer du dem til v3.52 senere, står InpABC = false som standard, og de handler da helt likt som før.
 
 ## Hva du følger med på
 Etter cirka 100 handler sammenligner vi live med backtesten (2025–26): A cirka 0,29R, B 0,19R og C 0,04R i snitt per handel. Hvis A ikke er bedre enn C live, går vi tilbake til lik risiko.

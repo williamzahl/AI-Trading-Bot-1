@@ -410,7 +410,7 @@ def _mgmt_line(strat: registry.Strategy) -> str:
     reported = mgmt_of(strat.id)
     if reported:
         return reported
-    return strat.mgmt or "ikke meldt av EA-en ennå (krever SMT-X1R v3.30)"
+    return strat.mgmt or "ikke meldt av EA-en ennå (krever SMT-EMA v3.30)"
 
 
 def stats_text() -> str:

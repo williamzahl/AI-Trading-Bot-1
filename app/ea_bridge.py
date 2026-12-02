@@ -38,7 +38,7 @@ def _e(v) -> str:
 
 
 def trade_head(strat, acc: Account) -> str:
-    """«1️⃣ SMT-X1R · [FTMO 50k]» (nummeret er kontoens plass i /status)."""
+    """«1️⃣ SMT-EMA-1 · [FTMO 50k]» (nummeret er kontoens plass i /status)."""
     accs = list(registry.get().accounts)
     n = accs.index(acc.id) + 1 if acc.id in accs else 0
     num = telegram_bot.NUM[n - 1] if 0 < n <= len(telegram_bot.NUM) else ""
