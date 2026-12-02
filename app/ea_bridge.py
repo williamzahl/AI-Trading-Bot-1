@@ -604,6 +604,100 @@ async def record_close(acc: Account, sig_id: int | None, price: str, profit: str
     text = "\n".join(lines)
     log.info("Lukket #%s: %s", sig.id, text.replace("\n", " | "))
     await _tell(text, reply_to, html_mode=True)
+    if strat and strat.report_every:
+        await check_milestone(strat, acc)
+
+
+def _r(v: float, d: int = 2) -> str:
+    return f"{v:+.{d}f}".replace(".", ",").replace("-", "−") + " R"
+
+
+def milestone_text(strat, acc, block: list, adds: list, total: list, start_no: int, all_adds: list = ()) -> str:
+    """Oppsummering av de siste N lukkede tradene, sammenlignet med backtesten."""
+    def _m(v):
+        return telegram_bot._money(v, True)
+    n = len(block)
+    risk = [b.exec_risk for b in block if b.exec_risk]
+    r1 = sum(risk) / len(risk) if risk else 0.0                     # snitt-risiko per trade i $
+    usd = sum(b.close_profit or 0 for b in block) + sum(a.close_profit or 0 for a in adds)
+    sum_r = usd / r1 if r1 else 0.0
+    wins = sum(1 for b in block if (b.close_profit or 0) > 0)
+    outs: dict[str, int] = {}
+    for b in block:
+        k = outcome(b.close_reason, b.close_profit); outs[k] = outs.get(k, 0) + 1
+    o = " / ".join(f"{outs[k]} {k}" for k in guards.OUTCOME_ORDER if k in outs)
+    eq = peak = dd = 0.0; streak = worst_streak = 0
+    for b in block:
+        eq += (b.close_profit or 0) / r1 if r1 else 0
+        peak = max(peak, eq); dd = max(dd, peak - eq)
+        streak = streak + 1 if (b.close_profit or 0) < 0 else 0; worst_streak = max(worst_streak, streak)
+    touched = [b for b in block if b.manual_moves or (b.close_reason or "").upper() == "MANUAL"]
+    first, last = guards.aware(block[0].closed_at), guards.aware(block[-1].closed_at)
+    bt = strat.backtest or {}
+    lines = [f"📊 <b>MILEPÆL · {n} TRADES</b>", trade_head(strat, acc),
+             f"Trade {start_no}–{start_no + n - 1} · {first.astimezone(telegram_bot.OSLO):%d.%m}–{last.astimezone(telegram_bot.OSLO):%d.%m.%Y}",
+             telegram_bot.LINE,
+             f"💵 Resultat: <b>{_m(usd)} $</b> ({_r(sum_r, 1)})",
+             f"🎯 Treff: {wins / n * 100:.0f} %" + (f" (backtest {bt['win']:.0f} %)" if "win" in bt else ""),
+             f"📈 Snitt: {_r(sum_r / n)} per trade" + (f" (backtest {_r(bt['avg_r'])})" if "avg_r" in bt else ""),
+             f"📋 {o}",
+             f"🏆 Beste <b>{_m(max(b.close_profit or 0 for b in block))} $</b> · verste "
+             f"<b>{_m(min(b.close_profit or 0 for b in block))} $</b>",
+             f"📉 Maks DD: {_r(-dd, 1)} · lengste taprekke: {worst_streak}",
+             (f"✋ Manuelle inngrep: {len(touched)} trade{'s' if len(touched) != 1 else ''} · "
+              f"<b>{_m(sum(b.close_profit or 0 for b in touched))} $</b>") if touched else "✋ Ingen manuelle inngrep",
+             telegram_bot.LINE]
+    if {"p10", "p50", "p90"} <= set(bt):
+        real = {"r10", "r50", "r90"} <= set(bt)
+        if sum_r >= bt["p50"]:
+            lines.append("🟢 <b>Som eller bedre enn backtesten</b>")
+        elif real and sum_r >= bt["r50"]:
+            lines.append("🟢 <b>Bedre enn den realistiske forventningen</b>, under backtesten")
+        elif sum_r >= (bt["r10"] if real else bt["p10"]):
+            lines.append("🟡 <b>Under forventet, men innenfor det normale</b>")
+        else:
+            lines.append("🔴 <b>Svakere enn 9 av 10 perioder" + (" selv i det realistiske scenariet</b>" if real else " i backtesten</b>"))
+            lines.append("Følg med, men ikke endre noe ut fra én periode.")
+        if real:
+            ex = f" ≈ {_m(bt['r50'] * r1)} $" if r1 else ""
+            lines.append(f"📝 <b>Forventning skrevet ned 02.12.2026</b> (live = 1/3 av backtest): "
+                         f"<b>{_r(bt['r50'], 1)}</b>{ex}, 8 av 10 mellom {_r(bt['r10'], 1)} og {_r(bt['r90'], 1)}")
+        lines.append(f"<i>Backtest per {n} trades: median {_r(bt['p50'], 1)}, "
+                     f"8 av 10 mellom {_r(bt['p10'], 1)} og {_r(bt['p90'], 1)}</i>")
+    t_usd = sum(b.close_profit or 0 for b in total) + sum(a.close_profit or 0 for a in all_adds if a.closed_at)
+    t_risk = [b.exec_risk for b in total if b.exec_risk]
+    t_r1 = sum(t_risk) / len(t_risk) if t_risk else 0
+    lines += ["", f"Totalt siden start: {len(total)} trades · <b>{_m(t_usd)} $</b>"
+              + (f" · snitt {_r(t_usd / t_r1 / len(total))}" if t_r1 and total else "")]
+    return "\n".join(lines)
+
+
+async def check_milestone(strat, acc) -> None:
+    """Send milepæl når antall lukkede trades (etter siste /nullstill) går opp i report_every.
+    Påfyll (NYSE-OD) teller ikke som egne trades, men resultatet deres er med, og meldingen venter til de er lukket."""
+    n_every = strat.report_every
+    cut = guards.count_from(acc)
+    with SessionLocal() as s:
+        q = s.query(Signal).filter(Signal.strategy_id == strat.id, Signal.account_id == acc.id)
+        if cut:
+            q = q.filter(Signal.exec_at >= cut)
+        rows = q.order_by(Signal.closed_at.asc(), Signal.id.asc()).all()
+        mains = [r for r in rows if r.closed_at and (r.raw or {}).get("kind") != "add"]
+        adds = [r for r in rows if (r.raw or {}).get("kind") == "add"]
+        if not mains or len(mains) % n_every:
+            return
+        if any(a.closed_at is None and a.exec_at for a in adds):
+            return  # påfyll er fortsatt åpent: vent til det er lukket
+        key = f"milestone:{strat.id}:{len(mains)}:{cut.isoformat() if cut else ''}"
+        if get_setting(key) == "1":
+            return
+        set_setting(key, "1")
+        block = mains[-n_every:]
+        t0 = guards.aware(block[0].exec_at or block[0].received_at)
+        badds = [a for a in adds if a.closed_at and guards.aware(a.exec_at or a.received_at) >= t0]
+        s.expunge_all()
+    text = milestone_text(strat, acc, block, badds, mains, len(mains) - n_every + 1, adds)
+    await _tell(text, None, html_mode=True)
 
 
 async def record_modified(acc: Account, *, strategy: str, position: str, sl: str, tp: str,

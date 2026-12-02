@@ -682,3 +682,52 @@ def test_restart_gap_when_startup_message_comes_before_heartbeat(setup):
                                  "text": "X1R v3.40 startet paa konto 1515466555. Leste 5999/6000 1M-bars, siste x."})
     m = [x for x in SENT if "🟢 ONLINE" in x]
     assert len(m) == 1 and "Startet på nytt etter 2 min uten kontakt" in m[0]
+
+
+def _open_close(c, strategy, pos, profit, reason="SL", kind=None, key="ftmo-key"):
+    p = {"key": key, "strategy": strategy, "symbol": "US100.cash", "side": "BUY", "position": str(pos),
+         "price": 27000, "sl": 26900, "tp": 27300, "lot": 1, "risk": 250}
+    if kind:
+        p["kind"] = kind
+    c.post("/mt5/opened", params=p)
+    if profit is not None:
+        c.post("/mt5/closed", params={"key": key, "id": "", "position": str(pos), "price": 27000,
+                                      "profit": str(profit), "reason": reason})
+
+
+def test_milestone_after_100_smt_trades(setup):
+    c = setup
+    hb2(c, "x1r", ver="3.40")
+    for i in range(99):
+        _open_close(c, "x1r", 1000 + i, 500 if i % 3 == 0 else -250, "TP" if i % 3 == 0 else "SL")
+    assert not any("MILEPÆL" in m for m in SENT)
+    _open_close(c, "x1r", 2000, 500, "TP")
+    m = [x for x in SENT if "MILEPÆL" in x]
+    assert len(m) == 1
+    t = m[0]
+    assert "100 TRADES" in t and "SMT-EMA-1 · [FTMO 50k]" in t and "Trade 1–100" in t
+    assert "Treff: 34 % (backtest 37 %)" in t and "(backtest +0,13 R)" in t
+    assert "Resultat: <b>+0 $</b>" in t or "Resultat: <b>" in t
+    assert "🟡 <b>Under forventet, men innenfor det normale</b>" in t   # +2 R: under realistisk +5 R
+    assert "Forventning skrevet ned 02.12.2026" in t and "<b>+5,0 R</b> ≈ +1 250 $" in t
+    assert "8 av 10 mellom -14,5 R og +18,5 R" in t or "mellom −14,5 R og +18,5 R" in t
+    assert "Totalt siden start: 100 trades" in t
+    _open_close(c, "x1r", 2001, -250)
+    assert len([x for x in SENT if "MILEPÆL" in x]) == 1   # bare ved 100, 200, ...
+
+
+def test_milestone_nyod_waits_for_add_and_includes_it(setup):
+    c = setup
+    hb2(c, "nyod2", ver="4.30")
+    for i in range(29):
+        _open_close(c, "nyod2", 3000 + i, -250)
+    _open_close(c, "nyod2", 4000, None)                  # hovedtrade åpen
+    _open_close(c, "nyod2", 4001, None, kind="add")      # påfyll åpent
+    c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": "4000", "price": 27000, "profit": "2500", "reason": "TP"})
+    assert not any("MILEPÆL" in m for m in SENT)         # venter på påfyllet
+    c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": "4001", "price": 27000, "profit": "1000", "reason": "TP"})
+    m = [x for x in SENT if "MILEPÆL" in x]
+    assert len(m) == 1 and "30 TRADES" in m[0] and "NY-OD-2" in m[0]
+    # 29 × −250 + 2500 + 1000 = −3750 $ = −15 R
+    assert "−3 750 $" in m[0] or "-3 750 $" in m[0]
+    assert "−15,0 R" in m[0] and "🟡" in m[0]

@@ -88,6 +88,8 @@ class Strategy:
     max_signal_age_min: float = 15.0
     notify_info: bool = False
     mgmt: str = ""  # risikokontroll i EA-en, vises i /strategier (X1R melder sitt eget valg)
+    report_every: int = 0  # milepæl-melding i Telegram etter hver N. lukkede trade (0 = av)
+    backtest: dict = field(default_factory=dict)  # forventning fra backtesten: win, avg_r, p10, p50, p90 (R per N trades)
 
     def buffer(self, canonical: str) -> float:
         if self.sl_mode == "level":
@@ -224,6 +226,12 @@ def _parse_strategy(sid: str, d: dict, accounts: dict) -> Strategy:
     kw = {k: d[k] for k in ("enabled", "require_trend", "notify_info") if k in d}
     if d.get("mgmt"):
         kw["mgmt"] = str(d["mgmt"])
+    if d.get("report_every"):
+        kw["report_every"] = int(d["report_every"])
+    if d.get("backtest"):
+        if not isinstance(d["backtest"], dict):
+            raise RegistryError(f"{where}: backtest maa vaere en liste med felt (win, avg_r, p10, p50, p90)")
+        kw["backtest"] = {str(k): float(v) for k, v in d["backtest"].items()}
     for k in ("rr", "min_sl", "max_sl_pct", "max_lot", "max_margin_pct", "max_signal_age_min"):
         if k in d:
             kw[k] = float(d[k])
