@@ -226,7 +226,7 @@ def _num(n: int) -> str:
 def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str]:
     why = guards.strategy_block(strat, acc)
     ea = _ea_for(strat, acc)
-    lines = [f"<b>{html.escape(strat.name)}</b> · {strat.magic}",
+    lines = [f"<b>{html.escape(strat.name)}</b> · <code>{strat.magic}</code>",
              "   " + ("✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}"),
              "   " + _ea_status(ea)]
     if ea is not None and getattr(ea, "login", None) and acc.login and ea.login != acc.login:
@@ -340,7 +340,7 @@ def overview_text(accounts: list) -> str:
     now = datetime.now(timezone.utc)
     sums = [sum(r[3] for r in pnl_rows(now - timedelta(days=d), now + timedelta(seconds=1)).values())
             for d in (7, 30)]
-    lines += ["", LINE, "💰 <b>Sum totalt:</b>", f"💵 <b>P/L i dag: {_money(total, True)} $</b>",
+    lines += ["", LINE, "", "💰 <b>Sum totalt:</b>", f"💵 <b>P/L i dag: {_money(total, True)} $</b>",
               f"💵 P/L siste 7 dager: {_money(sums[0], True)} $",
               f"💵 P/L siste 30 dager: {_money(sums[1], True)} $",
               "", "🟢 kjører", "⛔ stoppet", "🔴 EA ikke sett"]

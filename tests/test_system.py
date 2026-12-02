@@ -427,7 +427,7 @@ def test_x1r_alone_on_konto3(setup):
     assert any("3️⃣ SMT-EMA-2 · [Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
     assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣\n🏦 <b>Pepperstone 3</b> · 62161682" in txt
-    assert "🟢 SMT-EMA-2: 1 trade · 0/3 tap\n" in txt and "SMT-EMA-ABC" in txt
+    assert "🟢 SMT-EMA-2: 1 trade · 0/3 tap\n" in txt and "SMT-EMA-2.0" in txt
 
 
 def test_no_account_logged_in_is_silent(setup):
@@ -469,7 +469,7 @@ def test_status_outcomes_in_italics_and_no_loss_text_without_trades(setup):
     txt = telegram_bot.status_text()
     assert "🟢 NY-OD-2: 0 trades\n" in txt and "🟢 SMT-EMA-1: 0 trades\n" in txt
     assert "   I dag: 0 trades · 0/3 tap" in txt  # kontoblokken viser tapsgrensen til SMT
-    assert "━\n💰 <b>Sum totalt:</b>\n💵 <b>P/L i dag: +0 $</b>" in txt and "━\n📊 <b>OVERSIKT I DAG</b>" in txt and "✅ Konto: Åpen" in txt
+    assert "━\n\n💰 <b>Sum totalt:</b>\n💵 <b>P/L i dag: +0 $</b>" in txt and "━\n📊 <b>OVERSIKT I DAG</b>" in txt and "✅ Konto: Åpen" in txt
     # TP, SL og trailing SL i pluss
     for pos, profit, reason in (("A1", 750, "TP"), ("A2", -250, "SL"), ("A3", 375, "SL")):
         c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash",
@@ -744,3 +744,9 @@ def test_abc_setup_shown_on_trade(setup):
                                   "setup": "A", "bias": "1", "zone": "0", "abc": "1", "risk_pct": "0.75"})
     m = [x for x in SENT if "TRADE TATT" in x][0]
     assert "Oppsett: A (SMT-bias)" in m and "Risiko: 0.75 % av balansen" in m
+    SENT.clear()
+    c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "BUY",
+                                  "position": "78", "price": 27000, "sl": 26950, "tp": 27150, "lot": 1, "risk": 125,
+                                  "setup": "C", "bias": "1", "zone": "0", "lon": "1", "abc": "1", "risk_pct": "0.25"})
+    m = [x for x in SENT if "TRADE TATT" in x][0]
+    assert "Oppsett: C (SMT-bias + London)" in m
