@@ -583,17 +583,19 @@ def test_mgmt_reported_and_listed_in_strategier(setup):
     hb2(c, "x1r", ver="3.30", mgmt="trail2")
     txt = telegram_bot.strategies_text()
     assert "<b>SMT-EMA-1</b> · x1r · ✅ PÅ" in txt
-    assert "🎯 Trade management: Trailing SL fra +2R, 1,5R bak, TP 3R" in txt
-    assert "🛑 Maks tap: 3 per dag" in txt and "💰 Risiko: 0.5 % av balansen per handel" in txt
-    assert "🛡 Kontovakt: stopp ved 4 % dagstap / 9 % totalt" in txt
-    assert "påfyll 0,5x ved +2R" in txt          # NYSE-OD fra strategies.yaml
-    assert "ikke meldt av EA-en ennå" in txt      # X1R2 har ikke meldt valget ennå
+    assert "📈 Trailing SL fra +2R, 1,5R bak" in txt and "🎯 TP 3R" in txt
+    assert "🛑 Maks 3 tap per dag" in txt and "💰 Risiko: 0.5 % per handel" in txt
+    assert "🛡 Kontovakt stopper nye: 4 % dag / 9 % totalt" in txt
+    assert "➕ Påfyll 0,5x ved +2R (SL til entry)" in txt          # NYSE-OD fra strategies.yaml
+    assert "🔂 Kun 1 handel per dag (NY-åpningen)" in txt
+    assert "5 risikostyringer" in txt
+    assert "Ikke meldt av EA-en ennå" in txt      # X1R2 har ikke meldt valget ennå
     SENT.clear()
     hb2(c, "x1r", ver="3.30", mgmt="trail2")
     assert not SENT
     hb2(c, "x1r", ver="3.30", mgmt="off")
     assert len(SENT) == 1 and "RISIKOKONTROLL ENDRET · SMT-EMA-1" in SENT[0] and "Nå: Av: fast SL og TP 3R" in SENT[0]
-    assert "Trade management: Av: fast SL og TP 3R" in telegram_bot.strategies_text()
+    assert "🎯 Av: fast SL og TP 3R" in telegram_bot.strategies_text()
 
 
 def test_trade_without_tp_message(setup):
