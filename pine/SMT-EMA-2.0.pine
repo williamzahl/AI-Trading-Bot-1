@@ -1,5 +1,5 @@
 //@version=6
-indicator("SMT-EMA", shorttitle="SMT-EMA", overlay=true, max_lines_count=500, max_labels_count=500, max_polylines_count=100, dynamic_requests=true, max_bars_back=500)
+indicator("SMT-EMA-2.0", shorttitle="SMT-EMA-2.0", overlay=true, max_lines_count=500, max_labels_count=500, max_polylines_count=100, dynamic_requests=true, max_bars_back=500)
 // SMT-X1R (SMT-X1B tuned on 2025-26: min strength 60, max 3 losses per day). Built from the Ny C 3M indicator (NAS100_SMT_NyC_3M.pine), separate file.
 // SMT on 1M candles, pivot 3, min strength 60, both "NAS holds" and "NAS sweeps",
 // no Bollinger filter, trend = NAS100 close vs EMA200 on 1M (with-trend only),
@@ -150,12 +150,12 @@ float riskNormal = accountSize * riskPctInput / 100.0
 float riskReduced = riskNormal
 float reduceAtPct = 100.0
 string GROUP_ABC = "SMT-EMA-2.0: A/B/C risk (account 4)"
-bool abcOn = input.bool(false, "Size risk by setup A/B/C (SMT-EMA-2.0)", group=GROUP_ABC,
+bool abcOn = input.bool(true, "Size risk by setup A/B/C", group=GROUP_ABC,
      tooltip="Same as InpABC in the SMT_X1R EA v3.51. C = SMT level inside a 1H zone (wick to body of a 1H swing, last N days) or in the London session. A = not C and an X1R SMT in the same direction in the last N hours. B = the rest. Off = every trade risks the same, but labels still show A/B/C. Backtest 2025-26 per 50k account: +51 235 $ / max DD 4 978 $ against +47 140 $ / 5 447 $ with equal risk.")
 float abcMultA = input.float(1.5, "A: x risk", minval=0.0, maxval=5.0, step=0.25, group=GROUP_ABC, inline="abc")
 float abcMultB = input.float(1.0, "B: x risk", minval=0.0, maxval=5.0, step=0.25, group=GROUP_ABC, inline="abc")
 float abcMultC = input.float(0.5, "C: x risk", minval=0.0, maxval=5.0, step=0.25, group=GROUP_ABC, inline="abc")
-string stratName = abcOn ? "SMT-EMA-2.0" : "SMT-EMA"
+string stratName = "SMT-EMA-2.0"
 int abcBiasHours = input.int(4, "SMT bias: same-direction SMT within (hours)", minval=1, maxval=24, group=GROUP_ABC)
 int abcZoneDays = input.int(5, "1H zone: swings from the last (days)", minval=1, maxval=20, group=GROUP_ABC)
 string abcLondon = input.session("0200-0800", "London session that counts as C (New York time)", group=GROUP_ABC)
@@ -1802,7 +1802,7 @@ if barstate.islast and showTradeTable
     color lastCol = na(lastR) ? txt : lastR > 0.01 ? bullishColor : lastR < -0.01 ? bearishColor : txt
     string balText = "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.00") + "%)"
     color balCol = liveBal >= accountSize ? bullishColor : bearishColor
-    string abcText = "A " + f_sr(array.get(abcR, 0)) + "R/" + str.tostring(array.get(abcN, 0)) + " · B " + f_sr(array.get(abcR, 1)) + "R/" + str.tostring(array.get(abcN, 1)) + " · C " + f_sr(array.get(abcR, 2)) + "R/" + str.tostring(array.get(abcN, 2))
+    string abcText = "A " + str.tostring(array.get(abcN, 0)) + "tr " + f_sr(array.get(abcR, 0)) + "R · B " + str.tostring(array.get(abcN, 1)) + "tr " + f_sr(array.get(abcR, 1)) + "R · C " + str.tostring(array.get(abcN, 2)) + "tr " + f_sr(array.get(abcR, 2)) + "R"
     // Header colored by state: green = in a trade, red = stopped for today, blue = waiting.
     color hdr = tOpen ? color.new(bullishColor, 35) : todayStopped ? color.new(bearishColor, 35) : color.new(color.blue, 45)
     table.cell(nycTable, 0, tableGap, stratName + " · " + (compact ? mgmtShort : "(1M SMT) " + mgmtShort), text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
@@ -1821,7 +1821,7 @@ if barstate.islast and showTradeTable
         f_row(5, "SL / TP", na(tEntry) ? "-" : stopTag + str.tostring(tSL, format.mintick) + " / " + pxTP, txt, sz)
         f_row(6, "Live", tOpen ? f_money(liveUsd) + " · " + (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.00") + "R · max " + str.tostring(tMfe, "0.0") + "R" : "no open trade", openNowCol, sz)
         if abcOn
-            f_row(8, "A/B/C", abcText, txt, sz)
+            f_row(8, "Trades · R", abcText, txt, sz)
         f_row(7, "Balance", "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.0") + "%)", balCol, sz)
     else
         f_row(1, "Data on chart from", na(firstSourceTime) ? "-" : str.format_time(firstSourceTime, "yyyy-MM-dd", "Europe/Oslo"), txt, sz)

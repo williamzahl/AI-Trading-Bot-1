@@ -2,7 +2,7 @@
 
 Filer:
 - EA: `mt5/SMT_X1R.mq5` (v3.51)
-- TradingView: `pine/SMT-X1R.pine` (viser A/B/C på chartet, handler ikke)
+- TradingView: `pine/SMT-EMA-2.0.pine` (viser A/B/C på chartet, handler ikke)
 
 EA-en handler selv i MT5. TradingView er bare for å se signalene. Ikke lag noe alert eller webhook for konto 4.
 
@@ -55,9 +55,9 @@ Risikoen på en 50k-konto blir da A = 375 $, B = 250 $ og C = 125 $.
 - Ved hver handel står det for eksempel «Oppsett: A (SMT-bias)» og «Risiko: 0.75 % av balansen» i TRADE TATT-meldingen.
 
 ## 5. TradingView (valgfritt, for å se A/B/C)
-1. Åpne Pine Editor, lim inn hele `pine/SMT-X1R.pine` og trykk **Save** og **Add to chart** på et **PEPPERSTONE:NAS100 1m**-chart.
-2. I *Settings*, under **SMT-EMA-2.0: A/B/C risk (account 4)**: huk av «Size risk by setup A/B/C».
-3. Indikatoren heter nå **SMT-EMA**. Labelene viser «SMT-EMA-2.0 BUY A …», og tabellen viser sum R per gruppe. Du trenger ikke lage noe alert.
+1. Åpne Pine Editor, lim inn hele `pine/SMT-EMA-2.0.pine` og trykk **Save** og **Add to chart** på et **PEPPERSTONE:NAS100 1m**-chart.
+2. A/B/C-risiko er på som standard (*Settings* > **SMT-EMA-2.0: A/B/C risk (account 4)**).
+3. Labelene viser «SMT-EMA-2.0 BUY A …», og tabellen viser sum R per gruppe. Du trenger ikke lage noe alert.
 
 ## Konto 1 og 3
 Ikke endre dem. De kan fortsette på sin versjon. Oppdaterer du dem til v3.51 senere, står InpABC = false som standard, og de handler da helt likt som før.
