@@ -12,7 +12,7 @@
 #   2. nyod  -> konto2  (NY-OD-1, Pepperstone 62161676)       AKTIV, alene paa kontoen
 #   3. nyod2 -> ftmo1   (NY-OD-2, samme EA som nyod, paa FTMO) AKTIV
 #   4. x1r3  -> konto3  (SMT-EMA-2, Pepperstone 62161681)    alene paa kontoen
-#   5. x1r4  -> konto4  (SMT-EMA-ABC, Pepperstone 62161682)  A/B/C-risiko, test
+#   5. x1r4  -> konto4  (SMT-EMA-2.0, Pepperstone 62161682)  A/B/C-risiko, test
 #
 # Hver EA melder seg med kontoens noekkel (InpKey) + sin strategi-id
 # (InpStrategyId). Render skiller EA-ene paa samme konto med strategi-id-en.
@@ -153,7 +153,7 @@ strategies:
     # InpSymNas = NAS100, InpSymSpx = US500
 
   x1r4:
-    name: SMT-EMA-ABC
+    name: SMT-EMA-2.0
     account: konto4                  # SMT-X1R v3.50 med A/B/C-risiko (InpABC = true), test side om side med SMT-EMA-2
     enabled: true
     mode: auto

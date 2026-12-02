@@ -427,7 +427,7 @@ def test_x1r_alone_on_konto3(setup):
     assert any("3️⃣ SMT-EMA-2 · [Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
     assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣\n🏦 <b>Pepperstone 3</b> · 62161682" in txt
-    assert "🟢 SMT-EMA-2: 1 trade · 0/3 tap\n" in txt and "SMT-EMA-ABC" in txt
+    assert "🟢 SMT-EMA-2: 1 trade · 0/3 tap\n" in txt and "SMT-EMA-2.0" in txt
 
 
 def test_no_account_logged_in_is_silent(setup):
