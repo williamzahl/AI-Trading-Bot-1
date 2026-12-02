@@ -116,7 +116,6 @@ strategies:
     sl_mode: level
     report_every: 30                 # milepæl i Telegram etter hver 30. trade
     backtest: {win: 30, avg_r: 0.52, p10: -5, p50: 17, p90: 30.5, r10: -15.5, r50: 6.5, r90: 20}   # des. 2021-nov. 2026, TP 10R + trail 5R/3R; p = sum R per 30 trades; r = realistisk (live = 1/3 av backtest), skrevet ned 02.12.2026
-    mgmt_short: "TP 10R · ½ påfyll og BE ved +2R · trail fra +5R · ut 16:00 NY"
     mgmt: "Kun 1 handel per dag (NY-åpningen), TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing SL fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
 
   nyod2:
@@ -132,7 +131,6 @@ strategies:
     sl_mode: level
     report_every: 30                 # milepæl i Telegram etter hver 30. trade
     backtest: {win: 30, avg_r: 0.52, p10: -5, p50: 17, p90: 30.5, r10: -15.5, r50: 6.5, r90: 20}   # des. 2021-nov. 2026, TP 10R + trail 5R/3R; p = sum R per 30 trades; r = realistisk (live = 1/3 av backtest), skrevet ned 02.12.2026
-    mgmt_short: "TP 10R · ½ påfyll og BE ved +2R · trail fra +5R · ut 16:00 NY"
     mgmt: "Kun 1 handel per dag (NY-åpningen), TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing SL fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
     # EA-en paa FTMO: InpKey = verdien av EA_KEY_FTMO1, InpStrategyId = nyod2
 
@@ -156,6 +154,7 @@ strategies:
 
   x1r4:
     name: SMT-EMA-2                  # SMT-EMA-1 + A/B/C-risiko
+    abc: true                        # vises som «Risiko: A/B/C» i /status
     account: konto4                  # SMT_EMA.mq5 v3.52 med A/B/C-risiko (InpABC = true), test side om side med SMT-EMA-1 paa konto 3
     enabled: true
     mode: auto
