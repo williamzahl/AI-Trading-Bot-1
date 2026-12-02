@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_X1R.mq5  (v3.40)                                             |
+//| SMT_X1R.mq5  (v3.41)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -25,6 +25,7 @@
 //|    3 Trail 3R/1R uten TP, 4 Trail 2,5R/1R uten TP,               |
 //|    5 BE ved +2R, TP 5R. Valget meldes til Render (/strategier).  |
 //|  - v3.40: melder SL/TP som er flyttet manuelt til Telegram.      |
+//|  - v3.41: bruker faktisk fyllpris (SL/TP og risiko stemmer).     |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -40,8 +41,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-X1R"
-#property description "SMT-X1R v3.40: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
-#property version   "3.40"
+#property description "SMT-X1R v3.41: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
+#property version   "3.41"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -120,7 +121,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.40";
+const string VER = "3.41";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -853,6 +854,8 @@ void OnSignal(const Sig &s)
    ulong deal = trade.ResultDeal();
    if(deal > 0 && HistoryDealSelect(deal)) pos = (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
    double fill = trade.ResultPrice() > 0 ? trade.ResultPrice() : entry;
+   // v3.41: ResultPrice kan vaere prisen som ble bedt om, ikke fyllprisen. Bruk posisjonens faktiske aapningspris.
+   if(PositionSelectByTicket(pos) && PositionGetDouble(POSITION_PRICE_OPEN) > 0) fill = PositionGetDouble(POSITION_PRICE_OPEN);
    // Hold avstandene fra Pine (risk og RR) maalt fra faktisk fyllpris
    if(MathAbs(fill - entry) >= tickSize && PositionSelectByTicket(pos))
      {
