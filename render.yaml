@@ -31,6 +31,8 @@ services:
         sync: false
       - key: EA_KEY_KONTO3
         sync: false
+      - key: EA_KEY_KONTO4
+        sync: false
       - key: DAILY_SUMMARY_TIME
         value: "23:00"
 

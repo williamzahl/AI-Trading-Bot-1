@@ -154,7 +154,7 @@ strategies:
 
   x1r4:
     name: SMT-EMA-2.0
-    account: konto4                  # SMT-X1R v3.50 med A/B/C-risiko (InpABC = true), test side om side med SMT-EMA-2
+    account: konto4                  # SMT-X1R v3.51 med A/B/C-risiko (InpABC = true), test side om side med SMT-EMA-2
     enabled: true
     mode: auto
     magic: 26113001
