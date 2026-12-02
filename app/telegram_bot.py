@@ -457,8 +457,48 @@ def stats_text() -> str:
     return parts[0] + "\n\n" + "\n\n".join(parts[1:])
 
 
+# Små forklaringer på hvorfor en innstilling finnes (vises i kursiv i /strategier).
+_WHY = {
+    "Kun 1 handel per dag": "kun åpningen har fordelen",
+    "TP 10R": "lar de store dagene løpe",
+    "påfyll": "mer på vinnerne, hovedtraden er da risikofri",
+    "trailing SL fra +5R": "sikrer gevinst på store dager",
+    "lukkes kl. 16:00": "ingen posisjon over natten",
+    "halv risiko ved 5 % DD": "mindre tap i dårlige perioder",
+    "Trailing SL fra +2R": "sikrer gevinst, lar vinnere gå",
+}
+_MGMT_ICON = {"Kun 1 handel": "🔂", "TP": "🎯", "påfyll": "➕", "trailing": "📈", "Trailing": "📈",
+              "lukkes": "🕓", "halv risiko": "📉", "BE": "🎯", "Av:": "🎯"}
+
+
+def _why(part: str) -> str:
+    for k, v in _WHY.items():
+        if k.lower() in part.lower():
+            return f" <i>({v})</i>"
+    return ""
+
+
+def _mgmt_lines(strat: registry.Strategy) -> list[str]:
+    """Trade management som én linje per regel, med en kort forklaring der det hjelper."""
+    text = _mgmt_line(strat)
+    parts = [p.strip() for p in text.replace(" + ", ", ").split(", ") if p.strip()]
+    # "Trailing SL fra +2R, 1,5R bak, TP 3R": "1,5R bak" hører til linjen over
+    merged: list[str] = []
+    for p in parts:
+        if merged and p[0].isdigit() and "bak" in p:
+            merged[-1] += f", {p}"
+        else:
+            merged.append(p)
+    out = []
+    for p in merged:
+        icon = next((v for k, v in _MGMT_ICON.items() if p.startswith(k)), "•")
+        p = p[0].upper() + p[1:]
+        out.append(f"{icon} {html.escape(p)}{_why(p)}")
+    return out
+
+
 def strategies_text() -> str:
-    """Alle strategiene per konto, med risikokontrollen som er aktiv."""
+    """Alle strategiene per konto, med risikokontrollen som er aktiv. Kort og uten innrykk (mobil)."""
     reg = registry.get()
     parts = ["⚙️ <b>STRATEGIER</b>\n" + LINE]
     for n, acc in enumerate(reg.accounts.values(), 1):
@@ -467,12 +507,13 @@ def strategies_text() -> str:
         if g.daily_loss_pct is not None or g.max_loss_pct is not None:
             stop_d = f"{g.stop_daily_pct:g}" if g.stop_daily_pct is not None else "-"
             stop_m = f"{g.stop_max_pct:g}" if g.stop_max_pct is not None else "-"
-            lines.append(f"🛡 Kontovakt: stopp ved {stop_d} % dagstap / {stop_m} % totalt")
+            lines.append(f"🛡 Kontovakt stopper nye: {stop_d} % dag / {stop_m} % totalt")
             if g.flatten_daily_pct is not None or g.flatten_max_pct is not None:
                 fd = f"{g.flatten_daily_pct:g}" if g.flatten_daily_pct is not None else "-"
                 fm = f"{g.flatten_max_pct:g}" if g.flatten_max_pct is not None else "-"
-                lines.append(f"🚨 Lukker alt ved {fd} % / {fm} %")
-            lines.append(f"📏 Grense: {g.daily_loss_pct or 0:g} % per dag / {g.max_loss_pct or 0:g} % totalt")
+                lines.append(f"🚨 Lukker alt: {fd} % / {fm} %")
+            lines.append(f"📏 Grense: {g.daily_loss_pct or 0:g} % dag / {g.max_loss_pct or 0:g} % totalt")
+            lines.append("<i>Vakta stopper før grensen nås</i>")
         else:
             lines.append("🛡 Kontovakt: av")
         strats = reg.strategies_for(acc.id)
@@ -480,12 +521,14 @@ def strategies_text() -> str:
             lines += ["", "<i>Ingen strategier på kontoen</i>"]
         for st in strats:
             on = "✅ PÅ" if st.enabled else "⛔ AV"
-            risk = f"{st.risk_pct:g} % av balansen" if st.risk_pct is not None else f"{st.risk_usd:g} $"
+            risk = f"{st.risk_pct:g} %" if st.risk_pct is not None else f"{st.risk_usd:g} $"
             lines += ["", f"<b>{html.escape(st.name)}</b> · {st.id} · {on}",
-                      f"   💰 Risiko: {risk} per handel",
-                      f"   🛑 Maks tap: {st.max_losses_per_day} per dag" if st.max_losses_per_day
-                      else "   🛑 Maks tap: ingen grense per dag",
-                      f"   🎯 Trade management: {html.escape(_mgmt_line(st))}"]
+                      f"💰 Risiko: {risk} per handel"]
+            if st.max_losses_per_day:
+                lines.append(f"🛑 Maks {st.max_losses_per_day} tap per dag <i>(stopper dårlige dager)</i>")
+            lines += _mgmt_lines(st)
+            if st.report_every == 100 or "SMT" in st.name.upper():
+                lines.append("⚙️ 5 risikostyringer å velge mellom i EA-en (InpMgmt)")
         parts.append("\n".join(lines))
     for num, name in _empty_slots(len(reg.accounts) + 1):
         parts.append(f"{num} <i>{html.escape(name) if name else 'Strategi ikke satt opp'}</i>")
