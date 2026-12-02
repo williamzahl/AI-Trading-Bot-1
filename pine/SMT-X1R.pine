@@ -1,5 +1,5 @@
 //@version=6
-indicator("SMT-X1R", shorttitle="SMT-X1R", overlay=true, max_lines_count=500, max_labels_count=500, dynamic_requests=true, max_bars_back=500)
+indicator("SMT-EMA", shorttitle="SMT-EMA", overlay=true, max_lines_count=500, max_labels_count=500, dynamic_requests=true, max_bars_back=500)
 // SMT-X1R (SMT-X1B tuned on 2025-26: min strength 60, max 3 losses per day). Built from the Ny C 3M indicator (NAS100_SMT_NyC_3M.pine), separate file.
 // SMT on 1M candles, pivot 3, min strength 60, both "NAS holds" and "NAS sweeps",
 // no Bollinger filter, trend = NAS100 close vs EMA200 on 1M (with-trend only),
@@ -15,8 +15,8 @@ indicator("SMT-X1R", shorttitle="SMT-X1R", overlay=true, max_lines_count=500, ma
 //====================================================
 // Settings
 //====================================================
-string GROUP_TABLE = "X1R table (on/off)"
-string tableModeInput = input.string("Compact (mobile)", "X1R table", options=["Full", "Compact (mobile)", "Mini (3 rows)", "Off"], group=GROUP_TABLE,
+string GROUP_TABLE = "SMT-EMA table (on/off)"
+string tableModeInput = input.string("Compact (mobile)", "SMT-EMA table", options=["Full", "Compact (mobile)", "Mini (3 rows)", "Off"], group=GROUP_TABLE,
      tooltip="Quick toggle: tap the indicator name on the chart > Settings (gear), this is the first setting. Compact (mobile) = 8 short rows for the phone (default): period, today, live trade with SL/TP/tSL, last trade and balance. Mini = only status, live trade and P/L (smallest on the phone). Full = all statistics (PC). Off = hidden.")
 string tablePosInput = input.string("Top right", "Table position", options=["Top right", "Top left", "Middle right", "Bottom right", "Bottom left"], group=GROUP_TABLE)
 string tableSizeInput = input.string("Auto", "Table text size", options=["Auto", "Tiny", "Small", "Normal", "Large"], group=GROUP_TABLE,
@@ -102,8 +102,8 @@ string indicatorId = input.string("SMT-X1R", "Indicator id", group=GROUP_WEBHOOK
 string GROUP_DEBUG = "Debug"
 bool debugMode = input.bool(false, "Enable debug mode", group=GROUP_DEBUG,
      tooltip="Shows a table with the latest status, and small labels on the chart: 'ref' = swing accepted as SMT level, 'H x'/'L x' = swing thrown away (with reason), and a label with the reason when a sweep happened but the SMT was rejected.")
-string GROUP_NYC = "X1R strategy (trades NAS100)"
-bool nycEnabled = input.bool(true, "Enable X1R trades", group=GROUP_NYC)
+string GROUP_NYC = "SMT-EMA strategy (trades NAS100)"
+bool nycEnabled = input.bool(true, "Enable SMT-EMA trades", group=GROUP_NYC)
 bool nycHeldOnly = input.bool(false, "Only when S&P sweeps and NAS holds", group=GROUP_NYC)
 int bbLength = input.int(30, "Bollinger length (1M candles)", minval=2, maxval=500, group=GROUP_NYC)
 float bbMult = input.float(2.5, "Bollinger width (x stdev)", minval=0.5, maxval=5.0, step=0.05, group=GROUP_NYC,
@@ -140,7 +140,7 @@ float nycSpread = input.float(1.0, "Spread (points)", minval=0.0, maxval=20.0, s
 bool nycOnlyLines = input.bool(true, "Draw only SMTs that pass X1R", group=GROUP_NYC)
 bool sendMgmtAlerts = input.bool(false, "Also send exit / move-SL alerts", group=GROUP_NYC,
      tooltip="Off = only entry alerts go to the webhook. The current Render server turns every BUY/SELL message into a new order, so keep this off. SL and TP are set on the MT5 order.")
-string GROUP_RISK = "X1R risk (lot suggestion only)"
+string GROUP_RISK = "SMT-EMA risk (lot suggestion only)"
 float accountSize = input.float(50000.0, "Account size ($)", minval=1000.0, group=GROUP_RISK)
 float riskPctInput = input.float(0.5, "Risk per trade (% of account)", minval=0.05, maxval=5.0, step=0.05, group=GROUP_RISK,
      tooltip="0.5 % of 50 000 = 250 USD per trade.")
@@ -153,6 +153,7 @@ bool abcOn = input.bool(false, "Size risk by setup A/B/C (SMT-EMA-2.0)", group=G
 float abcMultA = input.float(1.5, "A: x risk", minval=0.0, maxval=5.0, step=0.25, group=GROUP_ABC, inline="abc")
 float abcMultB = input.float(1.0, "B: x risk", minval=0.0, maxval=5.0, step=0.25, group=GROUP_ABC, inline="abc")
 float abcMultC = input.float(0.5, "C: x risk", minval=0.0, maxval=5.0, step=0.25, group=GROUP_ABC, inline="abc")
+string stratName = abcOn ? "SMT-EMA-2.0" : "SMT-EMA"
 int abcBiasHours = input.int(4, "SMT bias: same-direction SMT within (hours)", minval=1, maxval=24, group=GROUP_ABC)
 int abcZoneDays = input.int(5, "1H zone: swings from the last (days)", minval=1, maxval=20, group=GROUP_ABC)
 string abcLondon = input.session("0200-0800", "London session that counts as C (New York time)", group=GROUP_ABC)
@@ -1621,7 +1622,7 @@ if nycEnabled and chartIsNAS
             line.new(tEntryTime, tSL0, time, tSL0, xloc=xloc.bar_time, color=color.new(bearishColor, 30), width=1, style=line.style_dashed)
             line.new(tEntryTime, tTP, time, tTP, xloc=xloc.bar_time, color=color.new(bullishColor, 30), width=1, style=line.style_dashed)
             if pastLabelMode != "Hide"
-                label.new(tEntryTime, tSL0, (pastLabelMode == "Tiny" ? tSetup + " " : (tBull ? "X1R BUY " : "X1R SELL ") + tSetup + " ") + (exitR >= 0 ? "+" : "") + str.tostring(exitR, "0.0") + "R" + (pastLabelMode == "Tiny" ? "" : " (" + exitWhy + ")"),
+                label.new(tEntryTime, tSL0, (pastLabelMode == "Tiny" ? tSetup + " " : (tBull ? stratName + " BUY " : stratName + " SELL ") + tSetup + " ") + (exitR >= 0 ? "+" : "") + str.tostring(exitR, "0.0") + "R" + (pastLabelMode == "Tiny" ? "" : " (" + exitWhy + ")"),
                      xloc=xloc.bar_time, style=tBull ? label.style_label_up : label.style_label_down, size=pastLabelMode == "Tiny" ? size.tiny : size.small,
                      color=color.new(resultColor, 10), textcolor=color.black)
             if sendMgmtAlerts and nycLive and tEntryTime > realtimeStart
@@ -1693,7 +1694,7 @@ if barstate.islast
             if not na(tTP)
                 openTargetFill := linefill.new(openEntryLine, openTargetLine, color.new(bullishColor, 85))
         float openLiveR = tBull ? (close - tEntry) / tRisk : (tEntry - (close + nycSpread)) / tRisk
-        openLabel := label.new(tEntryTime, tEntry, (tBull ? "X1R BUY " : "X1R SELL ") + tSetup + " " + str.tostring(tEntry, format.mintick) +
+        openLabel := label.new(tEntryTime, tEntry, (tBull ? stratName + " BUY " : stratName + " SELL ") + tSetup + " " + str.tostring(tEntry, format.mintick) +
              "  " + (openLiveR >= 0 ? "+" : "") + str.tostring(openLiveR, "0.00") + "R" +
              "\n" + (tTrailDone ? "tSL " : tBeDone ? "BE " : "SL ") + str.tostring(tSL, format.mintick) + "  TP " + (na(tTP) ? "none" : str.tostring(tTP, format.mintick)) +
              (openLabelSizeInput == "Tiny" ? "" : "\nRisk $" + str.tostring(tRiskUsd, "0") + " = " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot"),
@@ -1776,7 +1777,7 @@ if barstate.islast and showTradeTable
     string abcText = "A " + f_sr(array.get(abcR, 0)) + "R/" + str.tostring(array.get(abcN, 0)) + " · B " + f_sr(array.get(abcR, 1)) + "R/" + str.tostring(array.get(abcN, 1)) + " · C " + f_sr(array.get(abcR, 2)) + "R/" + str.tostring(array.get(abcN, 2))
     // Header colored by state: green = in a trade, red = stopped for today, blue = waiting.
     color hdr = tOpen ? color.new(bullishColor, 35) : todayStopped ? color.new(bearishColor, 35) : color.new(color.blue, 45)
-    table.cell(nycTable, 0, tableGap, (abcOn ? "X1R 2.0 · " : "X1R · ") + (compact ? mgmtShort : "(1M SMT) " + mgmtShort), text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
+    table.cell(nycTable, 0, tableGap, stratName + " · " + (compact ? mgmtShort : "(1M SMT) " + mgmtShort), text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
     table.cell(nycTable, 1, tableGap, status, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
     if mini
         f_row(1, tOpen ? "Live" : "Today", tOpen ? f_money(liveUsd) + " · " + (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.00") + "R" : str.tostring(todayN) + " tr · " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R", tOpen ? openNowCol : todayR >= 0 ? txt : bearishColor, sz)
@@ -1796,7 +1797,7 @@ if barstate.islast and showTradeTable
         f_row(7, "Balance", "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.0") + "%)", balCol, sz)
     else
         f_row(1, "Data on chart from", na(firstSourceTime) ? "-" : str.format_time(firstSourceTime, "yyyy-MM-dd", "Europe/Oslo"), txt, sz)
-        f_row(2, "X1R signals / trades", str.tostring(nycSignalCount) + " / " + str.tostring(nTrades), txt, sz)
+        f_row(2, "Signals / trades", str.tostring(nycSignalCount) + " / " + str.tostring(nTrades), txt, sz)
         f_row(3, "Won / lost / BE", str.tostring(nWins) + " / " + str.tostring(nLosses) + " / " + str.tostring(nBE), txt, sz)
         f_row(4, "Win rate", nTrades > 0 ? str.tostring(100.0 * nWins / nTrades, "0") + "%" : "-", txt, sz)
         f_row(5, "Total R (all on chart)", str.tostring(sumR, "0.0") + "R", txt, sz)

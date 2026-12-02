@@ -57,7 +57,7 @@ Risikoen på en 50k-konto blir da A = 375 $, B = 250 $ og C = 125 $.
 ## 5. TradingView (valgfritt, for å se A/B/C)
 1. Åpne Pine Editor, lim inn hele `pine/SMT-X1R.pine` og trykk **Save** og **Add to chart** på et **PEPPERSTONE:NAS100 1m**-chart.
 2. I *Settings*, under **SMT-EMA-2.0: A/B/C risk (account 4)**: huk av «Size risk by setup A/B/C».
-3. Labelene viser nå «X1R BUY A …», og tabellen viser sum R per gruppe. Du trenger ikke lage noe alert.
+3. Indikatoren heter nå **SMT-EMA**. Labelene viser «SMT-EMA-2.0 BUY A …», og tabellen viser sum R per gruppe. Du trenger ikke lage noe alert.
 
 ## Konto 1 og 3
 Ikke endre dem. De kan fortsette på sin versjon. Oppdaterer du dem til v3.51 senere, står InpABC = false som standard, og de handler da helt likt som før.
