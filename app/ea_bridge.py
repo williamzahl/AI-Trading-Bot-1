@@ -648,13 +648,20 @@ def milestone_text(strat, acc, block: list, adds: list, total: list, start_no: i
               f"<b>{_m(sum(b.close_profit or 0 for b in touched))} $</b>") if touched else "✋ Ingen manuelle inngrep",
              telegram_bot.LINE]
     if {"p10", "p50", "p90"} <= set(bt):
+        real = {"r10", "r50", "r90"} <= set(bt)
         if sum_r >= bt["p50"]:
             lines.append("🟢 <b>Som eller bedre enn backtesten</b>")
-        elif sum_r >= bt["p10"]:
-            lines.append("🟡 <b>Innenfor det normale</b>, men under snittet")
+        elif real and sum_r >= bt["r50"]:
+            lines.append("🟢 <b>Bedre enn den realistiske forventningen</b>, under backtesten")
+        elif sum_r >= (bt["r10"] if real else bt["p10"]):
+            lines.append("🟡 <b>Under forventet, men innenfor det normale</b>")
         else:
-            lines.append("🔴 <b>Svakere enn 9 av 10 perioder i backtesten</b>")
+            lines.append("🔴 <b>Svakere enn 9 av 10 perioder" + (" selv i det realistiske scenariet</b>" if real else " i backtesten</b>"))
             lines.append("Følg med, men ikke endre noe ut fra én periode.")
+        if real:
+            ex = f" ≈ {_m(bt['r50'] * r1)} $" if r1 else ""
+            lines.append(f"📝 <b>Forventning skrevet ned 02.12.2026</b> (live = 1/3 av backtest): "
+                         f"<b>{_r(bt['r50'], 1)}</b>{ex}, 8 av 10 mellom {_r(bt['r10'], 1)} og {_r(bt['r90'], 1)}")
         lines.append(f"<i>Backtest per {n} trades: median {_r(bt['p50'], 1)}, "
                      f"8 av 10 mellom {_r(bt['p10'], 1)} og {_r(bt['p90'], 1)}</i>")
     t_usd = sum(b.close_profit or 0 for b in total) + sum(a.close_profit or 0 for a in all_adds if a.closed_at)

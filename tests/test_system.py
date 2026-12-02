@@ -708,7 +708,9 @@ def test_milestone_after_100_smt_trades(setup):
     assert "100 TRADES" in t and "SMT-EMA-1 · [FTMO 50k]" in t and "Trade 1–100" in t
     assert "Treff: 34 % (backtest 37 %)" in t and "(backtest +0,13 R)" in t
     assert "Resultat: <b>+0 $</b>" in t or "Resultat: <b>" in t
-    assert "🟢" in t or "🟡" in t or "🔴" in t
+    assert "🟡 <b>Under forventet, men innenfor det normale</b>" in t   # +2 R: under realistisk +5 R
+    assert "Forventning skrevet ned 02.12.2026" in t and "<b>+5,0 R</b> ≈ +1 250 $" in t
+    assert "8 av 10 mellom -14,5 R og +18,5 R" in t or "mellom −14,5 R og +18,5 R" in t
     assert "Totalt siden start: 100 trades" in t
     _open_close(c, "x1r", 2001, -250)
     assert len([x for x in SENT if "MILEPÆL" in x]) == 1   # bare ved 100, 200, ...
@@ -728,4 +730,4 @@ def test_milestone_nyod_waits_for_add_and_includes_it(setup):
     assert len(m) == 1 and "30 TRADES" in m[0] and "NY-OD-2" in m[0]
     # 29 × −250 + 2500 + 1000 = −3750 $ = −15 R
     assert "−3 750 $" in m[0] or "-3 750 $" in m[0]
-    assert "−15,0 R" in m[0] and "🔴" in m[0]
+    assert "−15,0 R" in m[0] and "🟡" in m[0]
