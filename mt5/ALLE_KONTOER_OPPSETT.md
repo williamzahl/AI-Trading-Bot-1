@@ -1,0 +1,95 @@
+# Alle kontoer: nyeste EA og innstillinger (02.12.2026)
+
+## Filer
+
+| Fil | Versjon | Brukes på |
+|---|---|---|
+| `mt5/SMT_X1R.mq5` | **v3.51** | konto 1, 3 og 4 (SMT-EMA-1, SMT-EMA-2 og SMT-EMA-2.0) |
+| `mt5/NYSE_OpeningDrive.mq5` | **v4.30** | konto 1 og 2 (NY-OD-2 og NY-OD-1) |
+| `pine/SMT-EMA-1.0.pine` | | TradingView, konto 1 og 3 (bare visning) |
+| `pine/SMT-EMA-2.0.pine` | | TradingView, konto 4 (bare visning, A/B/C på) |
+| `pine/NYSE_OpeningDrive.pine` | v4.31 | TradingView, NY-OD (bare visning) |
+
+EA-ene handler selv. TradingView er bare for å se signalene, så du trenger ingen alerts eller webhooks.
+
+## Før du starter (gjelder alle)
+1. Lukk ingen åpne handler. EA-en finner sine egne handler igjen via magic number.
+2. På hver konto: legg filene i *File > Open Data Folder > MQL5 > Experts*, åpne dem i MetaEditor (F4) og trykk **F7**. Det skal stå *0 errors*.
+3. Fjern den gamle EA-en fra chartet (høyreklikk, *Expert list*, *Remove*) og dra den nye inn.
+4. I *Inputs*: trykk **Reset** nederst først. MT5 husker ellers gamle verdier. Sett deretter verdiene i tabellen under.
+5. Under *Common*: «Allow Algo Trading». Den grønne Algo Trading-knappen øverst skal være på.
+6. *Tools > Options > Expert Advisors > Allow WebRequest*: `https://smt-webhook-4dgq.onrender.com` skal stå der.
+7. Bare én kopi av hver EA per konto. To like EA-er på samme konto gir doble handler.
+
+EA-nøklene (InpKey) finner du i Render under *Environment*. Navnene står i tabellen.
+
+---
+
+## Konto 1: FTMO 50k (1515466555)
+To EA-er på samme konto, hver på sitt eget chart.
+
+**A) SMT_X1R v3.51 (SMT-EMA-1) på et US100.cash-chart**
+
+| Input | Verdi |
+|---|---|
+| InpSymNas / InpSymSpx | `US100.cash` / `US500.cash` (standard) |
+| InpKey | verdien av `EA_KEY_FTMO1` |
+| InpStrategyId | `x1r` (standard) |
+| InpChallenge | `true` (0,5 %) |
+| InpMgmt | 2) Trail 2R/1,5R (standard) |
+| InpABC | `false` (standard) |
+| InpInitialBalance | `50000` |
+
+**B) NYSE_OpeningDrive v4.30 (NY-OD-2) på et annet US100.cash-chart**
+
+| Input | Verdi |
+|---|---|
+| InpSymNas / InpSymSpx | `US100.cash` / `US500.cash` (standard) |
+| InpKey | verdien av `EA_KEY_FTMO1` (samme nøkkel som SMT) |
+| InpStrategyId | **`nyod2`** |
+| InpChallenge | `true` (1,0 %) |
+| InpTP_R / InpTrailStartR / InpTrailDistR | 10 / 5 / 3 (standard) |
+| InpInitialBalance | `50000` |
+
+## Konto 2: Pepperstone 1 (62161676)
+**NYSE_OpeningDrive v4.30 (NY-OD-1) på et NAS100-chart**
+
+| Input | Verdi |
+|---|---|
+| InpSymNas / InpSymSpx | **`NAS100` / `US500`** |
+| InpKey | verdien av `EA_KEY_KONTO2` |
+| InpStrategyId | `nyod` (standard) |
+| InpChallenge | **`false`** (gir 0,6 %) |
+| InpInitialBalance | startbalansen på kontoen |
+
+## Konto 3: Pepperstone 2 (62161681)
+**SMT_X1R v3.51 (SMT-EMA-2) på et NAS100-chart**
+
+| Input | Verdi |
+|---|---|
+| InpSymNas / InpSymSpx | **`NAS100` / `US500`** |
+| InpKey | verdien av `EA_KEY_KONTO3` |
+| InpStrategyId | **`x1r3`** |
+| InpChallenge | `true` (0,5 %) |
+| InpABC | `false` (standard) |
+| InpInitialBalance | startbalansen på kontoen |
+
+## Konto 4: Pepperstone 3 (62161682)
+**SMT_X1R v3.51 (SMT-EMA-2.0) på et NAS100-chart**
+
+| Input | Verdi |
+|---|---|
+| InpSymNas / InpSymSpx | **`NAS100` / `US500`** |
+| InpKey | verdien av `EA_KEY_KONTO4` (ny, lag den i Render først) |
+| InpStrategyId | **`x1r4`** |
+| InpChallenge | `true` (B = 0,5 %) |
+| **InpABC** | **`true`** (A 0,75 %, B 0,5 %, C 0,25 %) |
+| InpInitialBalance | startbalansen på kontoen |
+
+---
+
+## Sjekk etterpå
+- Telegram får «… startet på konto …» for hver EA (5 meldinger totalt).
+- `/status` viser alle 4 kontoene med 🟢 og riktig versjon: SMT v3.51 og NY-OD v4.30.
+- `/strategier` viser SMT-EMA-1, NY-OD-2, NY-OD-1, SMT-EMA-2 og SMT-EMA-2.0.
+- Hvis en konto ikke dukker opp, er det nesten alltid feil InpKey eller InpStrategyId.
