@@ -1,5 +1,5 @@
 //@version=6
-indicator("SMT-EMA", shorttitle="SMT-EMA", overlay=true, max_lines_count=500, max_labels_count=500, dynamic_requests=true, max_bars_back=500)
+indicator("SMT-EMA", shorttitle="SMT-EMA", overlay=true, max_lines_count=500, max_labels_count=500, max_polylines_count=100, dynamic_requests=true, max_bars_back=500)
 // SMT-X1R (SMT-X1B tuned on 2025-26: min strength 60, max 3 losses per day). Built from the Ny C 3M indicator (NAS100_SMT_NyC_3M.pine), separate file.
 // SMT on 1M candles, pivot 3, min strength 60, both "NAS holds" and "NAS sweeps",
 // no Bollinger filter, trend = NAS100 close vs EMA200 on 1M (with-trend only),
@@ -29,6 +29,8 @@ int tableBgTransp = input.int(15, "Table background transparency", minval=0, max
 string GROUP_LOOK = "Trade drawings (look)"
 string openLabelSizeInput = input.string("Small", "Open trade label size", options=["Tiny", "Small", "Normal"], group=GROUP_LOOK,
      tooltip="Small fits the phone. Normal is easier to read on a big PC screen.")
+bool showTrailPath = input.bool(true, "Show stop path and exit point on closed trades", group=GROUP_LOOK,
+     tooltip="Draws how the stop moved (stairs from the first stop to break-even / trailing stop) and an x where the trade closed. Shown on the latest 100 trades.")
 bool showZones = input.bool(true, "Shade risk (red) and target (green) on the open trade", group=GROUP_LOOK)
 string pastLabelMode = input.string("Small", "Labels on closed trades", options=["Small", "Tiny", "Hide"], group=GROUP_LOOK,
      tooltip="Hide or shrink the result labels on old trades if the chart gets crowded (on the phone).")
@@ -1491,6 +1493,8 @@ if canRunEngine
 //====================================================
 varip bool tOpen = false
 varip string tSetup = "B"
+varip array<int> slPathT = array.new<int>()
+varip array<float> slPathP = array.new<float>()
 varip int lastSigBullT = na
 varip int lastSigBearT = na
 varip array<float> abcR = array.from(0.0, 0.0, 0.0)
@@ -1581,6 +1585,8 @@ if nycEnabled and chartIsNAS
         if na(exitR) and nycBeR > 0 and not tBeDone and tMfe >= nycBeR
             tSL := tEntry
             tBeDone := true
+            array.push(slPathT, time)
+            array.push(slPathP, tSL)
             if sendMgmtAlerts and nycLive and tEntryTime > realtimeStart
                 alert(f_nycJson("move_sl_to_entry", tBull, tEntry, tSL, tTP, tRisk, tRiskUsd, tLots, na), alert.freq_all)
         if na(exitR) and nycTrailStartR > 0 and tMfe >= nycTrailStartR
@@ -1588,6 +1594,8 @@ if nycEnabled and chartIsNAS
             if tBull ? trailSL > tSL : trailSL < tSL
                 tSL := trailSL
                 tTrailDone := true
+                array.push(slPathT, time)
+                array.push(slPathP, tSL)
                 if sendMgmtAlerts and nycLive and tEntryTime > realtimeStart
                     alert(f_nycJson("move_sl_trail", tBull, close, tSL, tTP, tRisk, tRiskUsd, tLots, na), alert.freq_all)
         if not na(exitR)
@@ -1619,6 +1627,24 @@ if nycEnabled and chartIsNAS
                     lossDayCount := 1
             color resultColor = exitR > 0.01 ? bullishColor : exitR < -0.01 ? bearishColor : color.gray
             line.new(tEntryTime, tEntry, time, tEntry, xloc=xloc.bar_time, color=color.new(uiText, 30), width=1)
+            if showTrailPath
+                float exitPx = exitWhy == "TP" ? tTP : exitWhy == "time" ? close : tSL
+                // Stop path: stairs from the first stop through every BE / trail move to the exit.
+                if array.size(slPathT) > 0
+                    array<chart.point> pts = array.new<chart.point>()
+                    array.push(pts, chart.point.from_time(tEntryTime, tSL0))
+                    float lastP = tSL0
+                    for k = 0 to array.size(slPathT) - 1
+                        array.push(pts, chart.point.from_time(array.get(slPathT, k), lastP))
+                        lastP := array.get(slPathP, k)
+                        array.push(pts, chart.point.from_time(array.get(slPathT, k), lastP))
+                    array.push(pts, chart.point.from_time(time, lastP))
+                    polyline.new(pts, xloc=xloc.bar_time, line_color=color.new(exitR > 0.01 ? bullishColor : color.orange, 0), line_width=2)
+                // Entry -> exit and an x on the exit price.
+                line.new(tEntryTime, tEntry, time, exitPx, xloc=xloc.bar_time, color=color.new(uiText, 50), width=1, style=line.style_dotted)
+                label.new(time, exitPx, "", xloc=xloc.bar_time, style=label.style_xcross, size=size.tiny,
+                     color=exitR > 0.01 ? bullishColor : exitR < -0.01 ? bearishColor : color.gray,
+                     tooltip=exitWhy + " " + str.tostring(exitPx, format.mintick) + " = " + (exitR >= 0 ? "+" : "") + str.tostring(exitR, "0.00") + "R · " + str.format_time(time, "dd.MM HH:mm", "Europe/Oslo"))
             line.new(tEntryTime, tSL0, time, tSL0, xloc=xloc.bar_time, color=color.new(bearishColor, 30), width=1, style=line.style_dashed)
             line.new(tEntryTime, tTP, time, tTP, xloc=xloc.bar_time, color=color.new(bullishColor, 30), width=1, style=line.style_dashed)
             if pastLabelMode != "Hide"
@@ -1663,6 +1689,8 @@ if nycEnabled and chartIsNAS
             tTrailDone := false
             tDayKey := sigDayKey
             tSetup := sSetup
+            array.clear(slPathT)
+            array.clear(slPathP)
             float abcMult = not abcOn ? 1.0 : sSetup == "A" ? abcMultA : sSetup == "C" ? abcMultC : abcMultB
             tRiskUsd := (simBalance <= -accountSize * reduceAtPct / 100.0 ? riskReduced : riskNormal) * abcMult
             tLots := usdPerPointPerLot > 0 ? tRiskUsd / (riskPts * usdPerPointPerLot) : na
