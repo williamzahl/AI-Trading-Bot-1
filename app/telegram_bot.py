@@ -229,7 +229,6 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
     lines = [f"<b>{html.escape(strat.name)}</b> · <code>{strat.magic}</code>",
              "   " + ("✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}"),
              "   " + _ea_status(ea)]
-    lines += _risk_lines(strat)
     if ea is not None and getattr(ea, "login", None) and acc.login and ea.login != acc.login:
         lines.append(f"   ⚠️ EA kjører på feil konto ({ea.login})")
     from app.ea_bridge import off_account  # lokal import: ea_bridge importerer denne modulen
@@ -239,6 +238,9 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
                 and (seen is None or off[1] > guards.aware(seen).timestamp())):
         lines.append("   ⚠️ MT5 er ikke logget inn på noen konto" if off[0] == "0"
                      else f"   ⚠️ MT5 er logget inn på feil konto ({html.escape(off[0])})")
+    risk = _risk_lines(strat)
+    if risk:  # egen blokk med luft over og under (bare SMT-EMA-2)
+        lines += [""] + risk + [""]
     trades, losses, pnl = guards.strategy_counts(strat, acc)
     lines += ["   I dag: " + _trades(trades) + _losses(strat, trades, losses, always=True),
               f"   <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
