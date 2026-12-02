@@ -226,7 +226,7 @@ def _num(n: int) -> str:
 def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str]:
     why = guards.strategy_block(strat, acc)
     ea = _ea_for(strat, acc)
-    lines = [f"<b>{html.escape(strat.name)}</b> · {strat.magic}",
+    lines = [f"<b>{html.escape(strat.name)}</b> · <code>{strat.magic}</code>",
              "   " + ("✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}"),
              "   " + _ea_status(ea)]
     if ea is not None and getattr(ea, "login", None) and acc.login and ea.login != acc.login:

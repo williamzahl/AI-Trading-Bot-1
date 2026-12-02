@@ -844,7 +844,7 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
             info += f"{chr(10) if info else ''}Risiko: {extra['risk_pct']} % av balansen{half}"
         title = "➕ PÅFYLL" if extra.get("kind") == "add" else "✅ TRADE TATT"
         parts = [f"{trade_head(strat, acc)}\n{title} #{sig_id}",
-                 f"{icon} {side} {sig.exec_lot or 0:g} lot - {_e(symbol)}",
+                 f"{icon} {side} {sig.exec_lot or 0:g} lot - <code>{_e(symbol)}</code>",
                  f"Entry: {_e(price)}\nSL: {_e(sl)}\nTP: {_e(tp)}"]
         if risk_line:
             parts.append(risk_line)
