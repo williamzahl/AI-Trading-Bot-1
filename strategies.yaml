@@ -11,8 +11,8 @@
 #   1. x1r   -> ftmo1   (SMT-EMA-1, FTMO 50k 1515466555)        AKTIV
 #   2. nyod  -> konto2  (NY-OD-1, Pepperstone 62161676)       AKTIV, alene paa kontoen
 #   3. nyod2 -> ftmo1   (NY-OD-2, samme EA som nyod, paa FTMO) AKTIV
-#   4. x1r3  -> konto3  (SMT-EMA-2, Pepperstone 62161681)    alene paa kontoen
-#   5. x1r4  -> konto4  (SMT-EMA-2.0, Pepperstone 62161682)  A/B/C-risiko, test
+#   4. x1r3  -> konto3  (SMT-EMA-1, Pepperstone 62161681)    alene paa kontoen
+#   5. x1r4  -> konto4  (SMT-EMA-2, Pepperstone 62161682)    A/B/C-risiko, test
 #
 # Hver EA melder seg med kontoens noekkel (InpKey) + sin strategi-id
 # (InpStrategyId). Render skiller EA-ene paa samme konto med strategi-id-en.
@@ -116,6 +116,7 @@ strategies:
     sl_mode: level
     report_every: 30                 # milepæl i Telegram etter hver 30. trade
     backtest: {win: 30, avg_r: 0.52, p10: -5, p50: 17, p90: 30.5, r10: -15.5, r50: 6.5, r90: 20}   # des. 2021-nov. 2026, TP 10R + trail 5R/3R; p = sum R per 30 trades; r = realistisk (live = 1/3 av backtest), skrevet ned 02.12.2026
+    mgmt_short: "TP 10R · ½ påfyll og BE ved +2R · trail fra +5R · ut 16:00 NY"
     mgmt: "Kun 1 handel per dag (NY-åpningen), TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing SL fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
 
   nyod2:
@@ -131,11 +132,12 @@ strategies:
     sl_mode: level
     report_every: 30                 # milepæl i Telegram etter hver 30. trade
     backtest: {win: 30, avg_r: 0.52, p10: -5, p50: 17, p90: 30.5, r10: -15.5, r50: 6.5, r90: 20}   # des. 2021-nov. 2026, TP 10R + trail 5R/3R; p = sum R per 30 trades; r = realistisk (live = 1/3 av backtest), skrevet ned 02.12.2026
+    mgmt_short: "TP 10R · ½ påfyll og BE ved +2R · trail fra +5R · ut 16:00 NY"
     mgmt: "Kun 1 handel per dag (NY-åpningen), TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing SL fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
     # EA-en paa FTMO: InpKey = verdien av EA_KEY_FTMO1, InpStrategyId = nyod2
 
   x1r3:
-    name: SMT-EMA-2
+    name: SMT-EMA-1                  # samme strategi og risiko som x1r paa FTMO
     account: konto3                  # samme EA som x1r, alene paa Pepperstone 62161681
     enabled: true
     mode: auto
@@ -153,8 +155,8 @@ strategies:
     # InpSymNas = NAS100, InpSymSpx = US500
 
   x1r4:
-    name: SMT-EMA-2.0
-    account: konto4                  # SMT_EMA.mq5 v3.52 med A/B/C-risiko (InpABC = true), test side om side med SMT-EMA-2
+    name: SMT-EMA-2                  # SMT-EMA-1 + A/B/C-risiko
+    account: konto4                  # SMT_EMA.mq5 v3.52 med A/B/C-risiko (InpABC = true), test side om side med SMT-EMA-1 paa konto 3
     enabled: true
     mode: auto
     magic: 26113001

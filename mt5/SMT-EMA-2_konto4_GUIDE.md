@@ -1,8 +1,8 @@
-# SMT-EMA-2.0 på konto 4 (Pepperstone 3 · 62161682): steg for steg
+# SMT-EMA-2 på konto 4 (Pepperstone 3 · 62161682): steg for steg
 
 Filer:
-- EA: `mt5/SMT_EMA.mq5` (v3.52)
-- TradingView: `pine/SMT-EMA-2.0.pine` (viser A/B/C på chartet, handler ikke)
+- EA: `mt5/SMT_EMA.mq5` (v3.53)
+- TradingView: `pine/SMT-EMA-2.pine` (viser A/B/C på chartet, handler ikke)
 
 EA-en handler selv i MT5. TradingView er bare for å se signalene. Ikke lag noe alert eller webhook for konto 4.
 
@@ -49,18 +49,18 @@ EA-en handler selv i MT5. TradingView er bare for å se signalene. Ikke lag noe 
 Risikoen på en 50k-konto blir da A = 375 $, B = 250 $ og C = 125 $.
 
 ## 4. Sjekk at alt virker
-- *Toolbox > Experts* viser «SMT-EMA v3.52 startet. NAS100 mot US500 …».
-- Telegram får «SMT-EMA v3.52 startet på konto 62161682».
-- `/status` viser **4️⃣ Pepperstone 3** med **SMT-EMA-2.0** og EA v3.52 🟢.
+- *Toolbox > Experts* viser «SMT-EMA v3.53 startet. NAS100 mot US500 …».
+- Telegram får «SMT-EMA v3.53 startet på konto 62161682».
+- `/status` viser **4️⃣ Pepperstone 3** med **SMT-EMA-2** og EA v3.53 🟢.
 - Ved hver handel står det for eksempel «Oppsett: A (SMT-bias)» og «Risiko: 0.75 % av balansen» i TRADE TATT-meldingen.
 
 ## 5. TradingView (valgfritt, for å se A/B/C)
-1. Åpne Pine Editor, lim inn hele `pine/SMT-EMA-2.0.pine` og trykk **Save** og **Add to chart** på et **PEPPERSTONE:NAS100 1m**-chart.
-2. A/B/C-risiko er på som standard (*Settings* > **SMT-EMA-2.0: A/B/C risk (account 4)**).
-3. Labelene viser «SMT-EMA-2.0 BUY A …», og tabellen viser sum R per gruppe. Du trenger ikke lage noe alert.
+1. Åpne Pine Editor, lim inn hele `pine/SMT-EMA-2.pine` og trykk **Save** og **Add to chart** på et **PEPPERSTONE:NAS100 1m**-chart.
+2. A/B/C-risiko er på som standard (*Settings* > **SMT-EMA-2: A/B/C risk (account 4)**).
+3. Labelene viser «SMT-EMA-2 BUY A …», og tabellen viser sum R per gruppe. Du trenger ikke lage noe alert.
 
 ## Konto 1 og 3
-Ikke endre dem. De kan fortsette på sin versjon. Oppdaterer du dem til v3.52 senere, står InpABC = false som standard, og de handler da helt likt som før.
+Ikke endre dem. De kan fortsette på sin versjon. Oppdaterer du dem til v3.53 senere, står InpABC = false som standard, og de handler da helt likt som før.
 
 ## Hva du følger med på
 Etter cirka 100 handler sammenligner vi live med backtesten (2025–26): A cirka 0,29R, B 0,19R og C 0,04R i snitt per handel. Hvis A ikke er bedre enn C live, går vi tilbake til lik risiko.

@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_EMA.mq5  (v3.52)                                             |
+//| SMT_EMA.mq5  (v3.53)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -29,6 +29,7 @@
 //|  - v3.50: A/B/C-oppsett (SMT-bias 4 t, 1H-sone), valgfri risiko.  |
 //|  - v3.51: London-oekta (02-08 NY) teller som C (SMT-EMA-2.0).     |
 //|  - v3.52: nytt navn SMT-EMA (tidligere SMT-X1R), samme regler.    |
+//|  - v3.53: melder A/B/C av/på til Render (vises i /status).        |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -44,8 +45,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-EMA"
-#property description "SMT-EMA v3.52 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
-#property version   "3.52"
+#property description "SMT-EMA v3.53 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
+#property version   "3.53"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -65,7 +66,7 @@ input group "Symboler"
 input string InpSymNas        = "US100.cash";  // NAS100-symbol (handles)
 input string InpSymSpx        = "US500.cash";  // US500-symbol (sammenlignes)
 
-input group "SMT-deteksjon (som SMT-EMA-1.0.pine)"
+input group "SMT-deteksjon (som SMT-EMA-1.pine)"
 input int    InpPivot         = 3;      // Pivot (1M bars paa hver side)
 input int    InpMajorBars     = 24;     // Major swing: laveste/hoeyeste av siste N bars
 input double InpMinSwingATR   = 1.0;    // Major swing: min bevegelse bort fra nivaaet (x ATR)
@@ -133,7 +134,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.52";
+const string VER = "3.53";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -1167,7 +1168,8 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=" + VER + "&mgmt=" + g_mgmt;
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=" + VER + "&mgmt=" + g_mgmt +
+                "&abc=" + (InpABC ? "1" : "0") + ":" + DoubleToString(InpMultA, 2) + ":" + DoubleToString(InpMultB, 2) + ":" + DoubleToString(InpMultC, 2);
    int code = Http("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;

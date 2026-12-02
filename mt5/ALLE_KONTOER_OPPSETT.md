@@ -4,18 +4,18 @@
 
 | Fil | Versjon | Brukes på |
 |---|---|---|
-| `mt5/SMT_EMA.mq5` | **v3.52** | konto 1, 3 og 4 (SMT-EMA-1, SMT-EMA-2 og SMT-EMA-2.0) |
+| `mt5/SMT_EMA.mq5` | **v3.53** | konto 1, 3 og 4 (SMT-EMA-1, SMT-EMA-1 og SMT-EMA-2) |
 | `mt5/NY_OD.mq5` | **v4.31** | konto 1 og 2 (NY-OD-2 og NY-OD-1) |
-| `pine/SMT-EMA-1.0.pine` | | TradingView, konto 1 og 3 (bare visning) |
-| `pine/SMT-EMA-2.0.pine` | | TradingView, konto 4 (bare visning, A/B/C på) |
+| `pine/SMT-EMA-1.pine` | | TradingView, konto 1 og 3 (bare visning) |
+| `pine/SMT-EMA-2.pine` | | TradingView, konto 4 (bare visning, A/B/C på) |
 | `pine/NY-OD.pine` | v4.31 | TradingView, NY-OD (bare visning) |
 
 EA-ene handler selv. TradingView er bare for å se signalene, så du trenger ingen alerts eller webhooks.
 
 ## Nye navn (02.12.2026)
-- `SMT_X1R.mq5` heter nå **`SMT_EMA.mq5`** (v3.52) og `NYSE_OpeningDrive.mq5` heter **`NY_OD.mq5`** (v4.31). Reglene er helt like, bare navn og meldinger er endret.
+- `SMT_X1R.mq5` heter nå **`SMT_EMA.mq5`** (v3.53) og `NYSE_OpeningDrive.mq5` heter **`NY_OD.mq5`** (v4.31). Reglene er helt like, bare navn og meldinger er endret.
 - **Slett de gamle filene** (`SMT_X1R.mq5/.ex5` og `NYSE_OpeningDrive.mq5/.ex5`) fra *MQL5 > Experts*, så du ikke drar inn feil EA.
-- Strategi-id-ene (`x1r`, `x1r3`, `x1r4`, `nyod`, `nyod2`) og magic numbers er de samme. De er bare interne nøkler, og navnene du ser i Telegram er SMT-EMA-1, SMT-EMA-2, SMT-EMA-2.0, NY-OD-1 og NY-OD-2.
+- Strategi-id-ene (`x1r`, `x1r3`, `x1r4`, `nyod`, `nyod2`) og magic numbers er de samme. De er bare interne nøkler, og navnene du ser i Telegram er SMT-EMA-1 (konto 1 og 3), SMT-EMA-2 (konto 4), NY-OD-1 og NY-OD-2.
 - Åpne handler blir funnet igjen som før.
 
 ## Før du starter (gjelder alle)
@@ -34,7 +34,7 @@ EA-nøklene (InpKey) finner du i Render under *Environment*. Navnene står i tab
 ## Konto 1: FTMO 50k (1515466555)
 To EA-er på samme konto, hver på sitt eget chart.
 
-**A) SMT_EMA v3.52 (SMT-EMA-1) på et US100.cash-chart**
+**A) SMT_EMA v3.53 (SMT-EMA-1) på et US100.cash-chart**
 
 | Input | Verdi |
 |---|---|
@@ -69,7 +69,7 @@ To EA-er på samme konto, hver på sitt eget chart.
 | InpInitialBalance | startbalansen på kontoen |
 
 ## Konto 3: Pepperstone 2 (62161681)
-**SMT_EMA v3.52 (SMT-EMA-2) på et NAS100-chart**
+**SMT_EMA v3.53 (SMT-EMA-1) på et NAS100-chart**
 
 | Input | Verdi |
 |---|---|
@@ -81,7 +81,7 @@ To EA-er på samme konto, hver på sitt eget chart.
 | InpInitialBalance | startbalansen på kontoen |
 
 ## Konto 4: Pepperstone 3 (62161682)
-**SMT_EMA v3.52 (SMT-EMA-2.0) på et NAS100-chart**
+**SMT_EMA v3.53 (SMT-EMA-2) på et NAS100-chart**
 
 | Input | Verdi |
 |---|---|
@@ -96,6 +96,7 @@ To EA-er på samme konto, hver på sitt eget chart.
 
 ## Sjekk etterpå
 - Telegram får «… startet på konto …» for hver EA (5 meldinger totalt).
-- `/status` viser alle 4 kontoene med 🟢 og riktig versjon: SMT-EMA v3.52 og NY-OD v4.31.
-- `/strategier` viser SMT-EMA-1, NY-OD-2, NY-OD-1, SMT-EMA-2 og SMT-EMA-2.0.
+- `/status` viser alle 4 kontoene med 🟢 og riktig versjon: SMT-EMA v3.53 og NY-OD v4.31.
+- `/strategier` viser SMT-EMA-1 (konto 1), NY-OD-2, NY-OD-1, SMT-EMA-1 (konto 3) og SMT-EMA-2 (konto 4).
+- `/status` viser under SMT-EMA-2: «⚖️ A/B/C-risiko PÅ: A 0.75 % · B 0.5 % · C 0.25 %».
 - Hvis en konto ikke dukker opp, er det nesten alltid feil InpKey eller InpStrategyId.

@@ -229,6 +229,7 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
     lines = [f"<b>{html.escape(strat.name)}</b> · <code>{strat.magic}</code>",
              "   " + ("✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}"),
              "   " + _ea_status(ea)]
+    lines += _risk_lines(strat)
     if ea is not None and getattr(ea, "login", None) and acc.login and ea.login != acc.login:
         lines.append(f"   ⚠️ EA kjører på feil konto ({ea.login})")
     from app.ea_bridge import off_account  # lokal import: ea_bridge importerer denne modulen
@@ -242,6 +243,26 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
     lines += ["   I dag: " + _trades(trades) + _losses(strat, trades, losses, always=True),
               f"   <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
     return lines
+
+
+def _pct(x: float) -> str:
+    return f"{x:.2f}".rstrip("0").rstrip(".")
+
+
+def _risk_lines(strat: registry.Strategy) -> list[str]:
+    """Kort risikokontroll og A/B/C-risiko under hver strategi i /status."""
+    from app.ea_bridge import abc_of, mgmt_of  # lokal import: ea_bridge importerer denne modulen
+    out = []
+    mg = mgmt_of(strat.id) or strat.mgmt_short
+    if mg:
+        out.append(f"   🎯 {html.escape(mg)}")
+    abc = abc_of(strat.id)
+    rp = strat.risk_pct
+    if abc and rp:
+        on, (a, b, c) = abc
+        out.append(f"   ⚖️ A/B/C-risiko PÅ: A {_pct(rp * a)} % · B {_pct(rp * b)} % · C {_pct(rp * c)} %" if on
+                   else f"   ⚖️ Lik risiko {_pct(rp)} % (A/B/C av)")
+    return out
 
 
 def _trades(n: int) -> str:

@@ -1,5 +1,5 @@
 //@version=6
-indicator("SMT-EMA-1.0", shorttitle="SMT-EMA-1.0", overlay=true, max_lines_count=500, max_labels_count=500, max_polylines_count=100, dynamic_requests=true, max_bars_back=500)
+indicator("SMT-EMA-2", shorttitle="SMT-EMA-2", overlay=true, max_lines_count=500, max_labels_count=500, max_polylines_count=100, dynamic_requests=true, max_bars_back=500)
 // SMT-X1R (SMT-X1B tuned on 2025-26: min strength 60, max 3 losses per day). Built from the Ny C 3M indicator (NAS100_SMT_NyC_3M.pine), separate file.
 // SMT on 1M candles, pivot 3, min strength 60, both "NAS holds" and "NAS sweeps",
 // no Bollinger filter, trend = NAS100 close vs EMA200 on 1M (with-trend only),
@@ -149,8 +149,17 @@ float riskPctInput = input.float(0.5, "Risk per trade (% of account)", minval=0.
 float riskNormal = accountSize * riskPctInput / 100.0
 float riskReduced = riskNormal
 float reduceAtPct = 100.0
-// SMT-EMA-1.0: equal risk on every trade (no A/B/C sizing, see SMT-EMA-2.0 for that).
-string stratName = "SMT-EMA-1.0"
+string GROUP_ABC = "SMT-EMA-2: A/B/C risk (account 4)"
+bool abcOn = input.bool(true, "Size risk by setup A/B/C", group=GROUP_ABC,
+     tooltip="Same as InpABC in the SMT_X1R EA v3.51. C = SMT level inside a 1H zone (wick to body of a 1H swing, last N days) or in the London session. A = not C and an X1R SMT in the same direction in the last N hours. B = the rest. Off = every trade risks the same, but labels still show A/B/C. Backtest 2025-26 per 50k account: +51 235 $ / max DD 4 978 $ against +47 140 $ / 5 447 $ with equal risk.")
+float abcMultA = input.float(1.5, "A: x risk", minval=0.0, maxval=5.0, step=0.25, group=GROUP_ABC, inline="abc")
+float abcMultB = input.float(1.0, "B: x risk", minval=0.0, maxval=5.0, step=0.25, group=GROUP_ABC, inline="abc")
+float abcMultC = input.float(0.5, "C: x risk", minval=0.0, maxval=5.0, step=0.25, group=GROUP_ABC, inline="abc")
+string stratName = "SMT-EMA-2"
+int abcBiasHours = input.int(4, "SMT bias: same-direction SMT within (hours)", minval=1, maxval=24, group=GROUP_ABC)
+int abcZoneDays = input.int(5, "1H zone: swings from the last (days)", minval=1, maxval=20, group=GROUP_ABC)
+string abcLondon = input.session("0200-0800", "London session that counts as C (New York time)", group=GROUP_ABC)
+bool abcLondonOn = input.bool(true, "Use the London session rule", group=GROUP_ABC)
 int challengeStart = input.time(timestamp("01 Sep 2026 00:00 +0000"), "Count P/L and risk step from", group=GROUP_RISK)
 float usdPerPointPerLot = input.float(1.0, "USD per 1 point move for 1.00 lot", minval=0.01, step=0.01, group=GROUP_RISK,
      tooltip="Check in MT5 (symbol specification). On most NAS100 / US100 CFDs 1.00 lot = 1 USD per point. Lots = risk $ / (stop points x this).")
@@ -207,6 +216,47 @@ bool sendCounterTrend = input.bool(false, "Also alert counter-trend SMT (sent as
      tooltip="Off = bearish SMT in an UP trend and bullish SMT in a DOWN trend (and all SMT with no trend) are not alerted at all.")
 [biasNowPrice, biasRefPrice] = request.security(nasSymbol, "60", [close, close[biasLookbackBars]], lookahead=barmerge.lookahead_off)
 float bias24Pct = not na(biasRefPrice) and biasRefPrice != 0 ? 100.0 * (biasNowPrice - biasRefPrice) / biasRefPrice : na
+// SMT-EMA-2: 1H swing zones (2 candles each side), taken from the last closed 1H candle so nothing repaints.
+// Swing low zone = wick low to body low (support, used for buys). Swing high zone = body high to wick high (resistance, used for sells).
+[h1PL, h1LoW, h1LoB, h1PH, h1HiW, h1HiB, h1SwT] = request.security(nasSymbol, "60",
+     [ta.pivotlow(low, 2, 2)[1], low[3], math.min(open[3], close[3]), ta.pivothigh(high, 2, 2)[1], high[3], math.max(open[3], close[3]), time[3]],
+     lookahead=barmerge.lookahead_on)
+var array<float> zLo = array.new<float>()
+var array<float> zHi = array.new<float>()
+var array<int> zT = array.new<int>()
+var array<bool> zBull = array.new<bool>()
+var int zLastT = na
+if not na(h1SwT) and h1SwT != zLastT and (not na(h1PL) or not na(h1PH))
+    zLastT := h1SwT
+    if not na(h1PL)
+        array.push(zLo, h1LoW)
+        array.push(zHi, h1LoB)
+        array.push(zT, h1SwT)
+        array.push(zBull, true)
+    if not na(h1PH)
+        array.push(zLo, h1HiB)
+        array.push(zHi, h1HiW)
+        array.push(zT, h1SwT)
+        array.push(zBull, false)
+    while array.size(zT) > 0 and array.get(zT, 0) < time - (abcZoneDays + 1) * 86400000
+        array.shift(zLo)
+        array.shift(zHi)
+        array.shift(zT)
+        array.shift(zBull)
+f_inLondon(int t) =>
+    int a = int(str.tonumber(str.substring(abcLondon, 0, 2))) * 60 + int(str.tonumber(str.substring(abcLondon, 2, 4)))
+    int b = int(str.tonumber(str.substring(abcLondon, 5, 7))) * 60 + int(str.tonumber(str.substring(abcLondon, 7, 9)))
+    int m = hour(t, "America/New_York") * 60 + minute(t, "America/New_York")
+    a <= b ? m >= a and m < b : m >= a or m < b
+f_inH1Zone(bool bull, float price, int t) =>
+    bool hit = false
+    int n = array.size(zT)
+    if n > 0
+        for i = 0 to n - 1
+            int zt = array.get(zT, i)
+            if array.get(zBull, i) == bull and zt + 3 * 3600000 <= t and zt >= t - abcZoneDays * 86400000 and price >= array.get(zLo, i) and price <= array.get(zHi, i)
+                hit := true
+    hit
 string bias24State = na(bias24Pct) ? "NONE" : bias24Pct >= biasThresholdPct ? "UP" : bias24Pct <= -biasThresholdPct ? "DOWN" : "NONE"
 f_biasText() =>
     string pctText = na(bias24Pct) ? "n/a" : (bias24Pct >= 0 ? "+" : "") + str.tostring(bias24Pct, "#.##") + "%"
@@ -1442,8 +1492,13 @@ if canRunEngine
 // Trades are managed on closed chart candles (use a 1-minute chart).
 //====================================================
 varip bool tOpen = false
+varip string tSetup = "B"
 varip array<int> slPathT = array.new<int>()
 varip array<float> slPathP = array.new<float>()
+varip int lastSigBullT = na
+varip int lastSigBearT = na
+varip array<float> abcR = array.from(0.0, 0.0, 0.0)
+varip array<int> abcN = array.from(0, 0, 0)
 varip bool tBull = false
 varip int tEntryTime = na
 varip float tEntry = na
@@ -1486,6 +1541,7 @@ f_nycJson(string eventName, bool bull, float price, float sl, float tp, float ri
          q + "rr" + q + ":" + str.tostring(nycRR, "0.00") + "," +
          q + "risk_pct" + q + ":" + str.tostring(riskPctInput, "0.00") + "," +
          q + "trend_aligned" + q + ":true," +
+         q + "setup" + q + ":" + q + tSetup + q + "," +
          q + "event" + q + ":" + q + eventName + q + "," +
          q + "instrument" + q + ":" + q + syminfo.ticker + q + "," +
          q + "signal" + q + ":" + q + (bull ? "BUY" : "SELL") + q + "," +
@@ -1547,6 +1603,9 @@ if nycEnabled and chartIsNAS
             lastR := exitR
             array.push(closedR, exitR)
             array.push(closedTime, tEntryTime)
+            int abcIdx = tSetup == "A" ? 0 : tSetup == "C" ? 2 : 1
+            array.set(abcR, abcIdx, array.get(abcR, abcIdx) + exitR)
+            array.set(abcN, abcIdx, array.get(abcN, abcIdx) + 1)
             nTrades += 1
             sumR += exitR
             if exitR > 0.01
@@ -1589,7 +1648,7 @@ if nycEnabled and chartIsNAS
             line.new(tEntryTime, tSL0, time, tSL0, xloc=xloc.bar_time, color=color.new(bearishColor, 30), width=1, style=line.style_dashed)
             line.new(tEntryTime, tTP, time, tTP, xloc=xloc.bar_time, color=color.new(bullishColor, 30), width=1, style=line.style_dashed)
             if pastLabelMode != "Hide"
-                label.new(tEntryTime, tSL0, (pastLabelMode == "Tiny" ? "" : tBull ? stratName + " BUY " : stratName + " SELL ") + (exitR >= 0 ? "+" : "") + str.tostring(exitR, "0.0") + "R" + (pastLabelMode == "Tiny" ? "" : " (" + exitWhy + ")"),
+                label.new(tEntryTime, tSL0, (pastLabelMode == "Tiny" ? tSetup + " " : (tBull ? stratName + " BUY " : stratName + " SELL ") + tSetup + " ") + (exitR >= 0 ? "+" : "") + str.tostring(exitR, "0.0") + "R" + (pastLabelMode == "Tiny" ? "" : " (" + exitWhy + ")"),
                      xloc=xloc.bar_time, style=tBull ? label.style_label_up : label.style_label_down, size=pastLabelMode == "Tiny" ? size.tiny : size.small,
                      color=color.new(resultColor, 10), textcolor=color.black)
             if sendMgmtAlerts and nycLive and tEntryTime > realtimeStart
@@ -1597,6 +1656,15 @@ if nycEnabled and chartIsNAS
     // 2) New X1R signals: open one if no trade is running and the day is not stopped.
     while array.size(nycSignals) > 0
         NycSignal sig = array.shift(nycSignals)
+        int prevT = sig.bullish ? lastSigBullT : lastSigBearT
+        bool sBias = not na(prevT) and prevT < sig.signalTime and sig.signalTime - prevT <= abcBiasHours * 3600000
+        bool sZone = f_inH1Zone(sig.bullish, sig.level, sig.signalTime)
+        bool sLon = abcLondonOn and f_inLondon(sig.signalTime)
+        string sSetup = sZone or sLon ? "C" : sBias ? "A" : "B"
+        if sig.bullish
+            lastSigBullT := sig.signalTime
+        else
+            lastSigBearT := sig.signalTime
         int sigDayKey = f_dayKey(sig.entryTime)
         bool dayStopped = nycMaxLosses > 0 and sigDayKey == lossDayKey and lossDayCount >= nycMaxLosses
         if tOpen
@@ -1620,9 +1688,11 @@ if nycEnabled and chartIsNAS
             tBeDone := false
             tTrailDone := false
             tDayKey := sigDayKey
+            tSetup := sSetup
             array.clear(slPathT)
             array.clear(slPathP)
-            tRiskUsd := simBalance <= -accountSize * reduceAtPct / 100.0 ? riskReduced : riskNormal
+            float abcMult = not abcOn ? 1.0 : sSetup == "A" ? abcMultA : sSetup == "C" ? abcMultC : abcMultB
+            tRiskUsd := (simBalance <= -accountSize * reduceAtPct / 100.0 ? riskReduced : riskNormal) * abcMult
             tLots := usdPerPointPerLot > 0 ? tRiskUsd / (riskPts * usdPerPointPerLot) : na
             if nycLive and sig.entryTime > realtimeStart
                 alert(f_nycJson("entry", b, entryFill, tSL, tTP, riskPts, tRiskUsd, tLots, na), alert.freq_all)
@@ -1652,7 +1722,7 @@ if barstate.islast
             if not na(tTP)
                 openTargetFill := linefill.new(openEntryLine, openTargetLine, color.new(bullishColor, 85))
         float openLiveR = tBull ? (close - tEntry) / tRisk : (tEntry - (close + nycSpread)) / tRisk
-        openLabel := label.new(tEntryTime, tEntry, (tBull ? stratName + " BUY " : stratName + " SELL ") + str.tostring(tEntry, format.mintick) +
+        openLabel := label.new(tEntryTime, tEntry, (tBull ? stratName + " BUY " : stratName + " SELL ") + tSetup + " " + str.tostring(tEntry, format.mintick) +
              "  " + (openLiveR >= 0 ? "+" : "") + str.tostring(openLiveR, "0.00") + "R" +
              "\n" + (tTrailDone ? "tSL " : tBeDone ? "BE " : "SL ") + str.tostring(tSL, format.mintick) + "  TP " + (na(tTP) ? "none" : str.tostring(tTP, format.mintick)) +
              (openLabelSizeInput == "Tiny" ? "" : "\nRisk $" + str.tostring(tRiskUsd, "0") + " = " + (na(tLots) ? "?" : str.tostring(tLots, "0.00")) + " lot"),
@@ -1732,6 +1802,7 @@ if barstate.islast and showTradeTable
     color lastCol = na(lastR) ? txt : lastR > 0.01 ? bullishColor : lastR < -0.01 ? bearishColor : txt
     string balText = "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.00") + "%)"
     color balCol = liveBal >= accountSize ? bullishColor : bearishColor
+    string abcText = "A " + str.tostring(array.get(abcN, 0)) + "tr " + f_sr(array.get(abcR, 0)) + "R · B " + str.tostring(array.get(abcN, 1)) + "tr " + f_sr(array.get(abcR, 1)) + "R · C " + str.tostring(array.get(abcN, 2)) + "tr " + f_sr(array.get(abcR, 2)) + "R"
     // Header colored by state: green = in a trade, red = stopped for today, blue = waiting.
     color hdr = tOpen ? color.new(bullishColor, 35) : todayStopped ? color.new(bearishColor, 35) : color.new(color.blue, 45)
     table.cell(nycTable, 0, tableGap, stratName + " · " + (compact ? mgmtShort : "(1M SMT) " + mgmtShort), text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
@@ -1749,6 +1820,8 @@ if barstate.islast and showTradeTable
         f_row(4, tOpen ? "Open" : "Latest", na(tEntry) ? "-" : lastSide + str.tostring(tEntry, format.mintick) + (tOpen ? "" : " · " + (lastR >= 0 ? "+" : "") + str.tostring(lastR, "0.0") + "R"), tOpen ? txt : lastCol, sz)
         f_row(5, "SL / TP", na(tEntry) ? "-" : stopTag + str.tostring(tSL, format.mintick) + " / " + pxTP, txt, sz)
         f_row(6, "Live", tOpen ? f_money(liveUsd) + " · " + (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.00") + "R · max " + str.tostring(tMfe, "0.0") + "R" : "no open trade", openNowCol, sz)
+        if abcOn
+            f_row(8, "Trades · R", abcText, txt, sz)
         f_row(7, "Balance", "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.0") + "%)", balCol, sz)
     else
         f_row(1, "Data on chart from", na(firstSourceTime) ? "-" : str.format_time(firstSourceTime, "yyyy-MM-dd", "Europe/Oslo"), txt, sz)
@@ -1766,6 +1839,7 @@ if barstate.islast and showTradeTable
         f_row(13, "Today (closed)", str.tostring(todayN) + " trades, " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R = " + f_money(todayR * riskNormal) + " | losses " + str.tostring(lossesToday) + "/" + str.tostring(nycMaxLosses), todayR >= 0 ? txt : bearishColor, sz)
         f_row(14, "Last closed trade", lastText, lastCol, sz)
         f_row(15, "Balance in window incl. open", balText, balCol, sz)
+        f_row(17, "A/B/C sum R / trades" + (abcOn ? " (risk " + str.tostring(abcMultA, "0.0#") + "/" + str.tostring(abcMultB, "0.0#") + "/" + str.tostring(abcMultC, "0.0#") + "x)" : " (equal risk)"), abcText, txt, sz)
         f_row(16, "Updated", str.format_time(timenow, "HH:mm:ss", "Europe/Oslo") + (barstate.isrealtime ? " (live)" : " (history)"), txt, sz)
 // Trend EMA and Bollinger bands of this chart's market on 1M candles (display only).
 string GROUP_PLOTS = "EMA / Bollinger on chart"

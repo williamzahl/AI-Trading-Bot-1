@@ -106,6 +106,32 @@ def mgmt_of(eid: str) -> str:
     return MGMT.get(code, code)
 
 
+def abc_of(eid: str) -> tuple[bool, tuple[float, float, float]] | None:
+    """A/B/C-risiko som EA-en sist meldte: (på?, (A, B, C)-faktorer), None hvis EA-en ikke melder det."""
+    raw = get_setting(f"abc:{eid}") or ""
+    if not raw:
+        return None
+    on, _, rest = raw.partition(":")
+    try:
+        a, b, c = (float(x) for x in rest.split(":")) if rest else (1.5, 1.0, 0.5)
+    except ValueError:
+        a, b, c = 1.5, 1.0, 0.5
+    return on == "1", (a, b, c)
+
+
+async def _note_abc(acc: Account, strat, abc: str) -> None:
+    if not abc or not strat:
+        return
+    abc = abc[:32]
+    old = get_setting(f"abc:{strat.id}") or ""
+    if old == abc:
+        return
+    set_setting(f"abc:{strat.id}", abc)
+    if old and old[:1] != abc[:1]:
+        names, account_line = _who(acc, strat)
+        await _tell("\n".join([f"⚖️ A/B/C-RISIKO {'PÅ' if abc[:1] == '1' else 'AV'} · {names}", account_line]))
+
+
 async def _note_mgmt(acc: Account, strat, mgmt: str) -> None:
     if not mgmt or not strat:
         return
@@ -140,10 +166,18 @@ def _who(acc: Account, strat=None) -> tuple[str, str]:
     return names, f"🏦 {acc.name}{login}"
 
 
+def acc_num(acc: Account) -> str:
+    """Kontoens nummer-emoji (plassen i /status), f.eks. «4️⃣»."""
+    accs = list(registry.get().accounts)
+    n = accs.index(acc.id) + 1 if acc.id in accs else 0
+    return telegram_bot.NUM[n - 1] if 0 < n <= len(telegram_bot.NUM) else ""
+
+
 def _status_msg(acc: Account, strat, online: bool, lines: list[str]) -> str:
     names, account_line = _who(acc, strat)
     head = f"{'🟢 ONLINE' if online else '🔴 OFFLINE'} · {names}"
-    return "\n".join([head, account_line, ""] + lines)
+    num = acc_num(acc)
+    return "\n".join(([num] if num else []) + [head, account_line, ""] + lines)
 
 
 def _mark_down(eid: str, since_ts: float) -> None:
@@ -749,7 +783,7 @@ async def record_modified(acc: Account, *, strategy: str, position: str, sl: str
 
 async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: str = "", vps: str = "",
                     balance: str = "", equity: str = "", positions: str = "", version: str = "",
-                    conn: str = "", mgmt: str = "") -> str:
+                    conn: str = "", mgmt: str = "", abc: str = "") -> str:
     """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler)."""
     strat = _strat_for(acc, strategy)
     if strategy and not strat:
@@ -766,6 +800,7 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
     _, old_algo = _touch(acc, strat, login=login, algo=algo, vps=vps, version=version)
     await _ea_seen(acc, strat, old_algo, algo, conn)
     await _note_mgmt(acc, strat, mgmt)
+    await _note_abc(acc, strat, abc)
     # Balanse/equity/posisjoner gjelder hele kontoen; alle EA-ene paa kontoen melder det samme
     guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
                         algo=algo, vps=vps, version=version)
@@ -884,10 +919,17 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
         return
     strat = _strat_for(acc, strategy)
     head = tag(strat, acc) if strat else f"[{acc.name}]"
+    num = acc_num(acc)
+    nd = re.match(r"Ingen [\w-]+-trade i dag: (.*)", text, re.S)
+    if nd:
+        who = f"{strat.name} · {acc.name}" if strat else acc.name
+        await _tell("\n".join(([num] if num else []) +
+                               [f"📭 {who}", "", "Ingen trade i dag", f"Grunn: {_norsk(nd.group(1))}"])[:1000])
+        return
     sk = re.match(r"Signal (KJOEP|SALG) (\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}) ble ikke tatt: (.*)", text, re.S)
     if sk:
         await _tell(_skip_msg(head, sk.group(1) == "KJOEP", sk.group(2), _norsk(sk.group(3))))
         return
     icon = "📭 " if text.startswith("Ingen") else "⏭ " if text.startswith("Signal hoppet over") else \
         "⚠️ " if text.startswith("Ordre feilet") else "🛑 " if text.startswith("Hard-stopp") else ""
-    await _tell(f"{icon}{head} {_norsk(text)}"[:1000])
+    await _tell((f"{num}\n" if num else "") + f"{icon}{head} {_norsk(text)}"[:1000])
