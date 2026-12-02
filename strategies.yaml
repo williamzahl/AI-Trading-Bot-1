@@ -12,6 +12,7 @@
 #   2. nyod  -> konto2  (NY-OD-1, Pepperstone 62161676)       AKTIV, alene paa kontoen
 #   3. nyod2 -> ftmo1   (NY-OD-2, samme EA som nyod, paa FTMO) AKTIV
 #   4. x1r3  -> konto3  (SMT-EMA-2, Pepperstone 62161681)    alene paa kontoen
+#   5. x1r4  -> konto4  (SMT-EMA-ABC, Pepperstone 62161682)  A/B/C-risiko, test
 #
 # Hver EA melder seg med kontoens noekkel (InpKey) + sin strategi-id
 # (InpStrategyId). Render skiller EA-ene paa samme konto med strategi-id-en.
@@ -60,6 +61,14 @@ accounts:
     max_open_positions: 1            # bare SMT-X1R paa denne kontoen
     symbols: {NAS100: NAS100, US500: US500}
     guards: {}                       # ingen prop-firm-grenser
+  konto4:
+    name: Pepperstone 3
+    ea_key_env: EA_KEY_KONTO4        # ny tilfeldig noekkel i Render, lim samme inn i X1R-EA-en paa kontoen
+    login: "62161682"                # PepperstoneUK-Demo («Strategi 4»)
+    day_tz: Europe/Oslo
+    max_open_positions: 1            # bare SMT-X1R A/B/C paa denne kontoen
+    symbols: {NAS100: NAS100, US500: US500}
+    guards: {}
 
 # ------------------------------------------------------------------
 # PLANLAGT: kontoer som ikke er satt opp ennaa. Vises som egne plasser
@@ -141,6 +150,23 @@ strategies:
     max_losses_per_day: 3
     max_sl_pct: 1.0
     # EA-en: InpKey = verdien av EA_KEY_KONTO3, InpStrategyId = x1r3,
+    # InpSymNas = NAS100, InpSymSpx = US500
+
+  x1r4:
+    name: SMT-EMA-ABC
+    account: konto4                  # SMT-X1R v3.50 med A/B/C-risiko (InpABC = true), test side om side med SMT-EMA-2
+    enabled: true
+    mode: auto
+    magic: 26113001
+    symbols: [NAS100]
+    entry_events: [entry]
+    risk_pct: 0.5                    # B; A = 0,75 %, C = 0,25 % (InpMultA/InpMultC i EA-en)
+    rr: 3
+    sl_mode: level
+    report_every: 100
+    max_losses_per_day: 3
+    max_sl_pct: 1.0
+    # EA-en: InpKey = verdien av EA_KEY_KONTO4, InpStrategyId = x1r4, InpABC = true,
     # InpSymNas = NAS100, InpSymSpx = US500
 
 # ------------------------------------------------------------------
