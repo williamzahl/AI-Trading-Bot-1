@@ -835,7 +835,7 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         if extra.get("rs_bp"):
             info += f"{chr(10) if info else ''}NAS vs US500: {float(extra['rs_bp']):+.1f} bp"
         if extra.get("setup") in ("A", "B", "C"):
-            why = [w for w, k in (("SMT-bias", "bias"), ("1H-sone", "zone")) if extra.get(k) == "1"]
+            why = [w for w, k in (("SMT-bias", "bias"), ("1H-sone", "zone"), ("London", "lon")) if extra.get(k) == "1"]
             info += (f"{chr(10) if info else ''}Oppsett: {extra['setup']}"
                      + (f" ({' + '.join(why)})" if why else "")
                      + ("" if extra.get("abc") == "1" else " · lik risiko"))

@@ -744,3 +744,9 @@ def test_abc_setup_shown_on_trade(setup):
                                   "setup": "A", "bias": "1", "zone": "0", "abc": "1", "risk_pct": "0.75"})
     m = [x for x in SENT if "TRADE TATT" in x][0]
     assert "Oppsett: A (SMT-bias)" in m and "Risiko: 0.75 % av balansen" in m
+    SENT.clear()
+    c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "BUY",
+                                  "position": "78", "price": 27000, "sl": 26950, "tp": 27150, "lot": 1, "risk": 125,
+                                  "setup": "C", "bias": "1", "zone": "0", "lon": "1", "abc": "1", "risk_pct": "0.25"})
+    m = [x for x in SENT if "TRADE TATT" in x][0]
+    assert "Oppsett: C (SMT-bias + London)" in m

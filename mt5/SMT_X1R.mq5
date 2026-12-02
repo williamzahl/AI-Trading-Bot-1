@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_X1R.mq5  (v3.50)                                             |
+//| SMT_X1R.mq5  (v3.51)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -27,6 +27,7 @@
 //|  - v3.40: melder SL/TP som er flyttet manuelt til Telegram.      |
 //|  - v3.41: bruker faktisk fyllpris (SL/TP og risiko stemmer).     |
 //|  - v3.50: A/B/C-oppsett (SMT-bias 4 t, 1H-sone), valgfri risiko.  |
+//|  - v3.51: London-oekta (02-08 NY) teller som C (SMT-EMA-2.0).     |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -42,8 +43,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-X1R"
-#property description "SMT-X1R v3.50: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
-#property version   "3.50"
+#property description "SMT-X1R v3.51: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
+#property version   "3.51"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -117,11 +118,12 @@ input bool   InpObeyRender    = true;   // Foelg pause/stopp og "lukk alt" fra R
 
 input group "A/B/C-risiko (test paa konto 4)"
 input bool   InpABC           = false;  // Juster risiko etter oppsett A/B/C (false = lik risiko som foer)
-input double InpMultA         = 1.5;    // A: SMT-bias og ikke i 1H-sone (x risiko)
+input double InpMultA         = 1.5;    // A: SMT-bias, ikke 1H-sone, ikke London (x risiko)
 input double InpMultB         = 1.0;    // B: resten (x risiko)
-input double InpMultC         = 0.5;    // C: i 1H-sone uten SMT-bias (x risiko)
+input double InpMultC         = 0.5;    // C: i 1H-sone eller i London-oekta (x risiko)
 input int    InpBiasHours     = 4;      // SMT-bias: SMT i samme retning siste N timer
 input int    InpZoneDays      = 5;      // 1H-sone: swinger fra siste N dager (wick til body)
+input string InpLondonC       = "0200-0800"; // London-oekta (New York-tid) som teller som C. Tom = av
 
 input group "Diverse"
 input int    InpWarmupBars    = 6000;   // Historikk som leses inn ved start (1M bars)
@@ -130,7 +132,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.50";
+const string VER = "3.51";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -820,13 +822,23 @@ bool InH1Zone(const bool bull, const double price, const datetime t)
    return false;
   }
 
-// A = SMT-bias og ikke i 1H-sone, C = i 1H-sone uten bias, B = resten
-string SetupClass(const Sig &s, bool &bias, bool &zone)
+bool InLondonC(datetime srv)
+  {
+   if(StringLen(InpLondonC) < 9) return false;
+   int a = (int)StringToInteger(StringSubstr(InpLondonC, 0, 2)) * 60 + (int)StringToInteger(StringSubstr(InpLondonC, 2, 2));
+   int b = (int)StringToInteger(StringSubstr(InpLondonC, 5, 2)) * 60 + (int)StringToInteger(StringSubstr(InpLondonC, 7, 2));
+   int m = NYMinute(SrvToUTC(srv));
+   return a <= b ? (m >= a && m < b) : (m >= a || m < b);
+  }
+
+// v3.51 (SMT-EMA-2.0): C = i 1H-sone eller London-oekta, A = SMT-bias (og ikke C), B = resten
+string SetupClass(const Sig &s, bool &bias, bool &zone, bool &lon)
   {
    datetime prev = g_lastSigT[s.bull ? 1 : 0];
    bias = prev > 0 && prev < s.t && s.t - prev <= InpBiasHours * 3600;
    zone = InH1Zone(s.bull, s.level, s.t);
-   return bias && !zone ? "A" : zone && !bias ? "C" : "B";
+   lon = InLondonC(s.t);
+   return zone || lon ? "C" : bias ? "A" : "B";
   }
 
 void Skip(const Sig &s, const string why)
@@ -874,11 +886,11 @@ void OnSignal(const Sig &s)
    if(tickValue <= 0) tickValue = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_VALUE);
    if(tickSize <= 0 || tickValue <= 0) { Skip(s, "mangler tickverdi for " + InpSymNas); return; }
    double lossPerLot = risk / tickSize * tickValue;
-   bool sBias = false, sZone = false;
-   string setup = SetupClass(s, sBias, sZone);
+   bool sBias = false, sZone = false, sLon = false;
+   string setup = SetupClass(s, sBias, sZone, sLon);
    double mult = !InpABC ? 1.0 : setup == "A" ? InpMultA : setup == "C" ? InpMultC : InpMultB;
    double riskUsd = AccountInfoDouble(ACCOUNT_BALANCE) * RiskPct() * mult / 100.0;
-   PrintFormat("X1R: oppsett %s (bias %s, 1H-sone %s), risiko %.2f %%", setup, sBias ? "ja" : "nei", sZone ? "ja" : "nei", RiskPct() * mult);
+   PrintFormat("X1R: oppsett %s (bias %s, 1H-sone %s, London %s), risiko %.2f %%", setup, sBias ? "ja" : "nei", sZone ? "ja" : "nei", sLon ? "ja" : "nei", RiskPct() * mult);
    double lot = MathMin(riskUsd / lossPerLot, InpMaxLot);
    double marginPerLot = 0;
    if(OrderCalcMargin(b ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, InpSymNas, 1.0, entry, marginPerLot) && marginPerLot > 0)
@@ -922,7 +934,7 @@ void OnSignal(const Sig &s)
                    "&lot=" + DoubleToString(lot, 2) + "&risk=" + DoubleToString(realRisk, 2) +
                    "&strength=" + DoubleToString(s.strength, 0) + "&level=" + DoubleToString(s.level, dg) +
                    "&sweeper=" + (s.nasSw ? "NAS100" : "US500") + "&bar_time=" + UrlEncode(TimeToString(s.t, TIME_DATE | TIME_MINUTES)) +
-                   "&setup=" + setup + "&bias=" + (sBias ? "1" : "0") + "&zone=" + (sZone ? "1" : "0") +
+                   "&setup=" + setup + "&bias=" + (sBias ? "1" : "0") + "&zone=" + (sZone ? "1" : "0") + "&lon=" + (sLon ? "1" : "0") +
                    "&risk_pct=" + DoubleToString(RiskPct() * mult, 2) + "&abc=" + (InpABC ? "1" : "0");
       Enqueue(url);
      }
