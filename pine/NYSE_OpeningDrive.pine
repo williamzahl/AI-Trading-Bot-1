@@ -122,7 +122,10 @@ else if m > openMin - rangeMin and m < openMin and not na(rH) and state == 0
     sL := math.min(sL, sL_)
 
 if m == openMin - 1 and not na(rH)
-    rBox := box.new(rStart, rH, time + 60000 * 7, rL, xloc=xloc.bar_time, border_color=color.new(color.blue, 30), bgcolor=color.new(color.blue, 88))
+    // Boksen = selve rangen 09:00-09:29 NY (15:00-15:29 norsk tid). Prikkede linjer = vinduet for sweep og close utenfor.
+    rBox := box.new(rStart, rH, time + 60000, rL, xloc=xloc.bar_time, border_color=color.new(color.blue, 30), bgcolor=color.new(color.blue, 88))
+    line.new(time + 60000, rH, time + 60000 * (1 + breakWin + confirmW), rH, xloc=xloc.bar_time, color=color.new(color.blue, 40), style=line.style_dotted)
+    line.new(time + 60000, rL, time + 60000 * (1 + breakWin + confirmW), rL, xloc=xloc.bar_time, color=color.new(color.blue, 40), style=line.style_dotted)
 
 if m == openMin and state == 0 and not na(rH)
     state := 1
@@ -319,7 +322,7 @@ if showTable and barstate.islast
     table.cell(tb, 1, tableGap, state == 4 ? "I handel" : compact ? "1/dag" : "Kun 1 handel per dag", text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
     f_row(1, "I dag", status, uiText, sz)
     f_row(2, "Range", na(rH) ? "-" : str.tostring(rL, format.mintick) + " – " + str.tostring(rH, format.mintick) + (compact ? "" : " (" + str.tostring(rH - rL, "#.0") + " pt)"), uiText, sz)
-    f_row(3, "NAS vs US500", na(rsNow) ? "-" : str.tostring(rsNow, "+#.0;-#.0") + " bp (min " + str.tostring(minRS, "#.0") + ")", na(rsNow) ? uiText : math.abs(rsNow) > minRS ? cWin : uiText, sz)
+    f_row(3, "NAS vs US500", na(rsNow) ? "-" : str.tostring(rsNow, "+0.0;-0.0") + " bp (min " + str.tostring(minRS, "#.0") + ")", na(rsNow) ? uiText : math.abs(rsNow) > minRS ? cWin : uiText, sz)
     f_row(4, "Periode", (na(firstT) ? "-" : "fra " + str.format_time(firstT, "dd.MM.yy", "Europe/Oslo")) + " · " + str.tostring(nN) + " tr", uiText, sz)
     f_row(5, "P/L", f_money(bal) + " · " + (nN > 0 ? str.tostring(100.0 * nW / nN, "0") : "0") + "% vunnet", bal >= 0 ? cWin : cLoss, sz)
     f_row(6, "Siste", na(lastR) ? "-" : str.tostring(lastR, "+0.0;-0.0") + "R (" + lastWhy + ")", na(lastR) ? uiText : lastR > 0.01 ? cWin : lastR < -0.01 ? cLoss : uiText, sz)
