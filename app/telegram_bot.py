@@ -250,19 +250,16 @@ def _pct(x: float) -> str:
 
 
 def _risk_lines(strat: registry.Strategy) -> list[str]:
-    """Kort risikokontroll og A/B/C-risiko under hver strategi i /status."""
-    from app.ea_bridge import abc_of, mgmt_of  # lokal import: ea_bridge importerer denne modulen
-    out = []
-    mg = mgmt_of(strat.id) or strat.mgmt_short
-    if mg:
-        out.append(f"   🎯 {html.escape(mg)}")
-    abc = abc_of(strat.id)
-    rp = strat.risk_pct
-    if abc and rp:
-        on, (a, b, c) = abc
-        out.append(f"   ⚖️ A/B/C-risiko PÅ: A {_pct(rp * a)} % · B {_pct(rp * b)} % · C {_pct(rp * c)} %" if on
-                   else f"   ⚖️ Lik risiko {_pct(rp)} % (A/B/C av)")
-    return out
+    """Bare for A/B/C-strategien (abc: true i strategies.yaml): «⚖️ Risiko: A/B/C …» i /status."""
+    if not strat.abc:
+        return []
+    from app.ea_bridge import abc_of  # lokal import: ea_bridge importerer denne modulen
+    rep = abc_of(strat.id)
+    on, (a, b, c) = rep if rep else (True, (1.5, 1.0, 0.5))
+    rp = strat.risk_pct or 0.5
+    if not on:
+        return ["   ⚠️ Risiko: lik (A/B/C er AV i EA-en, sett InpABC = true)"]
+    return [f"   ⚖️ Risiko: A/B/C · A {_pct(rp * a)} % · B {_pct(rp * b)} % · C {_pct(rp * c)} %"]
 
 
 def _trades(n: int) -> str:

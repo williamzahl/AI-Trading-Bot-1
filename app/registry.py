@@ -87,7 +87,7 @@ class Strategy:
     max_trades_per_day: int | None = None
     max_signal_age_min: float = 15.0
     notify_info: bool = False
-    mgmt_short: str = ""  # kort risikokontroll-linje i /status (SMT-EA-ene melder sin egen)
+    abc: bool = False  # A/B/C-risiko (SMT-EMA-2): vises som «Risiko: A/B/C» i /status
     mgmt: str = ""  # risikokontroll i EA-en, vises i /strategier (X1R melder sitt eget valg)
     report_every: int = 0  # milepæl-melding i Telegram etter hver N. lukkede trade (0 = av)
     backtest: dict = field(default_factory=dict)  # forventning fra backtesten: win, avg_r, p10, p50, p90 (R per N trades)
@@ -227,8 +227,8 @@ def _parse_strategy(sid: str, d: dict, accounts: dict) -> Strategy:
     kw = {k: d[k] for k in ("enabled", "require_trend", "notify_info") if k in d}
     if d.get("mgmt"):
         kw["mgmt"] = str(d["mgmt"])
-    if d.get("mgmt_short"):
-        kw["mgmt_short"] = str(d["mgmt_short"])
+    if d.get("abc"):
+        kw["abc"] = bool(d["abc"])
     if d.get("report_every"):
         kw["report_every"] = int(d["report_every"])
     if d.get("backtest"):

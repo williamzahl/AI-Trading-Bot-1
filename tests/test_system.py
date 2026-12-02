@@ -756,11 +756,10 @@ def test_status_shows_abc_and_mgmt(setup):
     c = setup
     c.get("/mt5/heartbeat", params={"key": "x1r3-key", "strategy": "x1r3", "account": "62161681", "algo": "1",
                                     "vps": "0", "balance": 50000, "equity": 50000, "pos": 0, "ver": "3.53",
-                                    "mgmt": "trail2", "abc": "1:1.5:1:0.5"})
+                                    "mgmt": "trail2", "abc": "0:1.5:1:0.5"})
     txt = telegram_bot.status_text()
-    assert "🎯 Trailing SL fra +2R, 1,5R bak, TP 3R" in txt
-    assert "⚖️ A/B/C-risiko PÅ: A 0.75 % · B 0.5 % · C 0.25 %" in txt
-    assert "🎯 TP 10R · ½ påfyll og BE ved +2R · trail fra +5R · ut 16:00 NY" in txt
+    assert "⚖️ Risiko: A/B/C · A 0.75 % · B 0.5 % · C 0.25 %" in txt
+    assert txt.count("Risiko: A/B/C") == 1 and "🎯" not in txt
 
 
 def test_no_trade_today_message_is_clean(setup):
