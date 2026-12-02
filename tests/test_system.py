@@ -426,8 +426,8 @@ def test_x1r_alone_on_konto3(setup):
     assert r.text.startswith("id=")
     assert any("3️⃣ SMT-EMA-2 · [Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
-    assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣ <i>Strategi ikke satt opp</i>" in txt
-    assert "🟢 SMT-EMA-2: 1 trade · 0/3 tap\n" in txt and "4️⃣\n<b>Ledig plass</b>" in txt
+    assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣\n🏦 <b>Pepperstone 3</b> · 62161682" in txt
+    assert "🟢 SMT-EMA-2: 1 trade · 0/3 tap\n" in txt and "SMT-EMA-ABC" in txt
 
 
 def test_no_account_logged_in_is_silent(setup):
@@ -733,3 +733,14 @@ def test_milestone_nyod_waits_for_add_and_includes_it(setup):
     # 29 × −250 + 2500 + 1000 = −3750 $ = −15 R
     assert "−3 750 $" in m[0] or "-3 750 $" in m[0]
     assert "−15,0 R" in m[0] and "🟡" in m[0]
+
+
+def test_abc_setup_shown_on_trade(setup):
+    c = setup
+    hb2(c, "x1r3", key="x1r3-key", login="62161681", ver="3.50")
+    SENT.clear()
+    c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "BUY",
+                                  "position": "77", "price": 27000, "sl": 26950, "tp": 27150, "lot": 1, "risk": 375,
+                                  "setup": "A", "bias": "1", "zone": "0", "abc": "1", "risk_pct": "0.75"})
+    m = [x for x in SENT if "TRADE TATT" in x][0]
+    assert "Oppsett: A (SMT-bias)" in m and "Risiko: 0.75 % av balansen" in m

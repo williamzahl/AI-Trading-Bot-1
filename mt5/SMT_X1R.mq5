@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_X1R.mq5  (v3.41)                                             |
+//| SMT_X1R.mq5  (v3.50)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -26,6 +26,7 @@
 //|    5 BE ved +2R, TP 5R. Valget meldes til Render (/strategier).  |
 //|  - v3.40: melder SL/TP som er flyttet manuelt til Telegram.      |
 //|  - v3.41: bruker faktisk fyllpris (SL/TP og risiko stemmer).     |
+//|  - v3.50: A/B/C-oppsett (SMT-bias 4 t, 1H-sone), valgfri risiko.  |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -41,8 +42,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-X1R"
-#property description "SMT-X1R v3.41: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
-#property version   "3.41"
+#property description "SMT-X1R v3.50: SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NYSE-OD. Magic 26113001."
+#property version   "3.50"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -114,6 +115,14 @@ input int    InpHeartbeatSec  = 5;      // Status til Render hvert N sek
 input int    InpHttpTimeoutMs = 3000;   // Maks ventetid paa Render (ms)
 input bool   InpObeyRender    = true;   // Foelg pause/stopp og "lukk alt" fra Render naar den svarer
 
+input group "A/B/C-risiko (test paa konto 4)"
+input bool   InpABC           = false;  // Juster risiko etter oppsett A/B/C (false = lik risiko som foer)
+input double InpMultA         = 1.5;    // A: SMT-bias og ikke i 1H-sone (x risiko)
+input double InpMultB         = 1.0;    // B: resten (x risiko)
+input double InpMultC         = 0.5;    // C: i 1H-sone uten SMT-bias (x risiko)
+input int    InpBiasHours     = 4;      // SMT-bias: SMT i samme retning siste N timer
+input int    InpZoneDays      = 5;      // 1H-sone: swinger fra siste N dager (wick til body)
+
 input group "Diverse"
 input int    InpWarmupBars    = 6000;   // Historikk som leses inn ved start (1M bars)
 input int    InpCloseGraceSec = 2;      // Sek etter minuttskiftet foer baren regnes som lukket
@@ -121,7 +130,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.41";
+const string VER = "3.50";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -600,6 +609,7 @@ CFeat    g_fn, g_fs;
 CEngine  g_eng;
 bool     g_warm = false;
 datetime g_lastEngT = 0;
+datetime g_lastSigT[2] = {0, 0};   // siste SMT-signal per retning [0] = salg, [1] = kjoep (ogsaa de som ikke handles)
 datetime g_lastWarmTry = 0;
 string   g_queue[];
 datetime g_nextNet = 0, g_lastHb = 0;
@@ -684,8 +694,11 @@ void Feed(MqlRates &nr[], MqlRates &sr[], const bool live)
         {
          g_lastEngT = t;
          int k = g_eng.Step(bn, bs, sigs);
-         if(live)
-            for(int q = 0; q < k; q++) OnSignal(sigs[q]);
+         for(int q = 0; q < k; q++)
+           {
+            if(live) OnSignal(sigs[q]);
+            g_lastSigT[sigs[q].bull ? 1 : 0] = sigs[q].t;   // etterpaa: bias ser bare tidligere signaler
+           }
         }
      }
   }
@@ -786,6 +799,36 @@ double NormalizeLot(double lot)
    return MathMin(lot, mx);
   }
 
+// 1H support/motstand: swing (2 bars paa hver side) fra siste InpZoneDays dager.
+// Sone = fra wick til body: motstand [max(open, close), high], support [low, min(open, close)].
+bool InH1Zone(const bool bull, const double price, const datetime t)
+  {
+   MqlRates r[];
+   int n = CopyRates(InpSymNas, PERIOD_H1, 1, InpZoneDays * 24 + 8, r);
+   if(n < 5) return false;
+   for(int i = 2; i < n - 2; i++)
+     {
+      if(r[i].time + 3 * 3600 > t || r[i].time < t - InpZoneDays * 86400) continue;
+      bool isSw = true;
+      for(int k = i - 2; k <= i + 2 && isSw; k++)
+         if(k != i && (bull ? r[k].low < r[i].low : r[k].high > r[i].high)) isSw = false;
+      if(!isSw) continue;
+      double lo = bull ? r[i].low : MathMax(r[i].open, r[i].close);
+      double hi = bull ? MathMin(r[i].open, r[i].close) : r[i].high;
+      if(price >= lo && price <= hi) return true;
+     }
+   return false;
+  }
+
+// A = SMT-bias og ikke i 1H-sone, C = i 1H-sone uten bias, B = resten
+string SetupClass(const Sig &s, bool &bias, bool &zone)
+  {
+   datetime prev = g_lastSigT[s.bull ? 1 : 0];
+   bias = prev > 0 && prev < s.t && s.t - prev <= InpBiasHours * 3600;
+   zone = InH1Zone(s.bull, s.level, s.t);
+   return bias && !zone ? "A" : zone && !bias ? "C" : "B";
+  }
+
 void Skip(const Sig &s, const string why)
   {
    string m = StringFormat("Signal %s %s ble ikke tatt: %s", s.bull ? "KJOEP" : "SALG",
@@ -831,7 +874,11 @@ void OnSignal(const Sig &s)
    if(tickValue <= 0) tickValue = SymbolInfoDouble(InpSymNas, SYMBOL_TRADE_TICK_VALUE);
    if(tickSize <= 0 || tickValue <= 0) { Skip(s, "mangler tickverdi for " + InpSymNas); return; }
    double lossPerLot = risk / tickSize * tickValue;
-   double riskUsd = AccountInfoDouble(ACCOUNT_BALANCE) * RiskPct() / 100.0;
+   bool sBias = false, sZone = false;
+   string setup = SetupClass(s, sBias, sZone);
+   double mult = !InpABC ? 1.0 : setup == "A" ? InpMultA : setup == "C" ? InpMultC : InpMultB;
+   double riskUsd = AccountInfoDouble(ACCOUNT_BALANCE) * RiskPct() * mult / 100.0;
+   PrintFormat("X1R: oppsett %s (bias %s, 1H-sone %s), risiko %.2f %%", setup, sBias ? "ja" : "nei", sZone ? "ja" : "nei", RiskPct() * mult);
    double lot = MathMin(riskUsd / lossPerLot, InpMaxLot);
    double marginPerLot = 0;
    if(OrderCalcMargin(b ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, InpSymNas, 1.0, entry, marginPerLot) && marginPerLot > 0)
@@ -874,7 +921,9 @@ void OnSignal(const Sig &s)
                    "&price=" + DoubleToString(fill, dg) + "&sl=" + DoubleToString(sl, dg) + "&tp=" + DoubleToString(tp, dg) +
                    "&lot=" + DoubleToString(lot, 2) + "&risk=" + DoubleToString(realRisk, 2) +
                    "&strength=" + DoubleToString(s.strength, 0) + "&level=" + DoubleToString(s.level, dg) +
-                   "&sweeper=" + (s.nasSw ? "NAS100" : "US500") + "&bar_time=" + UrlEncode(TimeToString(s.t, TIME_DATE | TIME_MINUTES));
+                   "&sweeper=" + (s.nasSw ? "NAS100" : "US500") + "&bar_time=" + UrlEncode(TimeToString(s.t, TIME_DATE | TIME_MINUTES)) +
+                   "&setup=" + setup + "&bias=" + (sBias ? "1" : "0") + "&zone=" + (sZone ? "1" : "0") +
+                   "&risk_pct=" + DoubleToString(RiskPct() * mult, 2) + "&abc=" + (InpABC ? "1" : "0");
       Enqueue(url);
      }
   }
