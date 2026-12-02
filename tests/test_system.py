@@ -1,7 +1,7 @@
 """Ende-til-ende: TradingView -> Render -> EA, med risikovakter og Telegram."""
 import asyncio
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -758,7 +758,7 @@ def test_status_shows_abc_and_mgmt(setup):
                                     "vps": "0", "balance": 50000, "equity": 50000, "pos": 0, "ver": "3.53",
                                     "mgmt": "trail2", "abc": "0:1.5:1:0.5"})
     txt = telegram_bot.status_text()
-    assert "⚖️ Risiko: A/B/C\n   A 0.75 % · B 0.5 % · C 0.25 %" in txt
+    assert "\n\n   ⚖️ Risiko: A/B/C\n   A 0.75 % · B 0.5 % · C 0.25 %\n\n   I dag:" in txt
     assert txt.count("Risiko: A/B/C") == 1 and "🎯" not in txt
 
 
@@ -769,3 +769,32 @@ def test_no_trade_today_message_is_clean(setup):
                                  "text": "Ingen NY-OD-trade i dag: ingen sweep av range innen vinduet"})
     m = [x for x in SENT if "Ingen trade i dag" in x][0]
     assert m.startswith("1️⃣\n📭 NY-OD-2 · FTMO 50k\n\nIngen trade i dag\nGrunn: ingen sweep av range innen vinduet")
+
+
+def test_overnight_trade_counts_and_day_start(setup):
+    """En handel fra i går som lukkes i dag teller som trade i dag (aldri «2 trades · 3 tap»),
+    påfyll er ikke egen trade, og tap meldt før første balanse i dag trekkes fra dagsstart."""
+    from app import guards, registry as rg
+    from app.models import Signal
+    c = setup
+    acc = rg.get().account("ftmo1"); strat = rg.get().strategy("x1r")
+    hb2(c, "x1r", balance=50000, equity=50000)
+    for pos in ("21", "22", "23"):
+        c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "x1r", "symbol": "US100.cash", "side": "SELL",
+                                      "position": pos, "price": 27000, "sl": 27050, "tp": 26850, "lot": 1, "risk": 250})
+    _, start, _ = guards.day_window(acc)
+    with SessionLocal() as s:  # handel 21 ble åpnet i går kveld
+        s.query(Signal).filter(Signal.exec_order_id == "21").one().exec_at = start - timedelta(minutes=30)
+        s.commit()
+    for pos in ("21", "22", "23"):
+        c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": pos, "price": 27050,
+                                      "profit": -250, "reason": "SL"})
+    assert guards.strategy_counts(strat, acc) == (3, 3, -750.0)
+    assert guards.strategy_opened_today(strat, acc) == 2
+    txt = telegram_bot.status_text()
+    assert "3 trades · 3/3 tap" in txt and "2 trades" not in txt
+    # Ny dag: første balanse kommer etter at et tap allerede er meldt i dag
+    with SessionLocal() as s:
+        st = s.get(AccountState, "ftmo1"); st.day_key = "2000-01-01"; s.commit()
+    hb2(c, "x1r", balance=49250, equity=49250)
+    assert guards.get_state("ftmo1").day_start_balance == 50000

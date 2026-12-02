@@ -102,13 +102,22 @@ def update_state(acc: Account, *, login: str = "", balance=None, equity=None, po
                 st.initial_balance = acc.initial_balance or bal
             if st.day_key != key or st.day_start_balance is None:
                 st.day_key = key
-                st.day_start_balance = bal
+                st.day_start_balance = bal - _closed_today_before(s, acc, now)
         if eq is not None:
             st.equity = eq
         if acc.initial_balance:
             st.initial_balance = acc.initial_balance  # fila vinner
         s.commit()
         return st
+
+
+def _closed_today_before(s, acc: Account, now: datetime) -> float:
+    """Resultat av handler som allerede er meldt lukket i dag før første balanse i dag kom inn
+    (EA-en var av/ble lagt inn på nytt ved midnatt). Uten dette havner tapet utenfor «Konto i dag»."""
+    _, start, _ = day_window(acc, now)
+    v = s.query(func.coalesce(func.sum(Signal.close_profit), 0.0)).filter(
+        Signal.account_id == acc.id, Signal.closed_at >= start, Signal.closed_at <= now).scalar()
+    return float(v or 0)
 
 
 def _reset_fields(st: AccountState, acc: Account, bal: float | None) -> None:
@@ -259,22 +268,53 @@ def account_block(acc: Account) -> str | None:
     return None
 
 
-def strategy_counts(strat: Strategy, acc: Account) -> tuple[int, int, float]:
-    """(trades i dag, tap i dag, resultat i dag USD) for strategien."""
+def _today(acc: Account) -> tuple[datetime, datetime]:
     _, start, end = day_window(acc)
     cut = count_from(acc)
     if cut and cut > aware(start):
         start = cut
+    return aware(start), aware(end)
+
+
+def _is_add(sig: Signal) -> bool:
+    """Påfyll (NY-OD ved +2R) er en del av samme handel: teller i resultatet, ikke som egen trade/tap."""
+    return (sig.raw or {}).get("kind") == "add"
+
+
+def _day_rows(strat: Strategy, acc: Account) -> tuple[list[Signal], datetime, datetime]:
+    """Strategiens handler som ble åpnet ELLER lukket i dag (en handel fra i går som lukkes i dag er med)."""
+    start, end = _today(acc)
     with SessionLocal() as s:
-        q = s.query(Signal).filter(Signal.strategy_id == strat.id, Signal.exec_status == "FILLED",
-                                   Signal.exec_at >= start, Signal.exec_at < end)
-        trades = q.count()
-        closed = s.query(Signal).filter(Signal.strategy_id == strat.id, Signal.closed_at >= start,
-                                        Signal.closed_at < end)
-        losses = closed.filter(Signal.close_profit < 0).count()
-        pnl = s.query(func.coalesce(func.sum(Signal.close_profit), 0.0)).filter(
-            Signal.strategy_id == strat.id, Signal.closed_at >= start, Signal.closed_at < end).scalar()
-    return trades, losses, float(pnl or 0)
+        rows = s.query(Signal).filter(
+            Signal.strategy_id == strat.id,
+            ((Signal.exec_status == "FILLED") & (Signal.exec_at >= start) & (Signal.exec_at < end))
+            | ((Signal.closed_at >= start) & (Signal.closed_at < end))).all()
+        s.expunge_all()
+    return rows, start, end
+
+
+def _in(dt: datetime | None, start: datetime, end: datetime) -> bool:
+    return dt is not None and start <= aware(dt) < end
+
+
+def strategy_counts(strat: Strategy, acc: Account) -> tuple[int, int, float]:
+    """(trades i dag, tap i dag, resultat i dag USD) for strategien.
+
+    Trades = handler åpnet eller lukket i dag, slik at «3 tap» aldri står ved «2 trades» når en handel
+    fra kvelden før lukkes etter midnatt. Påfyll telles ikke som egne trades/tap, men er med i resultatet."""
+    rows, start, end = _day_rows(strat, acc)
+    mains = [r for r in rows if not _is_add(r)]
+    closed = [r for r in rows if _in(r.closed_at, start, end)]
+    trades = len(mains)
+    losses = sum(1 for r in mains if _in(r.closed_at, start, end) and (r.close_profit or 0) < 0)
+    pnl = sum(r.close_profit or 0 for r in closed)
+    return trades, losses, float(pnl)
+
+
+def strategy_opened_today(strat: Strategy, acc: Account) -> int:
+    """Handler åpnet i dag (for maks trades per dag)."""
+    rows, start, end = _day_rows(strat, acc)
+    return sum(1 for r in rows if not _is_add(r) and r.exec_status == "FILLED" and _in(r.exec_at, start, end))
 
 
 OUTCOME_ORDER = ("SL", "TP", "tSL", "manuell", "annet")
@@ -282,18 +322,14 @@ OUTCOME_ORDER = ("SL", "TP", "tSL", "manuell", "annet")
 
 def strategy_outcomes(strat: Strategy, acc: Account) -> dict[str, int]:
     """Utfall i dag for strategien: {"SL": n, "TP": n, "tSL": n, ...}. tSL = trailing SL i pluss."""
-    _, start, end = day_window(acc)
-    cut = count_from(acc)
-    if cut and cut > aware(start):
-        start = cut
+    rows, start, end = _day_rows(strat, acc)
     out: dict[str, int] = {}
-    with SessionLocal() as s:
-        rows = s.query(Signal.close_reason, Signal.close_profit).filter(
-            Signal.strategy_id == strat.id, Signal.closed_at >= start, Signal.closed_at < end).all()
-    for reason, profit in rows:
-        r = (reason or "").upper()
-        k = ("TP" if r == "TP" else "tSL" if r == "SL" and (profit or 0) > 0 else "SL" if r == "SL"
-             else "manuell" if r == "MANUAL" else "annet")
+    for r in rows:
+        if _is_add(r) or not _in(r.closed_at, start, end):
+            continue
+        reason, profit = (r.close_reason or "").upper(), r.close_profit or 0
+        k = ("TP" if reason == "TP" else "tSL" if reason == "SL" and profit > 0 else "SL" if reason == "SL"
+             else "manuell" if reason == "MANUAL" else "annet")
         out[k] = out.get(k, 0) + 1
     return {k: out[k] for k in OUTCOME_ORDER if k in out}
 
@@ -303,9 +339,10 @@ def strategy_block(strat: Strategy, acc: Account) -> str | None:
         return "strategien er slått av i strategies.yaml"
     if is_paused("strat", strat.id):
         return f"strategien er pauset (/resume {strat.id})"
-    trades, losses, _ = strategy_counts(strat, acc)
+    _, losses, _ = strategy_counts(strat, acc)
     if strat.max_losses_per_day and losses >= strat.max_losses_per_day:
         return f"{losses} tap i dag (maks {strat.max_losses_per_day})"
+    trades = strategy_opened_today(strat, acc) if strat.max_trades_per_day else 0
     if strat.max_trades_per_day and trades >= strat.max_trades_per_day:
         return f"{trades} trades i dag (maks {strat.max_trades_per_day})"
     return None
