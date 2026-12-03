@@ -43,6 +43,9 @@ services:
       - key: INTEL_BRIEF_TIME
         value: "15:00"
       # Valgfritt: krev ?key=... for /intel-sidene
+      # Egen Telegram-bot kun for nyheter (lag hos @BotFather). Første /start blir eier.
+      - key: NEWS_TELEGRAM_BOT_TOKEN
+        sync: false
       - key: INTEL_PAGE_KEY
         sync: false
       # Valgfritt: Claude Haiku vurderer nyhetene (noen få dollar/mnd). Tom = ord-regler.

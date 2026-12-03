@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app import config, ea_bridge, registry, telegram_bot
 from app.db import engine, init_db
-from app.intel import service as intel
+from app.intel import newsbot, service as intel
 from app.intel.web import router as intel_router
 from app.signals import latest_signals, parse_text, save_signal
 
@@ -33,6 +33,10 @@ async def lifespan(_: FastAPI):
         await telegram_bot.setup_webhook()
     except Exception:  # Telegram-feil skal aldri stoppe mottakeren
         log.exception("Kunne ikke sette opp Telegram")
+    try:
+        await newsbot.setup_webhook()
+    except Exception:
+        log.exception("Kunne ikke sette opp nyhetsboten")
     summary = asyncio.create_task(telegram_bot.daily_summary_loop())
     watchdog = asyncio.create_task(ea_bridge.ea_watchdog_loop())
     intel_task = asyncio.create_task(intel.intel_loop())
@@ -149,6 +153,22 @@ async def telegram_webhook(
         await telegram_bot.handle_update(update)
     except Exception:
         log.exception("Feil ved behandling av Telegram-oppdatering")
+    return {"ok": True}
+
+
+@app.post(newsbot.WEBHOOK_PATH)
+async def news_telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+):
+    if not newsbot.enabled() or not x_telegram_bot_api_secret_token or not secrets.compare_digest(
+        x_telegram_bot_api_secret_token, newsbot.webhook_secret()
+    ):
+        raise HTTPException(status_code=401)
+    try:
+        await newsbot.handle_update(await request.json())
+    except Exception:
+        log.exception("Feil i nyhetsboten")
     return {"ok": True}
 
 

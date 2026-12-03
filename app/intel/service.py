@@ -30,7 +30,7 @@ POLL_SECONDS = int(os.getenv("INTEL_POLL_SECONDS", "120"))
 MAX_ALERTS_PER_HOUR = int(os.getenv("INTEL_MAX_ALERTS_PER_HOUR", "8"))
 RESET_HM = (22, 15)
 SYMBOLS = {"NAS100": "NQ", "US500": "ES"}
-HORIZONS = {"intraday": "Intraday (i dag)", "swing": "Swing (1–5 dager)", "long": "Lang sikt (uker)"}
+HORIZONS = {"intraday": "1 dag", "swing": "1 uke", "long": "Lang sikt (uker)"}
 THRESHOLD = 0.2
 
 
@@ -132,13 +132,13 @@ def compute_bias(mkt: dict, events: list[dict], now: datetime | None = None) -> 
     now = now or datetime.now(UTC)
     start = session_start(now).astimezone(UTC)
     day_items = items_since(start)
-    swing_items = items_since(now - timedelta(days=3))
+    swing_items = items_since(now - timedelta(days=7), 1000)
     long_items = items_since(now - timedelta(days=14), 2000)
 
     cal_today = [e for e in events if e.get("surprise") is not None
                  and datetime.fromisoformat(e["time"]) >= start]
     cal_3d = [e for e in events if e.get("surprise") is not None
-              and datetime.fromisoformat(e["time"]) >= now - timedelta(days=3)]
+              and datetime.fromisoformat(e["time"]) >= now - timedelta(days=7)]
 
     out = {}
     for name, sym in SYMBOLS.items():
@@ -147,7 +147,7 @@ def compute_bias(mkt: dict, events: list[dict], now: datetime | None = None) -> 
         res = {}
         for hz, items, hl, sc, cal, w in (
             ("intraday", day_items, 6, 1.5, cal_today, (0.45, 0.35, 0.20)),
-            ("swing", swing_items, 24, 3.0, cal_3d, (0.60, 0.30, 0.10)),
+            ("swing", swing_items, 48, 3.0, cal_3d, (0.60, 0.30, 0.10)),
             ("long", long_items, 120, 6.0, [], (0.75, 0.25, 0.0)),
         ):
             m_score, m_why = tech[hz]
@@ -277,6 +277,62 @@ def bias_text() -> str:
     return "\n".join(lines)
 
 
+DAYS_NO = ["mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag"]
+
+
+def summary_text(now: datetime | None = None) -> str:
+    """/bias i nyhetsboten: bias 1 dag og 1 uke, viktigste nyheter og hva som kommer."""
+    now = now or datetime.now(UTC)
+    snap = snapshot(now)
+    bias = snap["live"]
+    osl = now.astimezone(OSLO)
+    lines = [f"🧭 <b>Bias {DAYS_NO[osl.weekday()]} {osl.strftime('%d.%m')}</b>"
+             + (f" (låst {BRIEF_TIME}, live nedenfor)" if snap["locked"] else "")]
+    if not bias:
+        lines.append("Ingen data ennå. Første innsamling kjører et par minutter etter oppstart.")
+    for name, res in bias.items():
+        d, w = res.get("intraday") or {}, res.get("swing") or {}
+        lines.append(f"\n<b>{name}</b>\n1 dag: {ARROW.get(d.get('label'), '-')} {d.get('score', 0):+.2f}"
+                     f"\n1 uke: {ARROW.get(w.get('label'), '-')} {w.get('score', 0):+.2f}")
+    why = ((bias.get("NAS100") or {}).get("intraday") or {}).get("why") or []
+    if why:
+        lines.append("\n<i>" + html.escape(" · ".join(why[:5])) + "</i>")
+
+    top = sorted((i for i in items_since(session_start(now).astimezone(UTC)) if i.score_nq or i.score_es),
+                 key=lambda i: -max(abs(i.score_nq), abs(i.score_es)))[:6]
+    lines.append("\n📰 <b>Viktigste nyheter siden i går kveld</b>")
+    if not top:
+        lines.append("Ingen viktige nyheter ennå.")
+    for i in top:
+        arrow = "🔴" if i.score_nq < 0 else "🟢"
+        note = f"\n   <i>{html.escape(i.ai_note)}</i>" if i.ai_note else ""
+        lines.append(f"{arrow} {i.published_at.astimezone(OSLO).strftime('%H:%M')} {html.escape(i.title[:160])}{note}")
+
+    events = snap["events"]
+    day_end = session_start(now).astimezone(UTC) + timedelta(days=1)
+    today = [e for e in events if now <= datetime.fromisoformat(e["time"]) < day_end]
+    done = [e for e in events if session_start(now).astimezone(UTC) <= datetime.fromisoformat(e["time"]) < now
+            and e.get("actual")]
+    week = [e for e in events if datetime.fromisoformat(e["time"]) >= day_end and e["impact"] == "High"]
+    lines.append("\n📅 <b>Kommer i dag</b>")
+    if not today:
+        lines.append("Ingen viktige tall igjen i dag.")
+    for e in today:
+        mark = "🔴" if e["impact"] == "High" else "🟠"
+        fc = f" (forv. {html.escape(e['forecast'])})" if e.get("forecast") else ""
+        lines.append(f"{mark} {_oslo(e['time'])} {html.escape(e['title'])}{fc}")
+    for e in done:
+        s_ = e.get("surprise")
+        eff = "" if s_ is None else f" → {'bearish' if s_ < 0 else 'bullish' if s_ > 0 else 'nøytral'}"
+        lines.append(f"✅ {_oslo(e['time'])} {html.escape(e['title'])}: {html.escape(e['actual'])} vs {html.escape(e.get('forecast') or '-')}{eff}")
+    if week:
+        lines.append("\n🗓 <b>Resten av uka (høy impact)</b>")
+        for e in week:
+            d = datetime.fromisoformat(e["time"]).astimezone(OSLO)
+            lines.append(f"{DAYS_NO[d.weekday()][:3]} {d.strftime('%H:%M')} {html.escape(e['title'])}")
+    return "\n".join(lines)
+
+
 def news_text(n: int = 8) -> str:
     items = [i for i in items_since(datetime.now(UTC) - timedelta(hours=24)) if i.score_nq or i.score_es][:n]
     if not items:
@@ -295,9 +351,11 @@ OUTBOX: list[str] = []  # siste meldinger (for egen varslingsbot og tester)
 
 
 async def _send(text: str) -> None:
-    """Nyheter sendes ALDRI til trading-boten. Egen varslingsbot kobles på her."""
+    """Nyheter sendes ALDRI til trading-boten, bare til den egne nyhetsboten."""
+    from app.intel import newsbot
     OUTBOX.append(text)
     del OUTBOX[:-50]
+    await newsbot.send(text)
 
 
 async def send_alerts(new: list[IntelItem], now: datetime) -> None:
