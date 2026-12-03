@@ -29,6 +29,8 @@ HELP = ("Kommandoer:\n"
         "/strategier – alle strategier med aktiv risikokontroll\n"
         "/stats – statistikk for alle handler per strategi\n"
         "/siste [strategi] – siste signaler\n"
+        "/bias – NAS100/US500-bias (intraday, swing, lang sikt)\n"
+        "/nyheter – siste vurderte nyheter\n"
         "/pause <strategi|konto|alle> – stopp nye ordre\n"
         "/resume <strategi|konto|alle> – start igjen (opphever også kontostopp)\n"
         "/lukk <konto> ja – lukk alle posisjoner på kontoen\n"
@@ -662,6 +664,12 @@ async def _handle_message(msg: dict) -> None:
         await _reply(chat_id, HELP)
     elif cmd == "/status":
         await _reply(chat_id, status_text(arg or None), True)
+    elif cmd == "/bias":
+        from app.intel import service as intel
+        await _reply(chat_id, intel.bias_text(), True)
+    elif cmd in ("/nyheter", "/news"):
+        from app.intel import service as intel
+        await _reply(chat_id, intel.news_text(), True)
     elif cmd == "/pnl":
         await _reply(chat_id, pnl_text(), True)
     elif cmd in ("/stats", "/statistikk"):

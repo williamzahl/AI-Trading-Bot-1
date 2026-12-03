@@ -35,6 +35,16 @@ services:
         sync: false
       - key: DAILY_SUMMARY_TIME
         value: "23:00"
+      # Fundamental Intelligence (/intel): nyheter, kalender og bias for NAS100/US500
+      - key: INTEL_ENABLED
+        value: "on"
+      - key: INTEL_ALERTS
+        value: "on"
+      - key: INTEL_BRIEF_TIME
+        value: "15:00"
+      # Valgfritt: krev ?key=... for /intel-sidene
+      - key: INTEL_PAGE_KEY
+        sync: false
 
 databases:
   - name: smt-db

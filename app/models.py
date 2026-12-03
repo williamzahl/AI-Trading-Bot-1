@@ -128,3 +128,32 @@ class EAState(Base):
     algo: Mapped[str | None] = mapped_column(String(1))
     vps: Mapped[str | None] = mapped_column(String(1))
     login_warned: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class IntelItem(Base):
+    """Én nyhet/post samlet inn av Fundamental Intelligence (app/intel)."""
+    __tablename__ = "intel_item"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)  # sha1 av normalisert tittel
+    source: Mapped[str] = mapped_column(String(32), index=True)
+    source_name: Mapped[str | None] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(512))
+    summary: Mapped[str | None] = mapped_column(String(1024))
+    url: Mapped[str | None] = mapped_column(String(1024))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    category: Mapped[str | None] = mapped_column(String(32), index=True)
+    tags: Mapped[str | None] = mapped_column(String(256))
+    score_nq: Mapped[float] = mapped_column(Float, default=0.0)  # -1 (bearish) .. +1 (bullish)
+    score_es: Mapped[float] = mapped_column(Float, default=0.0)
+    breaking: Mapped[bool] = mapped_column(Boolean, default=False)
+    alerted: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class IntelBlob(Base):
+    """JSON-tilstand for intel (bias, kalender, markedsdata, 15:00-snapshot)."""
+    __tablename__ = "intel_blob"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
