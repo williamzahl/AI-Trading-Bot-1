@@ -49,3 +49,10 @@ int BiasFilter()
 ```
 
 Hent én gang per minutt (ikke per tick), og test filteret i backtest/forward før det slås på.
+
+## AI-vurdering (valgfritt)
+
+Sett `ANTHROPIC_API_KEY` i Render (lag nøkkel på console.anthropic.com, sett et månedstak der).
+Da vurderer Claude Haiku 5.5 hver ny overskrift (retning NQ/ES, breaking, kort begrunnelse på norsk).
+Forventet kostnad: noen få dollar i måneden. Tak: `INTEL_AI_MAX_PER_DAY` (standard 1500 nyheter).
+Uten nøkkel brukes ord-reglene. Status vises under «Kilder» på /intel.

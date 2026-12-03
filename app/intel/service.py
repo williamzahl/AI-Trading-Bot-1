@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, select
 
 from app.db import SessionLocal
-from app.intel import calendar, feeds, market, score
+from app.intel import calendar, feeds, llm, market, score
 from app.models import IntelBlob, IntelItem
 
 log = logging.getLogger("smt-bot")
@@ -246,7 +246,7 @@ def alert_text(items: list[IntelItem]) -> str:
         arrow = "🔴" if it.score_nq < 0 else "🟢"
         link = f' <a href="{html.escape(it.url)}">lenke</a>' if it.url else ""
         parts.append(f"{arrow} <b>{html.escape(it.source_name or it.source)}</b> · NQ {it.score_nq:+.1f} ES {it.score_es:+.1f}\n"
-                     f"{html.escape(it.title[:300])}\n<i>{html.escape(it.tags or '')}</i>{link}")
+                     f"{html.escape(it.title[:300])}\n<i>{html.escape(it.ai_note or it.tags or '')}</i>{link}")
     return "🚨 <b>BREAKING</b>\n\n" + "\n\n".join(parts)
 
 
@@ -340,6 +340,13 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
     raw, st = await feeds.fetch_all()
     sources.update(st)
     new = store_items(raw, silent=first)
+    if llm.enabled():
+        if not first:
+            weights = {src.id: src.weight for src in feeds.SOURCES}
+            n = await llm.rescore(new, lambda sid: weights.get(sid, 1.0))
+            sources["AI (Claude)"] = f"ok ({n} vurdert nå, {llm.MODEL})"
+    else:
+        sources["AI (Claude)"] = "av (ANTHROPIC_API_KEY mangler, bruker ord-regler)"
 
     if not state.get("market_at") or now - datetime.fromisoformat(state["market_at"]) >= timedelta(minutes=5):
         mkt, mst = await market.fetch_market()

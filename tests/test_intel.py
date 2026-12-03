@@ -140,3 +140,31 @@ def test_page_key(setup, monkeypatch):  # noqa: F811
     monkeypatch.setenv("INTEL_PAGE_KEY", "abc")
     assert setup.get("/intel").status_code == 401
     assert setup.get("/intel?key=abc").status_code == 200
+
+
+def test_ai_rescore(fakes, monkeypatch):
+    from app.intel import llm
+    asyncio.run(service.cycle(first=True))
+    calls = []
+
+    async def classify(batch):
+        calls.append(batch)
+        return {b["id"]: {"nq": -0.9, "es": -0.4, "category": "export", "label": "Eksportkontroll/chips",
+                          "breaking": True, "note": "Nye chip-restriksjoner mot Kina"} for b in batch}
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(llm, "classify", classify)
+    fakes["rss"] = fakes["rss"].replace(b"Weather is nice", b"Commerce bars Nvidia H20 sales to China")
+    st = asyncio.run(service.cycle(first=False))
+    assert calls and len(calls[0]) == 1  # bare den nye nyheten sendes til AI
+    assert "ok (1 vurdert" in st["sources"]["AI (Claude)"]
+    assert any("Nye chip-restriksjoner" in m for m in SENT)
+    items = service.items_since(datetime.now(UTC) - timedelta(hours=1))
+    it = next(i for i in items if "H20" in i.title)
+    assert it.ai_note and it.score_nq <= -0.9 and it.breaking
+
+
+def test_ai_off_without_key(fakes, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    st = asyncio.run(service.cycle(first=True))
+    assert st["sources"]["AI (Claude)"].startswith("av")

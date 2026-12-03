@@ -45,6 +45,9 @@ services:
       # Valgfritt: krev ?key=... for /intel-sidene
       - key: INTEL_PAGE_KEY
         sync: false
+      # Valgfritt: Claude Haiku vurderer nyhetene (noen få dollar/mnd). Tom = ord-regler.
+      - key: ANTHROPIC_API_KEY
+        sync: false
 
 databases:
   - name: smt-db
