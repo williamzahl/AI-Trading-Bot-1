@@ -77,6 +77,18 @@ def _start_of(acc: Account) -> datetime | None:
     return d.replace(tzinfo=acc.tz) if d.tzinfo is None else d
 
 
+def ordinal(run: AccountRun) -> int:
+    """Nr. på perioden blant alle av samme type (FTMO Free Trial 1, 2 ...)."""
+    with SessionLocal() as s:
+        return s.query(AccountRun).filter(AccountRun.kind == run.kind, AccountRun.id <= run.id).count()
+
+
+def run_name(run: AccountRun) -> str:
+    """«FTMO Free Trial 1» / «FTMO Challenge · fase 1 2»; Pepperstone/demo uten nummer."""
+    name = kind_name(run.kind)
+    return f"{name} {ordinal(run)}" if is_ftmo(run.kind) else name
+
+
 def current(acc_id: str) -> AccountRun | None:
     with SessionLocal() as s:
         return s.query(AccountRun).filter(AccountRun.account_id == acc_id).order_by(AccountRun.id.desc()).first()
@@ -153,6 +165,8 @@ def numbers(acc: Account, run: AccountRun) -> dict:
         "pf": (sum(wins) / -sum(losses)) if losses else None, "avg_win": sum(wins) / len(wins) if wins else None,
         "avg_loss": sum(losses) / len(losses) if losses else None, "worst_day": worst_day, "max_loss": max_loss,
         "best_day": max(per_day.values()) if per_day else None,
+        "wins": sum(1 for r in mains if r.close_profit > 0),
+        "unknown": sum(1 for r in rows if (r.close_reason or "").upper() == "UKJENT" and r.close_profit is None),
         "lots": sum((r.exec_lot or 0) for r in rows),
     }
 
@@ -170,16 +184,14 @@ def objectives(acc: Account, run: AccountRun, n: dict | None = None) -> list[tup
         out.append((f"Min. {min_days:g} handelsdager", f"{n['days']}", n["days"] >= min_days or None))
     if g.daily_loss_pct is not None:
         lim = init * g.daily_loss_pct / 100
-        out.append((f"Maks dagstap −{_usd(lim)} $", f"−{_usd(n['worst_day'])} $ ({n['worst_day'] / init * 100:.1f} %)",
-                    n["worst_day"] < lim))
+        out.append(("Dagstap", f"{_neg(n['worst_day'])} $ (−{_usd(lim)} $ max)", n["worst_day"] < lim))
     if g.max_loss_pct is not None:
         lim = init * g.max_loss_pct / 100
-        out.append((f"Maks tap −{_usd(lim)} $", f"−{_usd(n['max_loss'])} $ ({n['max_loss'] / init * 100:.1f} %)",
-                    n["max_loss"] < lim))
+        out.append(("Totalt tap", f"{_neg(n['max_loss'])} $ (−{_usd(lim)} $ max)", n["max_loss"] < lim))
     if tgt:
         goal = init * tgt / 100
         p = n["profit"] or 0.0
-        out.append((f"Profit target {_usd(goal)} $", f"{_usd(p, True)} $ ({p / init * 100:+.1f} %)", p >= goal or None))
+        out.append((f"Profit target {_usd(goal)} $", f"\n     {_usd(p, True)} $ ({p / init * 100:+.1f} %)", p >= goal or None))
     return out
 
 
@@ -187,6 +199,11 @@ def _usd(v: float | None, sign: bool = False) -> str:
     if v is None:
         return "-"
     return (f"{v:+,.0f}" if sign else f"{v:,.0f}").replace(",", " ")
+
+
+def _neg(v: float) -> str:
+    """Tap som negativt tall, «0» uten minus."""
+    return f"−{_usd(v)}" if v >= 0.5 else "0"
 
 
 def _passed(objs: list) -> bool:
@@ -337,7 +354,8 @@ def block_reason(acc: Account) -> str | None:
     if st and st.login and run.login and st.login != run.login:
         return None  # ny konto: ny periode starter ved neste kontakt
     word = {"passed": "bestått", "failed": "strøket", "ended": "avsluttet"}[run.status]
-    return f"{kind_name(run.kind)} er {word} (/fase {acc.id} <type> for ny periode)"
+    nxt = {"ftmo_trial": "p1", "ftmo_p1": "p2", "ftmo_p2": "funded"}.get(run.kind, "p1")
+    return f"{run_name(run)} er {word} (ny periode: /fase {acc.id} {nxt})"
 
 
 # ---------------- Telegram-tekst ----------------
@@ -347,26 +365,21 @@ def _date(dt: datetime | None, acc: Account) -> str:
 
 
 def summary_text(acc: Account, run: AccountRun, headline: bool = False, disabled: bool = False) -> str:
-    """Kontoblokk: type, status, periode, mål og nøkkeltall (HTML)."""
+    """Kontoblokk: status og navn med nr., konto, periode, balanse, mål og handler (HTML)."""
     n = numbers(acc, run)
-    name, icon, _, _ = KINDS.get(run.kind, (run.kind, "🏦", None, None))
     login = f" · {html.escape(run.login)}" if run.login else ""
-    lines = []
-    if headline:
-        big = {"passed": "🎉 BESTÅTT", "failed": "❌ STRØKET", "ended": "⏹ AVSLUTTET"}.get(run.status, "🟢 AKTIV")
-        lines += [f"{big} · {html.escape(name)}", f"🏦 {html.escape(acc.name)}{login}", ""]
-        if disabled:
-            lines += ["🔒 MT5 sier «trade disabled» (10017)", "Kontoen er stengt, ingen nye handler her", ""]
-    else:
-        lines += [f"🏦 <b>{html.escape(acc.name)}</b>{login}", f"{icon} {html.escape(name)}",
-                  f"Status: <b>{STATUS.get(run.status, run.status)}</b>"]
+    big = {"passed": "🎉 BESTÅTT", "failed": "❌ STRØKET", "ended": "⏹ AVSLUTTET"}.get(run.status, "🟢 AKTIV")
+    lines = [f"<b>{big} · {html.escape(run_name(run))}</b>", f"🏦 {html.escape(acc.name)}{login}", ""]
+    if disabled:
+        lines += ["🔒 MT5 sier «trade disabled» (10017)", "Kontoen er stengt, ingen nye handler her", ""]
     end = _date(run.ended_at, acc) if run.ended_at else "nå"
     days = (guards.aware(run.ended_at or guards.now_utc()) - guards.aware(run.started_at)).days + 1
     lines.append(f"📅 {_date(run.started_at, acc)} – {end} ({days} dag{'er' if days != 1 else ''})")
     if n["balance"] is not None:
+        lines.append(f"💰 Balanse {_usd(n['balance'])} $")
         p = n["profit"]
-        pct = f", {p / n['initial'] * 100:+.2f} %" if p is not None and n["initial"] else ""
-        lines.append(f"💰 Balanse {_usd(n['balance'])} $" + (f" ({_usd(p, True)} ${pct})" if p is not None else ""))
+        if p is not None and n["initial"]:
+            lines.append(f"     ({_usd(p, True)} $, {p / n['initial'] * 100:+.2f} %)")
     objs = objectives(acc, run, n)
     if objs and is_ftmo(run.kind):
         lines += ["", "🎯 <b>Mål</b>"]
@@ -374,17 +387,19 @@ def summary_text(acc: Account, run: AccountRun, headline: bool = False, disabled
             mark = "✅" if ok else "❌" if ok is False else "⏳"
             lines.append(f"{mark} {label}: {val}")
     if n["trades"]:
-        wr = f" · {n['win_rate']:.0f} % vunnet" if n["win_rate"] is not None else ""
-        pf = f" · PF {n['pf']:.2f}" if n["pf"] is not None else ""
-        lines += ["", f"📈 {n['trades']} trade{'s' if n['trades'] != 1 else ''}{wr}{pf} · {n['days']} handelsdag"
-                  + ("er" if n["days"] != 1 else "")]
-        avg = [f"snitt vinn {_usd(n['avg_win'], True)} $" if n["avg_win"] is not None else "",
-               f"snitt tap {_usd(n['avg_loss'], True)} $" if n["avg_loss"] is not None else ""]
-        if any(avg):
-            lines.append("💵 " + " · ".join(a for a in avg if a).capitalize())
+        lines += ["", "📈 <b>Handler</b>", f"{n['trades']} trade{'s' if n['trades'] != 1 else ''} · "
+                  f"{n['days']} handelsdag{'er' if n['days'] != 1 else ''}"]
+        if n["win_rate"] is not None:
+            lines.append(f"WR: {n['win_rate']:.0f} % ({n['wins']} av {n['trades']} vunnet)")
+        lines.append(f"PF: {n['pf']:.2f}" if n["pf"] is not None else "PF: – (ingen tap)")
+        if n["avg_win"] is not None:
+            lines.append(f"Snitt vinn: {_usd(n['avg_win'], True)} $")
+        if n["avg_loss"] is not None:
+            lines.append(f"Snitt tap: {_usd(n['avg_loss'], True)} $")
         if n["per_day"]:
-            worst = min(n["per_day"].values())
-            lines.append(f"📆 Beste dag {_usd(n['best_day'], True)} $ · verste {_usd(worst, True)} $")
+            lines.append(f"Beste dag: {_usd(n['best_day'], True)} $ · verste: {_usd(min(n['per_day'].values()), True)} $")
+        if n["unknown"]:
+            lines.append(f"❔ {n['unknown']} handel{'er' if n['unknown'] != 1 else ''} uten meldt resultat (/rett)")
     if run.status != "active" and is_ftmo(run.kind):
         nxt = {"ftmo_trial": "p1", "ftmo_p1": "p2", "ftmo_p2": "funded"}.get(run.kind, "p1")
         lines += ["", f"👉 Ny konto: sett ny login i strategies.yaml, eller /fase {acc.id} {nxt}"]
@@ -417,7 +432,7 @@ def history_text() -> str:
                 continue
             n = numbers(acc, r)
             lines.append(f"{STATUS[r.status].split()[0]} {_date(r.started_at, acc)[:5]}–{_date(r.ended_at, acc)} "
-                         f"{html.escape(kind_name(r.kind))} {html.escape(r.login or '')}: "
+                         f"{html.escape(run_name(r))} · {html.escape(r.login or '')}: "
                          f"{_usd(n['profit'], True)} $")
     return "\n".join(lines)
 

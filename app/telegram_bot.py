@@ -32,6 +32,7 @@ HELP = ("Kommandoer:\n"
         "/handler [strategi|konto] – siste lukkede handler: utfall (TP/SL/tSL/MC/EA), P/L og R\n"
         "/handel <nr> – alt om én handel\n"
         "/varsler – velg hvilke varsler du får\n"
+        "/rett <nr> <mc|tp|sl|ea> [beløp] – rett utfall (og P/L) på en handel som står med «?»\n"
         "/fase <konto> <trial|p1|p2|funded|pepperstone> – sett konto-type (ny periode hvis forrige er ferdig)\n"
         "/avslutt <konto> <bestått|strøket|avsluttet> – avslutt perioden manuelt\n"
         "/siste [strategi] – siste signaler\n"
@@ -560,6 +561,36 @@ def trades_text(target: str | None = None, limit: int = 15) -> str:
     return "\n".join(lines)
 
 
+_FIX = {"mc": "MANUAL", "manuell": "MANUAL", "tp": "TP", "sl": "SL", "tsl": "SL", "ea": "EA", "so": "SO"}
+
+
+def fix_trade(arg: str, code: str, amount: str = "") -> str:
+    """/rett 55 mc [2300]: sett utfall (hele handelen med påfyll) og ev. samlet P/L."""
+    from app.ea_bridge import _group  # lokal import
+    reason = _FIX.get(code.lower())
+    try:
+        sig_id = int(arg.lstrip("#"))
+        total = float(amount.replace(",", ".").replace("$", "")) if amount else None
+    except ValueError:
+        reason = None
+    if not reason:
+        return "Skriv /rett <nr> <mc|tp|sl|ea> [beløp], f.eks. /rett 55 mc eller /rett 55 mc 2300"
+    with SessionLocal() as s:
+        sig = s.get(Signal, sig_id)
+        if not sig or not sig.closed_at:
+            return f"Fant ingen lukket handel #{sig_id} (se /handler)."
+        group = _group(s, sig)
+        for r in group:
+            r.close_reason = reason
+        if total is not None:
+            lots = sum(r.exec_lot or 0 for r in group) or len(group)
+            for r in group:
+                r.close_profit = round(total * ((r.exec_lot or 0) or 1) / lots, 2)
+                r.raw = dict(r.raw or {}, estimated=False)
+        s.commit()
+    return "✅ Rettet\n\n" + trade_text(str(group[0].id))
+
+
 def trade_text(arg: str) -> str:
     """/handel <nr>: hele historien om én handel."""
     from app.ea_bridge import _close_text, _group  # lokal import
@@ -819,6 +850,9 @@ async def _handle_message(msg: dict) -> None:
         await _reply(chat_id, trades_text(arg or None), True)
     elif cmd == "/handel":
         await _reply(chat_id, trade_text(arg), True)
+    elif cmd == "/rett":
+        await _reply(chat_id, fix_trade(arg, parts[2] if len(parts) > 2 else "",
+                                        parts[3] if len(parts) > 3 else ""), True)
     elif cmd in ("/varsler", "/varsel"):
         text, kb = notify_view()
         await call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=kb)
