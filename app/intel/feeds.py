@@ -6,12 +6,13 @@ og Google News-søk som fanger opp det mediene skriver om postene i løpet av mi
 Legg til eller fjern kilder i SOURCES.
 """
 import asyncio
+import os
 import hashlib
 import html
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote_plus
 
@@ -20,6 +21,10 @@ from defusedxml import ElementTree as ET
 
 log = logging.getLogger("smt-bot")
 UA = {"User-Agent": "Mozilla/5.0 (compatible; FundamentalIntel/1.0)"}
+
+
+FAST = int(os.getenv("INTEL_FAST_SECONDS", "30"))       # Trump, Fed, Det hvite hus
+GNEWS_EVERY = int(os.getenv("INTEL_GNEWS_SECONDS", "600"))  # hvert Google News-søk (spres utover)
 
 
 def gnews(q: str) -> str:
@@ -34,23 +39,25 @@ class Source:
     weight: float = 1.0      # viktighet: ganges med nyhetsscoren
     priority: bool = False   # kan gi breaking-varsel alene
     kind: str = "rss"        # rss | fedreg
+    every: int = 120         # sekunder mellom hver sjekk (Google News: sjeldnere for å unngå 429)
+    offset: int = 0          # forskyvning av første sjekk (sekunder)
 
 
 SOURCES: list[Source] = [
     # Trump: Truth Social-arkiv + mediedekning av postene
-    Source("trump", "Trump (Truth Social)", "https://trumpstruth.org/feed", 1.5, True),
+    Source("trump", "Trump (Truth Social)", "https://trumpstruth.org/feed", 1.5, True, every=FAST),
     Source("trump_news", "Trump i media", gnews('Trump "Truth Social" (tariff OR stocks OR China OR Fed OR chips)'), 1.3, True),
-    Source("whitehouse", "Det hvite hus", "https://www.whitehouse.gov/presidential-actions/feed/", 1.3, True),
+    Source("whitehouse", "Det hvite hus", "https://www.whitehouse.gov/presidential-actions/feed/", 1.3, True, every=FAST),
     # Regulering / eksportkontroll mot amerikansk teknologi
     Source("bis", "Federal Register (BIS)",
            "https://www.federalregister.gov/api/v1/documents.json?conditions[agencies][]=industry-and-security-bureau"
-           "&order=newest&per_page=20", 1.3, True, "fedreg"),
+           "&order=newest&per_page=20", 1.3, True, "fedreg", every=300),
     Source("export_news", "Eksportkontroll/chips", gnews('export controls (Nvidia OR chips OR semiconductor OR AMD)'), 1.2, True),
     Source("tariff_news", "Toll", gnews('tariffs (Nasdaq OR stocks OR tech OR semiconductors)'), 1.2, True),
     Source("antitrust", "Antitrust/regulering",
            gnews('(antitrust OR FTC OR DOJ OR "EU fine") (Apple OR Google OR Alphabet OR Meta OR Amazon OR Microsoft OR Nvidia)'), 1.0),
     # Fed og makro
-    Source("fed", "Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml", 1.3, True),
+    Source("fed", "Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml", 1.3, True, every=FAST),
     Source("fed_news", "Fed i media", gnews('(Powell OR FOMC OR "Fed officials") rates'), 1.0),
     # Storbanker
     Source("jpm", "JPMorgan", gnews('JPMorgan (strategist OR Dimon OR outlook) (stocks OR "S&P 500" OR Nasdaq)'), 1.0),
@@ -62,6 +69,11 @@ SOURCES: list[Source] = [
     Source("futures_news", "Futures i media", gnews('("Nasdaq futures" OR "stock futures" OR "S&P 500 futures")'), 1.0),
     Source("megacaps", "Megacaps", gnews('(Nvidia OR Apple OR Microsoft OR Alphabet OR Amazon OR Meta OR Tesla OR Broadcom) shares'), 0.8),
 ]
+
+
+for _i, _s in enumerate(s for s in SOURCES if "news.google.com" in s.url):
+    _s.every = GNEWS_EVERY // 2 if _s.priority and _s.id == "trump_news" else GNEWS_EVERY
+    _s.offset = _i * 67  # spre Google-kallene utover (ca. ett kall i minuttet)
 
 
 @dataclass
@@ -138,24 +150,74 @@ def parse_fedreg(src: Source, data: dict) -> list[RawItem]:
     return out
 
 
+class RateLimited(Exception):
+    def __init__(self, retry_after: int | None):
+        super().__init__(f"429 Too Many Requests (venter {retry_after or 'auto'} s)")
+        self.retry_after = retry_after
+
+
 async def fetch_source(client: httpx.AsyncClient, src: Source) -> tuple[list[RawItem], str | None]:
     try:
         r = await client.get(src.url, headers=UA, timeout=15, follow_redirects=True)
+        if r.status_code == 429:
+            ra = r.headers.get("retry-after", "")
+            raise RateLimited(int(ra) if ra.isdigit() else None)
         r.raise_for_status()
         items = parse_fedreg(src, r.json()) if src.kind == "fedreg" else parse_rss(src, r.content)
         return items, None
+    except RateLimited as e:
+        _backoff(src, e.retry_after)
+        return [], str(e)
     except Exception as e:  # én død kilde skal aldri stoppe resten
         return [], f"{type(e).__name__}: {str(e)[:120]}"
 
 
+# ---------------- tidsplan per kilde ----------------
+# Hver kilde har sitt eget intervall. Ved 429 dobles ventetiden (maks 1 time),
+# og den går tilbake til normalt etter første vellykkede kall.
+
+_next: dict[str, datetime] = {}
+_penalty: dict[str, int] = {}
+
+
+def _backoff(src: Source, retry_after: int | None = None) -> None:
+    wait = max(retry_after or 0, min(3600, max(src.every, 300) * 2 ** _penalty.get(src.id, 0)))
+    _penalty[src.id] = _penalty.get(src.id, 0) + 1
+    _next[src.id] = datetime.now(timezone.utc) + timedelta(seconds=wait)
+
+
+def due(now: datetime | None = None, sources: list[Source] | None = None) -> list[Source]:
+    now = now or datetime.now(timezone.utc)
+    out = []
+    for s in sources or SOURCES:
+        if s.id not in _next:
+            _next[s.id] = now + timedelta(seconds=s.offset)
+        if now >= _next[s.id]:
+            out.append(s)
+    return out
+
+
+def _done(src: Source, ok: bool, now: datetime) -> None:
+    if ok:
+        _penalty.pop(src.id, None)
+        _next[src.id] = now + timedelta(seconds=src.every)
+    elif src.id not in _penalty or _next.get(src.id, now) <= now:
+        _next[src.id] = now + timedelta(seconds=max(src.every, 120))  # vanlig feil: prøv igjen litt senere
+
+
 async def fetch_all(sources: list[Source] | None = None) -> tuple[list[RawItem], dict[str, str | None]]:
-    sources = sources or SOURCES
+    """Henter kildene som står for tur (eller alle oppgitte kilder)."""
+    now = datetime.now(timezone.utc)
+    sources = sources or due(now)
+    if not sources:
+        return [], {}
     async with httpx.AsyncClient() as client:
         res = await asyncio.gather(*(fetch_source(client, s) for s in sources))
     items, status = [], {}
     for src, (its, err) in zip(sources, res):
         items.extend(its)
         status[src.id] = err or f"ok ({len(its)})"
+        _done(src, not err, now)
         if err:
             log.info("Intel-kilde %s feilet: %s", src.id, err)
     return items, status

@@ -116,3 +116,34 @@ def factors(mkt: dict, sym: str) -> dict[str, tuple[float, list[str]]]:
         why_l.append(f"20 dager {m['ret20']:+.1f}%")
 
     return {"intraday": (_avg(intra), why_i), "swing": (_avg(swing), why_s), "long": (_avg(long), why_l)}
+
+
+# ---------------- Fear & Greed (CNN) ----------------
+
+FG_URL = "https://production.dataviz.cnn.io/index/fearandgreed/graphdata"
+FG_NO = {"extreme fear": "ekstrem frykt", "fear": "frykt", "neutral": "nøytral", "greed": "grådighet",
+         "extreme greed": "ekstrem grådighet"}
+
+
+def parse_fear_greed(data: dict) -> dict | None:
+    fg = data.get("fear_and_greed") or {}
+    if fg.get("score") is None:
+        return None
+    r = lambda k: round(float(fg[k]), 1) if fg.get(k) is not None else None
+    rating = str(fg.get("rating") or "").lower()
+    return {"score": r("score"), "rating": rating, "rating_no": FG_NO.get(rating, rating),
+            "prev_close": r("previous_close"), "week_ago": r("previous_1_week"), "month_ago": r("previous_1_month")}
+
+
+async def fetch_fear_greed() -> tuple[dict | None, str]:
+    """CNN Fear & Greed (0 = ekstrem frykt, 100 = ekstrem grådighet). Gratis, uten nøkkel."""
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                             "Chrome/124.0 Safari/537.36", "Referer": "https://edition.cnn.com/", "Accept": "application/json"}
+    try:
+        async with httpx.AsyncClient() as client:
+            r = await client.get(FG_URL, headers=headers, timeout=15)
+            r.raise_for_status()
+            fg = parse_fear_greed(r.json())
+        return fg, "ok" if fg else "tomt svar"
+    except Exception as e:
+        return None, f"{type(e).__name__}: {str(e)[:100]}"

@@ -19,8 +19,9 @@ WEBHOOK_PATH = "/telegram/news/webhook"
 OWNER_KEY = "news_owner_chat_id"
 HELP = ("📰 Nyhetsbot for NAS100 og US500\n\n"
         "/bias – bias for 1 dag og 1 uke, viktigste nyheter og hva som kommer i dag\n"
-        "/nyheter – siste vurderte nyheter\n\n"
-        "Breaking-varsler og bias kl. 15:00 kommer automatisk.")
+        "/nyheter – siste nyheter med middels/høy viktighet\n\n"
+        "Automatisk: 🚨 varsel (med lyd) bare for saker som kan flytte NQ/ES, ⏰ 10 min før CPI/NFP/FOMC, "
+        "📊 tallet med en gang det er ute, stille 📰 nyhetslogg for middels/høy viktighet, og bias kl. 15:00.")
 
 
 def token() -> str:
@@ -48,11 +49,32 @@ async def call(method: str, **payload) -> dict:
     return data
 
 
-async def send(text: str, chat_id: str | None = None) -> None:
+def split(text: str, limit: int = 3900) -> list[str]:
+    """Deler lange meldinger på avsnitt (aldri midt i en HTML-tagg) under Telegram-grensen."""
+    out, cur = [], ""
+    for para in text.split("\n\n"):
+        while len(para) > limit:  # ett avsnitt alene er for langt: del på linjer
+            cut = para.rfind("\n", 0, limit)
+            cut = cut if cut > 0 else limit
+            out.append(para[:cut])
+            para = para[cut:].lstrip("\n")
+        if cur and len(cur) + 2 + len(para) > limit:
+            out.append(cur)
+            cur = para
+        else:
+            cur = f"{cur}\n\n{para}" if cur else para
+    if cur:
+        out.append(cur)
+    return out
+
+
+async def send(text: str, chat_id: str | None = None, silent: bool = False) -> None:
     chat = chat_id or owner_chat_id()
     if not (enabled() and chat):
         return
-    await call("sendMessage", chat_id=chat, text=text[:4000], parse_mode="HTML", disable_web_page_preview=True)
+    for part in split(text):
+        await call("sendMessage", chat_id=chat, text=part, parse_mode="HTML", disable_web_page_preview=True,
+                   disable_notification=silent)
 
 
 async def setup_webhook() -> None:
