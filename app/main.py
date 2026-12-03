@@ -11,6 +11,8 @@ from sqlalchemy import text
 
 from app import config, ea_bridge, registry, telegram_bot
 from app.db import engine, init_db
+from app.intel import service as intel
+from app.intel.web import router as intel_router
 from app.signals import latest_signals, parse_text, save_signal
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -33,12 +35,15 @@ async def lifespan(_: FastAPI):
         log.exception("Kunne ikke sette opp Telegram")
     summary = asyncio.create_task(telegram_bot.daily_summary_loop())
     watchdog = asyncio.create_task(ea_bridge.ea_watchdog_loop())
+    intel_task = asyncio.create_task(intel.intel_loop())
     yield
     summary.cancel()
     watchdog.cancel()
+    intel_task.cancel()
 
 
 app = FastAPI(title="SMT Bot", lifespan=lifespan)
+app.include_router(intel_router)
 
 
 def client_ip(request: Request) -> str | None:
