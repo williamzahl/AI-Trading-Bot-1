@@ -133,7 +133,7 @@ def test_brief_locks_once(fakes, monkeypatch):
     asyncio.run(service.cycle(first=False, now=t + timedelta(minutes=2)))
     briefs = [m for m in service.OUTBOX if m.startswith("🧭")]
     assert not SENT
-    assert len(briefs) == 1 and "låst 15:00" in briefs[0]
+    assert len(briefs) == 1 and "Låst 15:00" in briefs[0]
     assert service.get_blob("brief:2026-12-02")["bias"]["US500"]
 
 
@@ -257,7 +257,8 @@ ANALYSIS = {"intraday": {"nq": -0.6, "es": -0.4, "combined": -0.5, "confidence":
             "headline": "Chip-restriksjoner presser tech før åpning", "drivers": ["Ny eksportkontroll", "VIX opp"],
             "trump": "Ingen nye beslutninger, bare retorikk.", "flip": "Kald CPI kan snu dagen",
             "week_view": "Uka avhenger av NFP fredag.", "model": "claude-haiku-5-5",
-            "events": [{"title": "CPI m/m", "when": "tor 14:30", "view": "Over 0.3 % = bearish NQ"}]}
+            "events": [{"title": "CPI m/m", "when": "tor 14:30", "view": "Over 0.3 % = bearish NQ"}],
+            "notes": ["Ikke jag brudd før 15:30"]}
 
 
 def test_ai_analysis_blends_and_shows(fakes, setup, monkeypatch):  # noqa: F811
@@ -276,7 +277,7 @@ def test_ai_analysis_blends_and_shows(fakes, setup, monkeypatch):  # noqa: F811
     nq = st["bias"]["NAS100"]["intraday"]
     assert nq["ai"] == -0.6 and abs(nq["score"] - (0.7 * nq["quant"] + 0.3 * -0.6)) < 0.002
     comb = st["bias"]["COMBINED"]
-    assert comb["intraday"]["ai"] == -0.5 and comb["swing"]["ai"] == 0.25 and comb["intraday"]["confidence"] == 0.7
+    assert comb["intraday"]["ai"] == -0.5 and comb["swing"]["ai"] == 0.25 and comb["intraday"]["confidence"] == 0.42  # modell og Haiku uenige: 0.7 x 0.6
     # ikke ny analyse før det har gått 15 min
     n = len(fakes["contexts"])
     asyncio.run(service.cycle(first=False))
