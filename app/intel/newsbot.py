@@ -19,9 +19,10 @@ WEBHOOK_PATH = "/telegram/news/webhook"
 OWNER_KEY = "news_owner_chat_id"
 HELP = ("📰 Nyhetsbot for NAS100 og US500\n\n"
         "/bias – bias for 1 dag og 1 uke, viktigste nyheter og hva som kommer i dag\n"
+        "/confirm – Haiku dobbeltsjekker siste /bias mot ferske data\n"
         "/nyheter – siste nyheter med middels/høy viktighet\n\n"
-        "Automatisk: 🚨 varsel (med lyd) bare for saker som kan flytte NQ/ES, ⏰ 10 min før CPI/NFP/FOMC, "
-        "📊 tallet med en gang det er ute, stille 📰 nyhetslogg for middels/høy viktighet, og bias kl. 15:00.")
+        "Varsel med lyd: KUN røde ForexFactory-tall (faktisk mot forventet og hva det betyr).\n"
+        "Stille (uten lyd): ⏰ 10 min før CPI/NFP/FOMC, 📰 nyhetslogg for middels/høy viktighet og bias kl. 15:00.")
 
 
 def token() -> str:
@@ -89,7 +90,8 @@ async def setup_webhook() -> None:
     log.info("Nyhetsbot-webhook satt: %s", res.get("ok"))
     await call("setMyCommands", commands=[
         {"command": "bias", "description": "Bias 1 dag og 1 uke + viktigste nyheter"},
-        {"command": "nyheter", "description": "Siste vurderte nyheter"},
+        {"command": "confirm", "description": "Haiku dobbeltsjekker siste /bias"},
+        {"command": "nyheter", "description": "Siste nyheter (middels/høy)"},
         {"command": "hjelp", "description": "Hjelp"}])
 
 
@@ -114,7 +116,12 @@ async def handle_update(update: dict) -> None:
     if owner != chat_id:
         return
     if cmd == "/bias":
-        await send(service.summary_text(), chat_id)
+        text = service.summary_text()
+        service.set_blob("last_bias", {"text": text, "at": service.datetime.now(service.UTC).isoformat()})
+        await send(text, chat_id)
+    elif cmd == "/confirm":
+        await send("🔎 Haiku dobbeltsjekker siste /bias …", chat_id, silent=True)
+        await send(await service.confirm_text(), chat_id)
     elif cmd in ("/nyheter", "/news"):
         await send(service.news_text(), chat_id)
     else:

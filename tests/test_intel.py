@@ -76,6 +76,7 @@ def fakes(monkeypatch):
         s.commit()
     service._alert_times.clear()
     service.OUTBOX.clear()
+    service.PUSHES.clear()
     state = {"rss": rss(now - timedelta(minutes=5))}
 
     async def fetch_all(sources=None):
@@ -109,7 +110,8 @@ def fakes(monkeypatch):
     return state
 
 
-def test_cycle_bias_alerts(fakes):
+def test_cycle_bias_alerts(fakes, monkeypatch):
+    monkeypatch.setattr(service, "NEWS_ALERTS", True)
     st = asyncio.run(service.cycle(first=True))
     assert not service.OUTBOX  # oppstart: ingen varsler på gammel backlog
     b = st["bias"]["NAS100"]["intraday"]
@@ -160,17 +162,21 @@ def test_ai_rescore(fakes, monkeypatch):
     asyncio.run(service.cycle(first=True))
     calls = []
 
-    async def classify(batch):
+    async def classify(batch, topics=None):
         calls.append(batch)
         return {b["id"]: {"nq": -0.9, "es": -0.4, "category": "export", "label": "Eksportkontroll/chips",
                           "breaking": True, "note": "Nye chip-restriksjoner mot Kina"} for b in batch}
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setattr(llm, "classify", classify)
+    monkeypatch.setattr(service, "NEWS_ALERTS", True)
     fakes["rss"] = fakes["rss"].replace(b"Weather is nice", b"Commerce bars Nvidia H20 sales to China")
     st = asyncio.run(service.cycle(first=False))
-    assert calls and len(calls[0]) == 1  # bare den nye nyheten sendes til AI
-    assert "ok (1 vurdert" in st["sources"]["AI (Claude)"]
+    titles = [b["title"] for b in calls[0]]
+    assert "Commerce bars Nvidia H20 sales to China" in titles  # ny nyhet + gamle uten AI-vurdering (etter omstart)
+    asyncio.run(service.cycle(first=False))
+    assert len(calls) == 1 or not calls[-1]  # alle er vurdert: ingenting sendes på nytt
+    assert st["sources"]["AI (Claude)"].startswith("ok (")
     assert any("Nye chip-restriksjoner" in m for m in service.OUTBOX)
     items = service.items_since(datetime.now(UTC) - timedelta(hours=1))
     it = next(i for i in items if "H20" in i.title)
@@ -185,6 +191,7 @@ def test_ai_off_without_key(fakes, monkeypatch):
 
 def test_newsbot(fakes, setup, monkeypatch):  # noqa: F811
     from app.intel import newsbot
+    monkeypatch.setattr(service, "NEWS_ALERTS", True)
     sent = []
 
     async def call(method, **p):
@@ -257,7 +264,7 @@ def test_ai_analysis_blends_and_shows(fakes, setup, monkeypatch):  # noqa: F811
     from app.intel import newsbot
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
 
-    async def classify(batch):
+    async def classify(batch, topics=None):
         return {}
     from app.intel import llm
     monkeypatch.setattr(llm, "classify", classify)
@@ -275,7 +282,7 @@ def test_ai_analysis_blends_and_shows(fakes, setup, monkeypatch):  # noqa: F811
     asyncio.run(service.cycle(first=False))
     assert len(fakes["contexts"]) == n
     t = service.summary_text()
-    for want in ("SAMLET NQ + ES", "Haiku-analyse", "Chip-restriksjoner", "Kan snu", "Fear &amp; Greed 28",
+    for want in ("SAMLET NQ + ES", "Chip-restriksjoner", "Kan snu", "Fear &amp; Greed 28",
                  "1 dag", "1 uke", "Viktigste nyheter", "Kommer i dag"):
         assert want in t, want
     txt = setup.get("/intel/bias.txt?symbol=COMBINED&horizon=swing").text
@@ -288,7 +295,7 @@ def test_ai_failure_backs_off(fakes, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     from app.intel import llm
 
-    async def classify(batch):
+    async def classify(batch, topics=None):
         return {}
     monkeypatch.setattr(llm, "classify", classify)
     fakes["analysis"] = None
@@ -316,7 +323,8 @@ def test_pre_event_alert_once(fakes, monkeypatch):
     assert len(pre) == 1 and "Non-Farm" in pre[0] and "forv. 150K" in pre[0] and "ISM" not in pre[0]
 
 
-def test_alert_same_story_once(fakes):
+def test_alert_same_story_once(fakes, monkeypatch):
+    monkeypatch.setattr(service, "NEWS_ALERTS", True)
     asyncio.run(service.cycle(first=True))
     fakes["rss"] = fakes["rss"].replace(b"Weather is nice", b"Commerce adds Nvidia to entity list, export ban on AI chips")
     asyncio.run(service.cycle(first=False))
@@ -373,3 +381,92 @@ def test_long_message_is_split(monkeypatch):
     text = "\n\n".join(f"<b>Del {n}</b>\n" + "x" * 900 for n in range(10))
     asyncio.run(newsbot.send(text, "7"))
     assert len(sent) >= 3 and all(len(t) <= 4000 for t in sent) and all(t.count("<b>") == t.count("</b>") for t in sent)
+
+
+# ---------------- runde 2: kun røde tall med lyd, /confirm, temaer, utgivere ----------------
+
+def test_only_red_releases_push(fakes, monkeypatch):
+    from app.intel import llm
+    now = datetime.now(UTC)
+    st = {"actual": None}
+
+    async def fetch_ff():
+        t = (now - timedelta(minutes=1)).isoformat()
+        return [{"title": "Non-Farm Employment Change", "time": t, "impact": "High", "forecast": "92K", "previous": "119K",
+                 "actual": st["actual"]},
+                {"title": "Unemployment Rate", "time": t, "impact": "High", "forecast": "4.1%", "previous": "4.1%",
+                 "actual": "4.2%" if st["actual"] else None},
+                {"title": "ISM Services PMI", "time": t, "impact": "Medium", "forecast": "54.6", "previous": "54.5",
+                 "actual": "52.0" if st["actual"] else None}]
+
+    async def interpret(text):
+        assert "Non-Farm" in text and "forventet 92K" in text
+        return {"nq": 0.5, "es": 0.4, "meaning": "Svake jobbtall gir rentelette, bullish NQ."}
+
+    async def classify(batch, topics=None):
+        return {}
+    monkeypatch.setattr(calendar, "fetch_ff", fetch_ff)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(llm, "interpret_release", interpret)
+    monkeypatch.setattr(llm, "classify", classify)
+    asyncio.run(service.cycle(first=True))
+    fakes["rss"] = fakes["rss"].replace(b"Weather is nice", b"Commerce adds Nvidia to entity list, export ban on AI chips")
+    asyncio.run(service.cycle(first=False))
+    assert not service.PUSHES  # breaking-nyheter gir ikke lenger lyd
+    st["actual"] = "50K"
+    monkeypatch.setattr(service, "_needs_calendar", lambda state, now: True)
+    asyncio.run(service.cycle(first=False))
+    assert len(service.PUSHES) == 1
+    p = service.PUSHES[0]
+    assert "Non-Farm Employment Change + Unemployment Rate" in p and "faktisk <b>50K</b>" in p and "under forventet" in p
+    assert "bullish" in p and "rentelette" in p and "ISM" not in p and "Bias nå" in p
+    asyncio.run(service.cycle(first=False))
+    assert len(service.PUSHES) == 1  # én gang
+
+
+def test_confirm(fakes, setup, monkeypatch):  # noqa: F811
+    from app.intel import llm, newsbot
+    sent = []
+
+    async def call(method, **p):
+        if method == "sendMessage":
+            sent.append(p["text"])
+        return {"ok": True}
+
+    async def confirm(previous, context):
+        assert "SAMLET NQ + ES" in previous and "<b>" not in previous and "Marked" in context
+        return {"verdict": "JUSTERT", "intraday": {"nq": -0.2, "es": -0.1, "combined": -0.15, "confidence": 0.4},
+                "reasons": ["Renten faller, demper presset", "Chip-saken er priset inn"]}
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("NEWS_TELEGRAM_BOT_TOKEN", "news")
+    monkeypatch.setenv("NEWS_TELEGRAM_CHAT_ID", "7")
+    monkeypatch.setattr(newsbot, "call", call)
+    monkeypatch.setattr(llm, "confirm", confirm)
+    asyncio.run(service.cycle(first=True))
+    hdr = {"X-Telegram-Bot-Api-Secret-Token": newsbot.webhook_secret()}
+    setup.post(newsbot.WEBHOOK_PATH, json={"message": {"chat": {"id": 7}, "text": "/bias"}}, headers=hdr)
+    setup.post(newsbot.WEBHOOK_PATH, json={"message": {"chat": {"id": 7}, "text": "/confirm"}}, headers=hdr)
+    assert "JUSTERT" in sent[-1] and "NØYTRAL -0.15" in sent[-1] and "Renten faller" in sent[-1]
+
+
+def test_topic_grouping_and_outlets():
+    a = _It("Nvidia lawyer contradicts Huang on export controls - CASRAI", -0.4)
+    b = _It("Lutnick grilled over Nvidia China chip sales in Senate hearing - Reuters", -0.5)
+    c = _It("Malaysia mandates US export controls for data center chips", -0.4)
+    a.topic = b.topic = "nvidia-china-export-controls"
+    c.topic = "malaysia-chip-export-rules"
+    groups = stories.cluster([a, b, c])
+    assert sorted(len(g) for g in groups) == [1, 2]
+    g = "https://news.google.com/rss/search?q=x"
+    assert feeds.outlet_factor(g, "Steel Shares Slide in Brazil - Wisevoter") == 0.5
+    assert feeds.outlet_factor(g, "Fed holds rates - Reuters") == 1.0
+    assert feeds.outlet_factor("https://trumpstruth.org/feed", "anything") == 1.0
+
+
+def test_no_lock_on_first_cycle_after_restart(fakes, monkeypatch):
+    t = datetime(2026, 12, 2, 15, 40, tzinfo=service.OSLO).astimezone(UTC)
+    monkeypatch.setattr(service, "items_since", lambda since, limit=500: [])
+    asyncio.run(service.cycle(first=True, now=t))
+    assert not service.get_blob("brief:2026-12-02")
+    asyncio.run(service.cycle(first=False, now=t + timedelta(seconds=30)))
+    assert service.get_blob("brief:2026-12-02") and not service.PUSHES  # 15:00-meldingen er stille

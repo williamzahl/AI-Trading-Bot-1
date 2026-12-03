@@ -46,7 +46,7 @@ class Source:
 SOURCES: list[Source] = [
     # Trump: Truth Social-arkiv + mediedekning av postene
     Source("trump", "Trump (Truth Social)", "https://trumpstruth.org/feed", 1.5, True, every=FAST),
-    Source("trump_news", "Trump i media", gnews('Trump "Truth Social" (tariff OR stocks OR China OR Fed OR chips)'), 1.3, True),
+    Source("trump_news", "Trump i media", gnews('Trump "Truth Social" (tariff OR stocks OR China OR Fed OR chips)'), 1.0, True),
     Source("whitehouse", "Det hvite hus", "https://www.whitehouse.gov/presidential-actions/feed/", 1.3, True, every=FAST),
     # Regulering / eksportkontroll mot amerikansk teknologi
     Source("bis", "Federal Register (BIS)",
@@ -74,6 +74,28 @@ SOURCES: list[Source] = [
 for _i, _s in enumerate(s for s in SOURCES if "news.google.com" in s.url):
     _s.every = GNEWS_EVERY // 2 if _s.priority and _s.id == "trump_news" else GNEWS_EVERY
     _s.offset = _i * 67  # spre Google-kallene utover (ca. ett kall i minuttet)
+
+
+# Google News gir mange små nettsteder (blogger, innholdsfarmer). Kjente utgivere får full vekt,
+# ukjente får lavere vekt slik at de ikke styrer bias eller gir varsler alene.
+TRUSTED = ("reuters", "bloomberg", "cnbc", "wall street journal", "wsj", "financial times", "ft.com", "marketwatch",
+           "associated press", "ap news", "barron", "yahoo finance", "fox business", "new york times", "washington post",
+           "axios", "politico", "the information", "nikkei", "south china morning post", "scmp", "investing.com",
+           "business insider", "fortune", "the guardian", "bbc", "cnn", "nbc", "abc news", "cbs news", "semafor",
+           "the hill", "seeking alpha", "forbes", "the economist", "kitco", "fxstreet", "federal reserve", "white house")
+UNKNOWN_OUTLET = float(os.getenv("INTEL_UNKNOWN_OUTLET_WEIGHT", "0.5"))
+
+
+def outlet(title: str) -> str | None:
+    m = re.search(r"\s+-\s+([^-]{2,60})$", title or "")
+    return m.group(1).strip() if m else None
+
+
+def outlet_factor(source_url: str, title: str) -> float:
+    if "news.google.com" not in source_url:
+        return 1.0
+    o = (outlet(title) or "").lower()
+    return 1.0 if any(t in o for t in TRUSTED) else UNKNOWN_OUTLET
 
 
 @dataclass

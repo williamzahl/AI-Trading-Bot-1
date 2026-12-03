@@ -68,7 +68,7 @@ def store_items(raw: list[feeds.RawItem], silent: bool = False) -> list[IntelIte
             pub = min(r.published_at.astimezone(UTC), now)
             if now - pub > timedelta(days=14):
                 continue
-            sc = score.score_text(f"{r.title}. {r.summary}", r.source.weight)
+            sc = score.score_text(f"{r.title}. {r.summary}", r.source.weight * feeds.outlet_factor(r.source.url, r.title))
             it = IntelItem(id=r.key, source=r.source.id, source_name=r.source.name, title=r.title[:500],
                            summary=r.summary[:1000] or None, url=r.url[:1000] or None, published_at=pub,
                            fetched_at=now, category=sc.category, tags=", ".join(sc.tags)[:250] or None,
@@ -78,6 +78,34 @@ def store_items(raw: list[feeds.RawItem], silent: bool = False) -> list[IntelIte
             new.append(it)
         s.commit()
     return new
+
+
+AI_BACKFILL = int(os.getenv("INTEL_AI_BACKFILL", "75"))  # gamle nyheter uten AI-vurdering per syklus
+_SRC = {s.id: s for s in feeds.SOURCES}
+
+
+def item_weight(it: IntelItem) -> float:
+    src = _SRC.get(it.source)
+    return (src.weight if src else 1.0) * (feeds.outlet_factor(src.url, it.title) if src else 1.0)
+
+
+def unscored(now: datetime, exclude: set[str], hours: int = 36) -> list[IntelItem]:
+    with SessionLocal() as s:
+        rows = s.scalars(select(IntelItem).where(IntelItem.published_at >= now - timedelta(hours=hours),
+                                                 IntelItem.topic.is_(None))
+                         .order_by(IntelItem.published_at.desc()).limit(AI_BACKFILL + len(exclude)))
+        return [r for r in rows if r.id not in exclude][:AI_BACKFILL]
+
+
+def recent_topics(now: datetime, hours: int = 48, n: int = 60) -> list[str]:
+    with SessionLocal() as s:
+        rows = s.execute(select(IntelItem.topic).where(IntelItem.published_at >= now - timedelta(hours=hours),
+                                                      IntelItem.topic.is_not(None), IntelItem.topic != "misc")
+                         .order_by(IntelItem.published_at.desc()).limit(600)).all()
+    counts: dict[str, int] = {}
+    for (t,) in rows:
+        counts[t] = counts.get(t, 0) + 1
+    return [t for t, _ in sorted(counts.items(), key=lambda kv: -kv[1])[:n]]
 
 
 def items_since(since: datetime, limit: int = 500) -> list[IntelItem]:
@@ -263,6 +291,7 @@ def snapshot(now: datetime | None = None) -> dict:
 # ---------------- Haiku-analyse: kontekst ----------------
 
 TRUMP_SOURCES = ("trump", "trump_news", "whitehouse")
+TRUMP_PRIMARY = ("trump", "whitehouse")  # egne poster og beslutninger (ikke mediedekning)
 ANALYSIS_MINUTES = int(os.getenv("INTEL_AI_ANALYSIS_MINUTES", "15"))
 
 
@@ -272,6 +301,12 @@ def _fmt_mkt(mkt: dict, fg: dict | None) -> list[str]:
     for k, label in names.items():
         m = mkt.get(k) or {}
         if not m.get("last"):
+            continue
+        if k == "TNX":
+            bps = m["chg"] * 100 if m.get("chg") is not None and m["last"] < 20 else (m.get("chg") or 0) * 10
+            lvl = m["last"] if m["last"] < 20 else m["last"] / 10
+            out.append(f"10-års rente: {lvl:.2f} % ({bps:+.1f} bp i dag; NIVÅ høyt/lavt er swing-faktor, "
+                       f"ENDRINGEN i bp er intraday-faktor: fallende rente er bullish)")
             continue
         s = f"{label}: {m['last']:,.2f} ({(m.get('chg_pct') or 0):+.2f}% siden oppgjør"
         if m.get("ret5") is not None:
@@ -318,7 +353,8 @@ def analysis_context(state: dict, now: datetime) -> str:
                              f"nyheter {r.get('news', 0):+.2f})")
         parts.append("\n## Modellens bias (regelbasert)\n" + "\n".join(lines))
 
-    trump = [i for i in items_since(now - timedelta(hours=36), 300) if i.source in TRUMP_SOURCES][:15]
+    trump = [i for i in items_since(now - timedelta(hours=36), 300)
+             if i.source in TRUMP_PRIMARY or (i.source in TRUMP_SOURCES and importance(i) != "lav")][:15]
     parts.append("\n## Trump og Det hvite hus (siste 36 t, nyeste først)\n" + ("\n".join(
         f"- {i.published_at.astimezone(OSLO).strftime('%a %H:%M')} ({i.source_name}) NQ {i.score_nq:+.1f}: {i.title[:300]}"
         + (f" — {i.summary[:300]}" if i.summary and i.summary[:60] not in i.title else "")
@@ -413,7 +449,8 @@ def _market_line(mkt: dict, fg: dict | None) -> str:
         bits.append(f"VIX {vix['last']:.1f} ({(vix.get('chg_pct') or 0):+.1f}%)")
     if tnx.get("chg") is not None:
         bps = tnx["chg"] * 100 if tnx["last"] < 20 else tnx["chg"] * 10
-        bits.append(f"10 år {bps:+.1f} bp")
+        lvl = tnx["last"] if tnx["last"] < 20 else tnx["last"] / 10
+        bits.append(f"10 år {lvl:.2f}% ({bps:+.1f} bp)")
     if dxy.get("chg_pct") is not None:
         bits.append(f"DXY {dxy['chg_pct']:+.2f}%")
     if fg:
@@ -448,37 +485,30 @@ def summary_text(now: datetime | None = None, locked_view: bool = False) -> str:
         if lb:
             lines.append(f"🔒 Låst {BRIEF_TIME}: {_line(lb)}")
 
+    lines.append("")
     for name in SYMBOLS:
         res = bias.get(name) or {}
         d, w = res.get("intraday") or {}, res.get("swing") or {}
-        sub = ""
-        if d.get("ai") is not None:
-            sub = f"\n   <i>modell {d.get('quant', 0):+.2f} · AI {d['ai']:+.2f}</i>"
-        lines.append(f"\n<b>{name}</b>\n1 dag: {_line(d)}\n1 uke: {_line(w)}{sub}")
+        sub = f" <i>(modell {d.get('quant', 0):+.2f} / AI {d['ai']:+.2f})</i>" if d.get("ai") is not None else ""
+        lines.append(f"<b>{name}</b> 1 dag {DOT.get(d.get('label'), '⚪')} {d.get('score', 0):+.2f}{sub} · "
+                     f"1 uke {DOT.get(w.get('label'), '⚪')} {w.get('score', 0):+.2f}")
 
     if ai:
-        lines.append(f"\n🤖 <b>Haiku-analyse</b> ({_oslo(ai['at'])})\n{html.escape(ai.get('headline', ''))}")
-        for x in ai.get("drivers", [])[:5]:
+        lines.append(f"\n🤖 <b>{html.escape(ai.get('headline', ''))}</b>")
+        for x in ai.get("drivers", [])[:3]:
             lines.append(f"• {html.escape(x)}")
+        if ai.get("trump"):
+            lines.append(f"🗣 Trump: {html.escape(ai['trump'])}")
         if ai.get("flip"):
-            lines.append(f"↩️ <i>Kan snu: {html.escape(ai['flip'])}</i>")
-        if ai.get("week_view"):
-            lines.append(f"🗓 <i>Uka: {html.escape(ai['week_view'])}</i>")
+            lines.append(f"↩️ Kan snu: {html.escape(ai['flip'])}")
 
     mline = _market_line(snap["market"], snap.get("fear_greed"))
-    nq_d = (bias.get("NAS100") or {}).get("intraday") or {}
-    news_why = next((x for x in nq_d.get("why", []) if "saker (" in x), None)
-    if mline or news_why:
-        lines.append("\n📈 <b>Marked</b>\n" + mline + (f"\n📰 {html.escape(news_why)}" if news_why else ""))
+    if mline:
+        lines.append("\n📈 " + mline)
 
-    trump = [i for i in items_since(start) if i.source in TRUMP_SOURCES and importance(i) != "lav"]
-    if (ai and ai.get("trump")) or trump:
-        lines.append("\n🗣 <b>Trump</b>")
-        if ai and ai.get("trump"):
-            lines.append(f"<i>{html.escape(ai['trump'])}</i>")
-        for i in sorted(trump, key=lambda i: -abs(i.score_nq))[:3]:
-            lines.append(f"{DOT[_label(i.score_nq)] if abs(i.score_nq) >= THRESHOLD else '⚪'} "
-                         f"{i.published_at.astimezone(OSLO).strftime('%H:%M')} {html.escape(i.title[:160])}")
+    trump = [i for i in items_since(start) if i.source in TRUMP_PRIMARY and importance(i) == "høy"]
+    for i in sorted(trump, key=lambda i: -abs(i.score_nq))[:2]:
+        lines.append(f"🗣 {DOT[_label(i.score_nq)]} {i.published_at.astimezone(OSLO).strftime('%H:%M')} {html.escape(i.title[:140])}")
 
     events = snap["events"]
     day_end = start + timedelta(days=1)
@@ -515,11 +545,11 @@ def summary_text(now: datetime | None = None, locked_view: bool = False) -> str:
     groups.sort(key=lambda g: -max(max(abs(i.score_nq), abs(i.score_es)) for i in g))
     lines.append("\n📰 <b>Viktigste nyheter siden i går kveld</b>")
     if not groups:
-        lines.append("Ingen nyheter med middels/høy viktighet ennå.")
-    for g in groups[:6]:
+        lines.append("Ingen viktige nyheter.")
+    for g in groups[:4]:
         i = max(g, key=lambda x: abs(x.score_nq))
-        extra = f" <i>(+{len(g) - 1} kilder)</i>" if len(g) > 1 else ""
-        note = f"\n   <i>{html.escape(i.ai_note)}</i>" if i.ai_note else ""
+        extra = f" <i>(+{len(g) - 1})</i>" if len(g) > 1 else ""
+        note = f"\n   <i>{html.escape(i.ai_note)}</i>" if i.ai_note and importance(i) == "høy" else ""
         lines.append(f"{DOT[_label(i.score_nq)] if abs(i.score_nq) >= THRESHOLD else '⚪'} "
                      f"{i.published_at.astimezone(OSLO).strftime('%H:%M')} {html.escape(i.title[:160])}{extra}{note}")
     return "\n".join(lines)
@@ -586,13 +616,15 @@ def news_text(n: int = 8) -> str:
 
 ALERT_MIN = float(os.getenv("INTEL_ALERT_MIN", "0.6"))  # 🚨 med lyd: bare høy viktighet
 LOG_MIN = float(os.getenv("INTEL_LOG_MIN", "0.35"))      # 📰 stille logg på Telegram: middels og høy
-NEWS_LOG = os.getenv("INTEL_NEWS_LOG", "on").strip().lower() in ("on", "true", "1")
+NEWS_LOG = os.getenv("INTEL_NEWS_LOG", "on").strip().lower() in ("on", "true", "1")  # stille (uten lyd)
+NEWS_ALERTS = os.getenv("INTEL_NEWS_ALERTS", "off").strip().lower() in ("on", "true", "1")  # breaking med lyd
 NEWS_LOG_MINUTES = int(os.getenv("INTEL_NEWS_LOG_MINUTES", "10"))
 PRE_EVENT_MINUTES = int(os.getenv("INTEL_PRE_EVENT_MINUTES", "10"))
 _alert_times: list[datetime] = []
 
 
 OUTBOX: list[str] = []  # siste meldinger (for egen varslingsbot og tester)
+PUSHES: list[str] = []  # de av dem som ble sendt med lyd
 
 
 def importance(i: IntelItem) -> str:
@@ -605,6 +637,9 @@ async def _send(text: str, silent: bool = False) -> None:
     from app.intel import newsbot
     OUTBOX.append(text)
     del OUTBOX[:-50]
+    if not silent:
+        PUSHES.append(text)
+        del PUSHES[:-50]
     await newsbot.send(text, silent=silent)
 
 
@@ -630,13 +665,14 @@ async def send_news_log(state: dict, now: datetime) -> None:
                                .order_by(IntelItem.published_at.desc()).limit(300)))
     items = [i for i in items if importance(i) != "lav" and now - _aware(i.published_at) <= timedelta(hours=3)]
     state["news_log_at"] = now.isoformat()
-    logged = [(stories.tokens(t), at) for t, at in (state.get("logged_stories") or [])
-              if now - datetime.fromisoformat(at) < timedelta(hours=12)]
-    groups = [g for g in stories.cluster(items)
-              if not any(stories.similar(stories.tokens(g[0].title), tk) for tk, _ in logged)]
-    state["logged_stories"] = ([[t, at] for t, at in (state.get("logged_stories") or [])
-                                if now - datetime.fromisoformat(at) < timedelta(hours=12)]
-                               + [[g[0].title, now.isoformat()] for g in groups])[-200:]
+    rows = [r for r in (state.get("logged_stories") or []) if now - datetime.fromisoformat(r[1]) < timedelta(hours=12)]
+    logged = [(stories.tokens(r[0]), r[2] if len(r) > 2 else None) for r in rows]
+    groups = []
+    for g in stories.cluster(items):
+        tk, tp = stories.tokens(g[0].title), stories.topic_of(g[0])
+        if not any((tp and tp == ltp) or (stories.similar(tk, ltk) and not (tp and ltp)) for ltk, ltp in logged):
+            groups.append(g)
+    state["logged_stories"] = (rows + [[g[0].title, now.isoformat(), stories.topic_of(g[0])] for g in groups])[-200:]
     if groups:
         await _send(news_log_text(groups), silent=True)
 
@@ -655,13 +691,14 @@ async def send_alerts(new: list[IntelItem], now: datetime) -> bool:
         s.commit()
     if not ALERTS:
         return False
-    sent = [(stories.tokens(t), datetime.fromisoformat(at)) for t, at in (get_blob("alert_stories", []) or [])]
-    sent = [(tk, at) for tk, at in sent if now - at < timedelta(hours=6)]
+    rows = [r for r in (get_blob("alert_stories", []) or []) if now - datetime.fromisoformat(r[1]) < timedelta(hours=6)]
+    sent = [(stories.tokens(r[0]), r[2] if len(r) > 2 else None) for r in rows]
     groups = []
     for g in stories.cluster(sorted(fresh, key=lambda i: -abs(i.score_nq))):
         big = max(max(abs(i.score_nq), abs(i.score_es)) for i in g)
-        tk = stories.tokens(g[0].title)
-        if big < ALERT_MIN or any(stories.similar(tk, s_) for s_, _ in sent):
+        tk, tp = stories.tokens(g[0].title), stories.topic_of(g[0])
+        if big < ALERT_MIN or any((tp and tp == stp) or (stories.similar(tk, stk) and not (tp and stp))
+                                  for stk, stp in sent):
             continue
         groups.append(g)
     if not groups:
@@ -671,11 +708,91 @@ async def send_alerts(new: list[IntelItem], now: datetime) -> bool:
         log.info("Intel: varselgrense nådd, hopper over %d", len(groups))
         return False
     _alert_times.append(now)
-    keep = [[t, at] for t, at in (get_blob("alert_stories", []) or [])
-            if now - datetime.fromisoformat(at) < timedelta(hours=6)]
-    set_blob("alert_stories", (keep + [[g[0].title, now.isoformat()] for g in groups])[-100:])
+    set_blob("alert_stories", (rows + [[g[0].title, now.isoformat(), stories.topic_of(g[0])] for g in groups])[-100:])
     await _send(alert_text(groups))
     return True
+
+
+def mark_alerted(new: list[IntelItem]) -> None:
+    ids = [i.id for i in new if i.breaking and not i.alerted]
+    if not ids:
+        return
+    with SessionLocal() as s:
+        for i in ids:
+            row = s.get(IntelItem, i)
+            if row:
+                row.alerted = True
+        s.commit()
+
+
+def group_by_time(events: list[dict]) -> list[list[dict]]:
+    groups: dict[str, list[dict]] = {}
+    for e in events:
+        groups.setdefault(e["time"], []).append(e)
+    return [groups[k] for k in sorted(groups)]
+
+
+def _deviation(e: dict) -> str:
+    a, f = calendar.num(e.get("actual")), calendar.num(e.get("forecast"))
+    if a is None or f is None:
+        return ""
+    d = a - f
+    return " · ✅ som forventet" if abs(d) < 1e-9 else f" · {'over' if d > 0 else 'under'} forventet ({d:+g})"
+
+
+async def release_text(evs: list[dict], state: dict, now: datetime) -> str:
+    """Pushvarsel for røde tall: faktisk mot forventet, hva det betyr for NQ/ES, og bias etterpå."""
+    lines = [f"🔴 <b>{html.escape(' + '.join(e['title'] for e in evs))}</b> ({_oslo(evs[0]['time'])})"]
+    for e in evs:
+        lines.append(f"<b>{html.escape(e['title'])}</b>: faktisk <b>{html.escape(e['actual'])}</b> · forv. "
+                     f"{html.escape(e.get('forecast') or '-')} · forr. {html.escape(e.get('previous') or '-')}{_deviation(e)}")
+    ai = None
+    if llm.enabled():
+        mline = re.sub(r"<[^>]+>", "", _market_line(state.get("market", {}), state.get("fear_greed")))
+        ai = await llm.interpret_release("\n".join(
+            f"{e['title']}: faktisk {e['actual']}, forventet {e.get('forecast') or '-'}, forrige {e.get('previous') or '-'}"
+            for e in evs) + f"\nMarked før tallet: {mline}")
+    if ai:
+        nq = ai["nq"]
+        word = "bullish" if nq >= 0.2 else "bearish" if nq <= -0.2 else "nøytralt"
+        lines.append(f"→ <b>{word}</b> NQ {nq:+.1f} · ES {ai['es']:+.1f}\n🤖 {html.escape(ai['meaning'])}")
+    else:
+        surp = [e["surprise"] for e in evs if e.get("surprise") is not None]
+        if surp:
+            s_ = sum(surp) / len(surp)
+            lines.append(f"→ {'bearish' if s_ < 0 else 'bullish' if s_ > 0 else 'nøytral'} for indeksene ({s_:+.2f})")
+    comb = ((state.get("bias") or {}).get(COMBINED) or {}).get("intraday")
+    if comb:
+        lines.append(f"Bias nå (NQ+ES): {_line(comb)}")
+    return "\n".join(lines)
+
+
+def _plain(text: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
+
+
+async def confirm_text(now: datetime | None = None) -> str:
+    """/confirm: Haiku dobbeltsjekker siste /bias mot ferske data."""
+    now = now or datetime.now(UTC)
+    if not llm.enabled():
+        return "AI er av (ANTHROPIC_API_KEY mangler), så /confirm er ikke tilgjengelig."
+    last = get_blob("last_bias")
+    if not last:
+        text = summary_text(now)
+        last = {"text": text, "at": now.isoformat()}
+        set_blob("last_bias", last)
+    state = get_blob("state", {}) or {}
+    res = await llm.confirm(_plain(last["text"])[:6000], analysis_context(state, now))
+    if not res:
+        return "Haiku svarte ikke nå. Prøv igjen om et minutt."
+    icon = {"BEKREFTET": "✅", "JUSTERT": "⚖️", "AVKREFTET": "❌"}[res["verdict"]]
+    b = res["intraday"]
+    lab = _label(b["combined"])
+    lines = [f"{icon} <b>{res['verdict']}</b>: /bias fra {_oslo(last['at'])}",
+             f"Haiku nå (NQ+ES i dag): {ARROW[lab]} {b['combined']:+.2f}{_conf(b['confidence'])}",
+             f"NQ {b['nq']:+.2f} · ES {b['es']:+.2f}"]
+    lines += [f"• {html.escape(r)}" for r in res["reasons"]]
+    return "\n".join(lines)
 
 
 def _needs_calendar(state: dict, now: datetime) -> bool:
@@ -714,11 +831,11 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
     sources.update(st)
     new = store_items(raw, silent=first)
     if llm.enabled():
-        if not first:
-            weights = {src.id: src.weight for src in feeds.SOURCES}
-            n = await llm.rescore(new, lambda sid: weights.get(sid, 1.0))
-            if n or "AI (Claude)" not in sources:
-                sources["AI (Claude)"] = f"ok ({n} vurdert sist, {llm.MODEL})"
+        # nye nyheter + de som aldri er vurdert av AI (etter omstart eller da nøkkelen manglet), nyeste først
+        todo = new + [i for i in unscored(now, exclude={i.id for i in new})]
+        n = await llm.rescore(todo[:AI_BACKFILL + len(new)], item_weight, recent_topics(now))
+        if n or "AI (Claude)" not in sources:
+            sources["AI (Claude)"] = f"ok ({n} vurdert sist, {llm.MODEL})"
     else:
         sources["AI (Claude)"] = "av (ANTHROPIC_API_KEY mangler, bruker ord-regler)"
 
@@ -759,7 +876,7 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
     for e in events:
         e["surprise"] = calendar.surprise(e)
         k = f"{e['title']}|{e['time']}"
-        if e["surprise"] is not None and k not in alerted:
+        if e.get("actual") and k not in alerted:
             alerted.add(k)
             if not first and e["impact"] == "High":
                 cal_events.append(e)
@@ -774,7 +891,7 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
 
     # bias først med siste analyse, så ny Haiku-analyse når den står for tur (og rett før låsing / etter store tall)
     day = trading_day(now)
-    locking = brief_due(now) and not get_blob(f"brief:{day}")
+    locking = brief_due(now) and not get_blob(f"brief:{day}") and not first
     state["bias"] = compute_bias(state.get("market", {}), events, now, state.get("analysis"))
     state["risk_windows"] = risk_windows(events, now)
     failed = state.get("analysis_failed_at")
@@ -789,21 +906,27 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
     set_blob("state", state)
 
     if not first:
-        await send_alerts(new, now)
+        if NEWS_ALERTS:
+            await send_alerts(new, now)
+        else:
+            mark_alerted(new)
         await send_news_log(state, now)
         set_blob("state", state)
         if ALERTS:
-            for e in cal_events:
-                await _send(calendar_alert_text(e))
+            # ENESTE push med lyd: røde FF-tall, faktisk mot forventet og hva det betyr
+            for group in group_by_time(cal_events):
+                await _send(await release_text(group, state, now))
             if pre:
-                await _send(pre_event_text(pre, ai_fresh(state.get("analysis"), now), now))
+                await _send(pre_event_text(pre, ai_fresh(state.get("analysis"), now), now), silent=True)
 
-    # 15:00-låsing: én gang per handelsdag, bare hverdager før reset
-    if locking:
+    # 15:00-låsing: én gang per handelsdag, bare hverdager før reset (ikke i første syklus etter omstart)
+    if locking and not first:
         brief = {"day": day, "locked_at": now.isoformat(), "bias": state["bias"],
                  "risk_windows": state["risk_windows"], "analysis": state.get("analysis")}
         set_blob(f"brief:{day}", brief)
-        await _send(brief_text(now))
+        text = brief_text(now)
+        set_blob("last_bias", {"text": text, "at": now.isoformat()})
+        await _send(text, silent=True)
     return state
 
 

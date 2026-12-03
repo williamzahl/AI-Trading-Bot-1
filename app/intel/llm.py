@@ -8,7 +8,8 @@ kallet feiler. Kostnaden holdes nede med et tak per dag (INTEL_AI_MAX_PER_DAY).
 import json
 import logging
 import os
-from datetime import datetime
+import re
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import anthropic
@@ -34,7 +35,11 @@ For hver nyhet: hvilken retning trekker den sannsynligvis indeksene de neste tim
 - Gamle nyheter, kommentarer og meningsartikler gir lav score. Konkrete beslutninger og overraskende tall gir høy score.
 - breaking = true bare hvis nyheten er ny, konkret og sannsynligvis flytter NQ/ES merkbart innen en time.
 - note: maks 12 ord på norsk, hvorfor.
-- category: velg den som passer best."""
+- category: velg den som passer best.
+- topic: kort nøkkel på engelsk for den underliggende saken, små bokstaver med bindestrek, 2-5 ord
+  (f.eks. "nvidia-china-export-controls", "trump-tariffs-eu", "fed-powell-speech", "us-cpi-november").
+  Samme sak fra ulike medier og vinkler skal få SAMME topic. Gjenbruk en eksisterende topic fra listen når den passer.
+- Ukjente eller små nettsteder (blogger, kjendis-, krypto- og innholdsfarmer) som bare gjengir eller kommenterer: lav score."""
 
 SCHEMA = {
     "type": "object",
@@ -50,8 +55,9 @@ SCHEMA = {
                     "category": {"type": "string", "enum": sorted(LABELS)},
                     "breaking": {"type": "boolean"},
                     "note": {"type": "string"},
+                    "topic": {"type": "string"},
                 },
-                "required": ["id", "nq", "es", "category", "breaking", "note"],
+                "required": ["id", "nq", "es", "category", "breaking", "note", "topic"],
                 "additionalProperties": False,
             },
         }
@@ -88,8 +94,13 @@ def _clip(x) -> float:
         return 0.0
 
 
-async def classify(batch: list[dict]) -> dict[int, dict]:
-    """batch: [{id, source, title, summary}] -> {id: {nq, es, category, label, breaking, note}}"""
+def _topic(x) -> str:
+    t = re.sub(r"[^a-z0-9-]+", "-", str(x or "").lower()).strip("-")
+    return re.sub(r"-+", "-", t)[:60] or "misc"
+
+
+async def classify(batch: list[dict], topics: list[str] | None = None) -> dict[int, dict]:
+    """batch: [{id, source, title, summary}] -> {id: {nq, es, category, label, breaking, note, topic}}"""
     global _client
     if _client is None:
         _client = anthropic.AsyncAnthropic(max_retries=2, timeout=60)
@@ -101,7 +112,8 @@ async def classify(batch: list[dict]) -> dict[int, dict]:
         max_tokens=4000,
         system=SYSTEM,
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
-        messages=[{"role": "user", "content": f"Nyheter:\n{lines}"}],
+        messages=[{"role": "user", "content": (f"Eksisterende topics (gjenbruk ved samme sak): {', '.join(topics)}\n\n"
+                                                if topics else "") + f"Nyheter:\n{lines}"}],
     )
     if resp.stop_reason in ("refusal", "max_tokens"):
         log.info("Intel-AI: stop_reason=%s, bruker ord-regler", resp.stop_reason)
@@ -112,25 +124,26 @@ async def classify(batch: list[dict]) -> dict[int, dict]:
         cat = r.get("category") if r.get("category") in LABELS else "other"
         out[int(r["id"])] = {"nq": _clip(r.get("nq")), "es": _clip(r.get("es")), "category": cat,
                              "label": LABELS[cat], "breaking": bool(r.get("breaking")),
-                             "note": str(r.get("note") or "")[:280]}
+                             "note": str(r.get("note") or "")[:280], "topic": _topic(r.get("topic"))}
     return out
 
 
-async def rescore(items: list, weight_of) -> int:
-    """Overskriver ord-regel-score med AI-score på nye nyheter. Returnerer antall vurdert."""
+async def rescore(items: list, weight_of, topics: list[str] | None = None) -> int:
+    """Overskriver ord-regel-score med AI-score. weight_of(item) gir kilde- og utgivervekt. Returnerer antall vurdert."""
     from app.db import SessionLocal
     from app.models import IntelItem
 
     if not enabled() or not items:
         return 0
-    todo = sorted(items, key=lambda i: i.published_at, reverse=True)[:max(0, _budget_left())]
+    todo = sorted(items, key=lambda i: i.published_at.replace(tzinfo=None) if i.published_at.tzinfo is None
+                  else i.published_at.astimezone(timezone.utc).replace(tzinfo=None), reverse=True)[:max(0, _budget_left())]
     done = 0
     for start in range(0, len(todo), BATCH):
         chunk = todo[start:start + BATCH]
         batch = [{"id": n, "source": i.source_name or i.source, "title": i.title, "summary": i.summary or ""}
                  for n, i in enumerate(chunk)]
         try:
-            res = await classify(batch)
+            res = await classify(batch, topics)
         except anthropic.AuthenticationError:
             log.warning("Intel-AI: ANTHROPIC_API_KEY avvist, bruker ord-regler")
             return done
@@ -143,16 +156,19 @@ async def rescore(items: list, weight_of) -> int:
                 r = res.get(n)
                 if not r:
                     continue
-                w = weight_of(it.source)
+                w = weight_of(it)
                 it.score_nq, it.score_es = _clip(r["nq"] * w), _clip(r["es"] * w)
                 it.category = r["category"] if r["category"] != "other" else None
                 it.tags = r["label"] if r["category"] != "other" else None
                 it.breaking = r["breaking"] and max(abs(it.score_nq), abs(it.score_es)) >= 0.35
                 it.ai_note = r["note"] or None
+                it.topic = r.get("topic") or "misc"
+                if topics is not None and it.topic not in topics:
+                    topics.append(it.topic)
                 row = s.get(IntelItem, it.id)
                 if row:
                     row.score_nq, row.score_es, row.category = it.score_nq, it.score_es, it.category
-                    row.tags, row.breaking, row.ai_note = it.tags, it.breaking, it.ai_note
+                    row.tags, row.breaking, row.ai_note, row.topic = it.tags, it.breaking, it.ai_note, it.topic
                 done += 1
             s.commit()
     return done
@@ -177,7 +193,11 @@ Regler:
 - Kalender: for hver kommende viktig hendelse i dag og resten av uka, si kort hva et varmt/sterkt og et kaldt/svakt tall betyr for NQ/ES,
   sett mot forventning og forrige. Varm inflasjon og sterke jobbtall er normalt bearish (høyere renter), men vurder regimet.
 - Fear & Greed: ekstrem frykt kan gi rekyl opp, ekstrem grådighet gjør markedet sårbart. Bruk det som kontekst, ikke som signal alene.
-- Skriv kort og konkret på norsk, uten fyllord. Ingen anbefaling om kjøp/salg, bare bias."""
+- Tenk grundig gjennom alt før du svarer, men SKRIV LITE: bare det viktigste av det viktigste. En scalper skal kunne lese alt på 15 sekunder.
+  headline maks 15 ord. drivers: 2-3 punkter, maks 10 ord hver. trump, flip og week_view maks 15 ord hver (trump tom hvis ingenting nytt).
+  events: bare røde (High) hendelser i dag og i morgen, view maks 15 ord.
+- Vær ærlig om usikkerhet: motstridende signaler = lav confidence og bias nær 0, ikke en tvungen retning.
+- Skriv på norsk, uten fyllord. Ingen anbefaling om kjøp/salg, bare bias."""
 
 BIAS_SCHEMA = {
     "type": "object",
@@ -244,7 +264,7 @@ async def analyze(context: str) -> dict | None:
             model=MODEL,
             max_tokens=16000,
             system=ANALYST,
-            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": ANALYSIS_SCHEMA}},
+            output_config={"effort": "high", "format": {"type": "json_schema", "schema": ANALYSIS_SCHEMA}},
             messages=[{"role": "user", "content": context}],
         )
     except anthropic.APIError as e:
@@ -262,10 +282,86 @@ async def analyze(context: str) -> dict | None:
     return {
         "intraday": _bias(r.get("intraday")), "week": _bias(r.get("week")),
         "headline": _s(r.get("headline"), 300),
-        "drivers": [_s(d, 200) for d in (r.get("drivers") or [])[:5] if d],
+        "drivers": [_s(d, 160) for d in (r.get("drivers") or [])[:3] if d],
         "trump": _s(r.get("trump"), 400),
         "events": [{"title": _s(e.get("title"), 80), "when": _s(e.get("when"), 30), "view": _s(e.get("view"), 250)}
                    for e in (r.get("events") or [])[:8] if isinstance(e, dict)],
         "flip": _s(r.get("flip"), 300), "week_view": _s(r.get("week_view"), 400),
         "model": MODEL,
     }
+
+
+# ---------------- røde tall: betydning med en gang ----------------
+
+RELEASE = """Du tolker et nettopp publisert amerikansk nøkkeltall for en scalper i NQ og ES.
+Sammenlign faktisk med forventet (og forrige, inkludert revisjon hvis oppgitt), og si hva det betyr for NQ og ES de neste minuttene/timene.
+Hovedregel: varm inflasjon og sterke jobbtall/lønnsvekst = høyere renter = bearish (NQ mest). Svake tall = rentelette = bullish,
+men svært svake tall kan bli lest som resesjonsfrykt. Tall nær forventning = liten effekt.
+nq/es: -1 (klart bearish) til +1 (klart bullish). meaning: én setning på norsk, maks 20 ord."""
+
+RELEASE_SCHEMA = {
+    "type": "object",
+    "properties": {"nq": {"type": "number"}, "es": {"type": "number"}, "meaning": {"type": "string"}},
+    "required": ["nq", "es", "meaning"],
+    "additionalProperties": False,
+}
+
+
+async def interpret_release(text: str) -> dict | None:
+    global _client
+    if not enabled():
+        return None
+    if _client is None:
+        _client = anthropic.AsyncAnthropic(max_retries=2, timeout=60)
+    try:
+        resp = await _client.with_options(timeout=30).messages.create(
+            model=MODEL, max_tokens=4000, system=RELEASE,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": RELEASE_SCHEMA}},
+            messages=[{"role": "user", "content": text}],
+        )
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return None
+        r = json.loads(next((b.text for b in resp.content if b.type == "text"), ""))
+    except (anthropic.APIError, ValueError) as e:
+        log.warning("Intel-AI tolkning feilet (%s)", type(e).__name__)
+        return None
+    return {"nq": _clip(r.get("nq")), "es": _clip(r.get("es")), "meaning": _s(r.get("meaning"), 250)}
+
+
+# ---------------- /confirm: dobbeltsjekk av siste /bias ----------------
+
+CONFIRM = """Du er en kritisk second opinion for en scalper i NQ og ES. Du får forrige /bias-melding og ferske data.
+Sjekk om biasen fortsatt holder: er retningen riktig, er noe overvurdert eller oversett, har noe endret seg siden?
+Tenk grundig, skriv lite. verdict: BEKREFTET (holder), JUSTERT (samme retning, annen styrke) eller AVKREFTET (feil retning/bør være nøytral).
+intraday: din bias for resten av dagen (-1 til +1) for nq, es og combined, og confidence 0-1.
+reasons: 2-3 korte punkter (maks 12 ord hver), viktigst først. Norsk."""
+
+CONFIRM_SCHEMA = {
+    "type": "object",
+    "properties": {"verdict": {"type": "string", "enum": ["BEKREFTET", "JUSTERT", "AVKREFTET"]},
+                   "intraday": BIAS_SCHEMA, "reasons": {"type": "array", "items": {"type": "string"}}},
+    "required": ["verdict", "intraday", "reasons"],
+    "additionalProperties": False,
+}
+
+
+async def confirm(previous: str, context: str) -> dict | None:
+    global _client
+    if not enabled():
+        return None
+    if _client is None:
+        _client = anthropic.AsyncAnthropic(max_retries=2, timeout=60)
+    try:
+        resp = await _client.with_options(timeout=120).messages.create(
+            model=MODEL, max_tokens=16000, system=CONFIRM,
+            output_config={"effort": "high", "format": {"type": "json_schema", "schema": CONFIRM_SCHEMA}},
+            messages=[{"role": "user", "content": f"## Forrige /bias\n{previous}\n\n## Ferske data\n{context}"}],
+        )
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return None
+        r = json.loads(next((b.text for b in resp.content if b.type == "text"), ""))
+    except (anthropic.APIError, ValueError) as e:
+        log.warning("Intel-AI confirm feilet (%s)", type(e).__name__)
+        return None
+    v = r.get("verdict") if r.get("verdict") in ("BEKREFTET", "JUSTERT", "AVKREFTET") else "JUSTERT"
+    return {"verdict": v, "intraday": _bias(r.get("intraday")), "reasons": [_s(x, 160) for x in (r.get("reasons") or [])[:3]]}
