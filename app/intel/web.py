@@ -2,7 +2,7 @@
 
 /intel             nettsiden (mobilvennlig, oppdateres av seg selv)
 /intel/bias.json   all bias, kalender og risikovinduer (maskinlesbart)
-/intel/bias.txt    én linje for EA-er: LABEL;score;LOCKED|LIVE;dag;risiko_nå
+/intel/bias.txt    én linje for EA-er: LABEL;score;LOCKED|LIVE;dag;risiko_nå (symbol NAS100, US500 eller COMBINED)
 /intel/news.json   siste vurderte nyheter
 Sett INTEL_PAGE_KEY i Render for å kreve ?key=... (valgfritt).
 """
@@ -58,8 +58,8 @@ def bias_txt(symbol: str = Query("NAS100"), horizon: str = Query("intraday"), ke
     """For MQL5 WebRequest. Eksempel: LONG;0.42;LOCKED;2026-12-03;0"""
     _check(key)
     symbol, horizon = symbol.upper(), horizon.lower()
-    if symbol not in SYMBOLS or horizon not in HORIZONS:
-        raise HTTPException(status_code=400, detail=f"symbol {list(SYMBOLS)}, horizon {list(HORIZONS)}")
+    if symbol not in (*SYMBOLS, service.COMBINED) or horizon not in HORIZONS:
+        raise HTTPException(status_code=400, detail=f"symbol {[*SYMBOLS, service.COMBINED]}, horizon {list(HORIZONS)}")
     snap = service.snapshot()
     src, mode = (snap["brief"]["bias"], "LOCKED") if snap["locked"] else (snap["live"], "LIVE")
     r = (src.get(symbol) or {}).get(horizon)
@@ -134,8 +134,24 @@ def page(key: str | None = Query(None)):
         b = snap["brief"]
         parts.append(f"<h2 class=lock>🔒 Låst bias {_t(b['locked_at'])}</h2><div class=grid>"
                      + "".join(_bias_card(n, b["bias"].get(n, {}), "låst") for n in SYMBOLS) + "</div>")
-    parts.append("<h2>Live bias</h2><div class=grid>"
-                 + "".join(_bias_card(n, snap["live"].get(n, {}), "live") for n in SYMBOLS) + "</div>")
+    live = snap["live"]
+    cards = [_bias_card(n, live.get(n, {}), "live") for n in SYMBOLS]
+    if live.get(service.COMBINED):
+        cards.insert(0, _bias_card("Samlet NQ + ES", live[service.COMBINED], "live"))
+    parts.append("<h2>Live bias</h2><div class=grid>" + "".join(cards) + "</div>")
+
+    ai = snap.get("analysis")
+    if ai:
+        stale = "" if service.ai_fresh(ai, now) else " (gammel)"
+        drivers = "".join(f"<li>{html.escape(d)}</li>" for d in ai.get("drivers", []))
+        evs = "".join(f"<div class=row><span>{html.escape(e.get('when', ''))} {html.escape(e.get('title', ''))}</span></div>"
+                      f"<div class=why>{html.escape(e.get('view', ''))}</div>" for e in ai.get("events", []))
+        bits = [f"<b>{html.escape(ai.get('headline', ''))}</b>", f"<ul style='margin:6px 0;padding-left:18px'>{drivers}</ul>"]
+        for label, k in (("Trump", "trump"), ("Kan snu", "flip"), ("Uka", "week_view")):
+            if ai.get(k):
+                bits.append(f"<div class=why><b>{label}:</b> {html.escape(ai[k])}</div>")
+        parts.append(f"<h2>🤖 Haiku-analyse {_t(ai.get('at'))}{stale}</h2><div class=card>{''.join(bits)}"
+                     + (f"<div style='margin-top:8px'>{evs}</div>" if evs else "") + "</div>")
     if not snap["live"]:
         parts.append("<p class=sub>Ingen data ennå. Første innsamling kjører et par minutter etter oppstart.</p>")
 
@@ -162,7 +178,10 @@ def page(key: str | None = Query(None)):
         parts.append("<h2>Marked</h2><div class=card>" + "".join(
             f"<div class=row><span>{names[k]}</span><span>{v['last']:,.2f} "
             f"<span class={_cls(v.get('chg_pct'))}>{(v.get('chg_pct') or 0):+.2f}%</span></span></div>"
-            for k, v in m.items() if k in names and v.get("last")) + "</div>")
+            for k, v in m.items() if k in names and v.get("last"))
+            + (f"<div class=row><span>Fear &amp; Greed (CNN)</span><span>{fg['score']:.0f} {html.escape(fg.get('rating_no') or '')}"
+               f" <span class=sub>(i går {fg.get('prev_close') or '-'}, uke {fg.get('week_ago') or '-'})</span></span></div>"
+               if (fg := snap.get("fear_greed")) else "") + "</div>")
 
     items = service.items_since(now - timedelta(hours=36), 300)
     cats = sorted({i.tags.split(",")[0] for i in items if i.tags})
@@ -173,8 +192,10 @@ def page(key: str | None = Query(None)):
         c = i.tags.split(",")[0] if i.tags else ""
         title = html.escape(i.title)
         link = f"<a href='{html.escape(i.url)}' target=_blank rel=noopener>{title}</a>" if i.url else title
+        imp = service.importance(i)
         score = "" if not (i.score_nq or i.score_es) else \
-            f" · <span class={_cls(i.score_nq)}>NQ {i.score_nq:+.1f}</span> <span class={_cls(i.score_es)}>ES {i.score_es:+.1f}</span>"
+            f" · <span class={_cls(i.score_nq)}>NQ {i.score_nq:+.1f}</span> <span class={_cls(i.score_es)}>ES {i.score_es:+.1f}</span>" \
+            f" · {'🔥 høy' if imp == 'høy' else '● middels' if imp == 'middels' else 'lav'}"
         parts.append(f"<div class='news{' brk' if i.breaking else ''}' data-c='{html.escape(c)}' data-b='{1 if i.breaking else 0}'>"
                      f"{link}<div class=m>{_t(i.published_at.astimezone(UTC).isoformat(), '%d.%m %H:%M')} · "
                      f"{html.escape(i.source_name or i.source)}{score}{' · ' + html.escape(i.tags) if i.tags else ''}"
