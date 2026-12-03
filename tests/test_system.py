@@ -589,6 +589,8 @@ def test_mgmt_reported_and_listed_in_strategier(setup):
     assert "➕ Påfyll 0,5x ved +2R (SL til entry)" in txt          # NYSE-OD fra strategies.yaml
     assert "🔂 Kun 1 handel per dag (NY-åpningen)" in txt
     assert "5 risikostyringer" in txt
+    assert "⚖️ <b>A/B/C-risiko</b>" in txt and "🟢 <b>A</b> · 0.75 % (1.5x)" in txt   # SMT-EMA-2
+    assert "🟡 <b>B</b> · 0.5 % (1x)" in txt and "🟠 <b>C</b> · 0.25 % (0.5x)" in txt
     assert "Ikke meldt av EA-en ennå" in txt      # X1R2 har ikke meldt valget ennå
     SENT.clear()
     hb2(c, "x1r", ver="3.30", mgmt="trail2")
