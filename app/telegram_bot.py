@@ -494,9 +494,10 @@ _MGMT_ICON = {"Kun 1 handel": "🔂", "TP": "🎯", "påfyll": "➕", "trailing"
 
 
 def _why(part: str) -> str:
+    """Forklaringen på egen linje under regelen, så den ikke brekker midt i (mobil)."""
     for k, v in _WHY.items():
         if k.lower() in part.lower():
-            return f" <i>({v})</i>"
+            return f"\n<i>({v})</i>"
     return ""
 
 
@@ -516,6 +517,30 @@ def _mgmt_lines(strat: registry.Strategy) -> list[str]:
         icon = next((v for k, v in _MGMT_ICON.items() if p.startswith(k)), "•")
         p = p[0].upper() + p[1:]
         out.append(f"{icon} {html.escape(p)}{_why(p)}")
+    return out
+
+
+# Hva som gjør et oppsett til A, B eller C (SMT_EMA.mq5 v3.50+, InpMultA/B/C).
+_ABC_WHY = {
+    "A": "SMT-bias siste 4 t, ikke i 1H-sone, ikke London",
+    "B": "resten",
+    "C": "i 1H-sone eller i London-økta (02-08 NY)",
+}
+
+
+def _abc_lines(strat: registry.Strategy) -> list[str]:
+    """A/B/C-kategoriene med risiko per kategori, for strategier med abc: true (/strategier)."""
+    if not strat.abc:
+        return []
+    from app.ea_bridge import abc_of  # lokal import: ea_bridge importerer denne modulen
+    rep = abc_of(strat.id)
+    on, mults = rep if rep else (True, (1.5, 1.0, 0.5))
+    if not on:
+        return ["", "⚠️ A/B/C er AV i EA-en (lik risiko)", "<i>(sett InpABC = true)</i>"]
+    rp = strat.risk_pct or 0.5
+    out = ["", "⚖️ <b>A/B/C-risiko</b> (etter oppsett)"]
+    for (cat, why), icon, m in zip(_ABC_WHY.items(), ("🟢", "🟡", "🟠"), mults):
+        out += ["", f"{icon} <b>{cat}</b> · {_pct(rp * m)} % ({m:g}x)", f"<i>{why}</i>"]
     return out
 
 
@@ -545,12 +570,13 @@ def strategies_text() -> str:
             on = "✅ PÅ" if st.enabled else "⛔ AV"
             risk = f"{st.risk_pct:g} %" if st.risk_pct is not None else f"{st.risk_usd:g} $"
             lines += ["", f"<b>{html.escape(st.name)}</b> · {st.id} · {on}",
-                      f"💰 Risiko: {risk} per handel"]
+                      "", f"💰 Risiko: {risk} per handel"]
+            lines += _abc_lines(st)
             if st.max_losses_per_day:
-                lines.append(f"🛑 Maks {st.max_losses_per_day} tap per dag <i>(stopper dårlige dager)</i>")
-            lines += _mgmt_lines(st)
+                lines += ["", f"🛑 Maks {st.max_losses_per_day} tap per dag", "<i>(stopper dårlige dager)</i>"]
+            lines += ["", "🧭 <b>Risikostyring</b>"] + _mgmt_lines(st)
             if st.report_every == 100 or "SMT" in st.name.upper():
-                lines.append("⚙️ 5 risikostyringer å velge mellom i EA-en (InpMgmt)")
+                lines += ["", "⚙️ 5 risikostyringer å velge mellom", "<i>(i EA-en: InpMgmt)</i>"]
         parts.append("\n".join(lines))
     for num, name in _empty_slots(len(reg.accounts) + 1):
         parts.append(f"{num} <i>{html.escape(name) if name else 'Strategi ikke satt opp'}</i>")
