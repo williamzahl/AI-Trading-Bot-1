@@ -518,7 +518,7 @@ async def _reconcile_closed(acc: Account) -> None:
             r.closed_at, r.close_reason = now, "UKJENT"
         s.commit()
         done = [(r.id, r.strategy_id) for r in stale]
-    told: set = set()
+    told = await estimate_unknown(acc) if done else set()
     for sid, strat_id in done:
         with SessionLocal() as s:
             main_id = _group(s, s.get(Signal, sid))[0].id
@@ -526,6 +526,38 @@ async def _reconcile_closed(acc: Account) -> None:
             continue
         told.add(main_id)
         await _send_close(acc, reg.strategy(strat_id), sid)
+
+
+async def estimate_unknown(acc: Account) -> set:
+    """Handler lukket i dag uten meldt resultat («?»): når kontoen er flat, er resten av dagens
+    balanseendring deres. Fordeles etter lot og merkes som beregnet."""
+    st = guards.get_state(acc.id)
+    if not st or st.balance is None or st.day_start_balance is None or (st.open_positions or 0) != 0:
+        return set()
+    _, start, end = guards.day_window(acc)
+    with SessionLocal() as s:
+        rows = s.query(Signal).filter(Signal.account_id == acc.id, Signal.closed_at >= start,
+                                      Signal.closed_at < end).all()
+        unknown = [r for r in rows if r.close_profit is None and (r.close_reason or "").upper() == "UKJENT"]
+        if not unknown:
+            return set()
+        known = sum(r.close_profit for r in rows if r.close_profit is not None)
+        rest = st.balance - st.day_start_balance - known
+        lots = sum(r.exec_lot or 0 for r in unknown) or len(unknown)
+        for r in unknown:
+            r.close_profit = round(rest * ((r.exec_lot or 0) or 1) / lots, 2)
+            r.raw = dict(r.raw or {}, estimated=True)
+        s.commit()
+        first = [(r.id, r.strategy_id) for r in unknown]
+    reg = registry.get()
+    told: set = set()
+    for sid, strat_id in first:
+        with SessionLocal() as s:
+            main_id = _group(s, s.get(Signal, sid))[0].id
+        if main_id not in told:
+            told.add(main_id)
+            await _send_close(acc, reg.strategy(strat_id), sid)
+    return told
 
 
 _NO = {"aapne": "åpne", "slaatt": "slått", "utfoert": "utført", "maa": "må", "paa": "på", "naermere": "nærmere",
@@ -682,7 +714,8 @@ def _close_text(strat, acc: Account, group: list[Signal]) -> str:
     if p is None:
         lines.append("Resultat: <b>ukjent</b> (sjekk MT5-historikken)")
     else:
-        lines.append(f"Resultat: <b>{_usd(p)} USD</b>{r_mult}")
+        est = " (beregnet fra balansen)" if any((r.raw or {}).get("estimated") for r in group) else ""
+        lines.append(f"Resultat: <b>{_usd(p)} USD</b>{r_mult}{est}")
         if adds:
             lines.append(f"   Hoved {_usd(main.close_profit or 0)} · påfyll {_usd(sum(a.close_profit or 0 for a in adds))}")
     lines += ["", f"Grunn: {_e(why)}"]
@@ -913,6 +946,7 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
                         algo=algo, vps=vps, version=version)
     if positions == "0":
         await _reconcile_closed(acc)
+        await estimate_unknown(acc)
     alerts, flatten = guards.evaluate_account(acc)
     for a in alerts:
         await _tell(f"[{acc.name}] {a}", kind="risiko")

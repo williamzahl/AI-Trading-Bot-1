@@ -37,9 +37,9 @@ def test_ftmo_trial_passes_and_trade_disabled_ends_it_once(setup):
     SENT.clear()
     hb2(c, "x1r", balance=52800, equity=52800)
     assert lifecycle.current("ftmo1").status == "passed"
-    assert any("🎉 BESTÅTT · FTMO Free Trial" in m and "✅ Profit target 2 500 $" in m for m in SENT)
+    assert any("🎉 BESTÅTT · FTMO Free Trial 1" in m and "✅ Profit target 2 500 $" in m for m in SENT)
     assert any("🎯 <b>+5 % NÅDD</b>" in m and "Dette er målet for denne kontoen" in m for m in SENT)
-    assert "Free Trial er bestått" in (guards.account_block(registry.get().account("ftmo1")) or "")
+    assert "Free Trial 1 er bestått" in (guards.account_block(registry.get().account("ftmo1")) or "")
     r = hb2(c, "x1r", balance=52800, equity=52800)
     assert r.text.startswith("block=")
     SENT.clear()
@@ -133,3 +133,24 @@ def test_add_event_and_notify_toggle(setup):
     telegram_bot.toggle_notify("handel")
     assert telegram_bot.wants("handel")
 
+
+
+def test_unknown_result_is_estimated_from_balance_and_can_be_fixed(setup):
+    c = setup
+    hb2(c, "nyod2")
+    _opened(c, "M9", strategy="nyod2", lot=5, days_ago=0)
+    _opened(c, "A9", strategy="nyod2", kind="add", lot=2.5)
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as s:     # slik det ble før: lukket som «ukjent» uten resultat
+        for r in s.query(Signal).all():
+            r.closed_at, r.close_reason = now, "UKJENT"
+        s.commit()
+    SENT.clear()
+    hb2(c, "nyod2", balance=52400, equity=52400, pos=0)
+    with SessionLocal() as s:
+        prof = sorted(r.close_profit for r in s.query(Signal).all())
+    assert prof == [800.0, 1600.0]
+    assert any("+2 400.00 USD" in m and "beregnet fra balansen" in m for m in SENT)
+    m = telegram_bot.fix_trade(str(min(r for r in [1, 2])), "mc")
+    assert "✅ Rettet" in m and "<b>MC</b>" in m
+    assert "<b>MC</b> · <b>+2 400 $</b>" in telegram_bot.trades_text()
