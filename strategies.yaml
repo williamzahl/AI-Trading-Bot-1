@@ -32,6 +32,15 @@ accounts:
     login: "1515466555"              # FTMO-Demo (Free Trial Swing 2-Step, fra 1.12.2026). EA paa feil konto faar ingen ordre
     initial_balance: 50000           # FTMO Free Trial Swing 2-Step 50k
     day_tz: Europe/Prague            # FTMO nullstiller dagen ved midnatt CE(S)T
+    # Konto-type for /stats og mål. Ny FTMO-konto: bytt login over og type her (ny periode starter
+    # automatisk), eller bruk /fase ftmo1 p1 i Telegram.
+    #   ftmo_trial (Free Trial: 5 % mål, min 2 dager) | ftmo_p1 (Challenge: 10 %, min 4 dager)
+    #   ftmo_p2 (Verification: 5 %, min 4 dager) | ftmo_funded | pepperstone | demo
+    program:
+      type: ftmo_trial
+      start: "2026-12-01"
+      # profit_target_pct: 5         # overstyr målet (% av startbalansen)
+      # min_trading_days: 2
     max_open_positions: 3            # X1R (1) + NYSE-OD2 (1 + halv posisjon ved +2R)
     symbols:                         # TradingView-navn -> MT5-navn paa denne kontoen
       NAS100: US100.cash
@@ -48,6 +57,7 @@ accounts:
     name: Pepperstone 1
     ea_key_env: EA_KEY_KONTO2        # lag en ny tilfeldig noekkel i Render, lim samme inn i NYSE-OD-EA-en
     login: "62161676"
+    program: pepperstone
     day_tz: Europe/Oslo
     max_open_positions: 2            # NYSE-OD kan legge til en halv posisjon ved +2R
     symbols: {NAS100: NAS100, US500: US500}
@@ -57,6 +67,7 @@ accounts:
     name: Pepperstone 2
     ea_key_env: EA_KEY_KONTO3        # ny tilfeldig noekkel i Render, lim samme inn i X1R-EA-en paa kontoen
     login: "62161681"                # PepperstoneUK-Demo
+    program: pepperstone
     day_tz: Europe/Oslo
     max_open_positions: 1            # bare SMT-X1R paa denne kontoen
     symbols: {NAS100: NAS100, US500: US500}
@@ -65,6 +76,7 @@ accounts:
     name: Pepperstone 3
     ea_key_env: EA_KEY_KONTO4        # ny tilfeldig noekkel i Render, lim samme inn i X1R-EA-en paa kontoen
     login: "62161682"                # PepperstoneUK-Demo («Strategi 4»)
+    program: pepperstone
     day_tz: Europe/Oslo
     max_open_positions: 1            # bare SMT-X1R A/B/C paa denne kontoen
     symbols: {NAS100: NAS100, US500: US500}

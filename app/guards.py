@@ -265,7 +265,8 @@ def account_block(acc: Account) -> str | None:
         key, _, _ = day_window(acc)
         if st.halted_day and st.halted_day == key:
             return f"dagsstopp: {st.halt_reason}"
-    return None
+    from app import lifecycle  # lokal import: lifecycle importerer denne modulen
+    return lifecycle.block_reason(acc)
 
 
 def _today(acc: Account) -> tuple[datetime, datetime]:
@@ -317,7 +318,20 @@ def strategy_opened_today(strat: Strategy, acc: Account) -> int:
     return sum(1 for r in rows if not _is_add(r) and r.exec_status == "FILLED" and _in(r.exec_at, start, end))
 
 
-OUTCOME_ORDER = ("SL", "TP", "tSL", "manuell", "annet")
+OUTCOME_ORDER = ("SL", "TP", "tSL", "MC", "EA", "SO", "?", "annet")
+# Koder for hvordan en handel ble lukket (vises i Telegram):
+OUTCOME_NAMES = {"TP": "take profit", "SL": "stop loss", "tSL": "trailing SL i pluss", "MC": "manuell close",
+                 "EA": "lukket av EA-en", "SO": "stop out (margin)", "?": "ukjent (ikke meldt)", "annet": "annet"}
+
+
+def outcome_code(reason: str | None, profit: float | None) -> str:
+    """TP / SL / tSL (trailing SL i pluss) / MC (manuell close) / EA / SO / ? / annet."""
+    r = (reason or "").upper()
+    if r == "TP":
+        return "TP"
+    if r == "SL":
+        return "tSL" if (profit or 0) > 0 else "SL"
+    return {"MANUAL": "MC", "EA": "EA", "SO": "SO", "UKJENT": "?"}.get(r, "annet")
 
 
 def strategy_outcomes(strat: Strategy, acc: Account) -> dict[str, int]:
@@ -327,9 +341,7 @@ def strategy_outcomes(strat: Strategy, acc: Account) -> dict[str, int]:
     for r in rows:
         if _is_add(r) or not _in(r.closed_at, start, end):
             continue
-        reason, profit = (r.close_reason or "").upper(), r.close_profit or 0
-        k = ("TP" if reason == "TP" else "tSL" if reason == "SL" and profit > 0 else "SL" if reason == "SL"
-             else "manuell" if reason == "MANUAL" else "annet")
+        k = outcome_code(r.close_reason, r.close_profit)
         out[k] = out.get(k, 0) + 1
     return {k: out[k] for k in OUTCOME_ORDER if k in out}
 

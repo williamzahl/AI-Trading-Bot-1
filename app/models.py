@@ -159,3 +159,26 @@ class IntelBlob(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     data: Mapped[dict] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AccountRun(Base):
+    """Én «periode» for en konto: én FTMO-fase (trial, fase 1, fase 2, funded) eller en Pepperstone-konto.
+
+    Ny periode starter naar MT5-login-en for kontoen endres, eller med /fase. Brukes til maal,
+    status (aktiv / bestått / feilet / avsluttet) og historikk i /stats.
+    """
+    __tablename__ = "account_run"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(32), index=True)
+    login: Mapped[str | None] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(16))           # ftmo_trial / ftmo_p1 / ftmo_p2 / ftmo_funded / pepperstone / demo
+    status: Mapped[str] = mapped_column(String(12), default="active")  # active / passed / failed / ended
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    end_reason: Mapped[str | None] = mapped_column(String(256))
+    initial_balance: Mapped[float | None] = mapped_column(Float)
+    last_balance: Mapped[float | None] = mapped_column(Float)
+    min_equity: Mapped[float | None] = mapped_column(Float)
+    worst_day_loss: Mapped[float | None] = mapped_column(Float)   # USD, positivt tall (equity mot dagsstart)
+    target_hit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

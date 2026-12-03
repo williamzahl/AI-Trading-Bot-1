@@ -48,6 +48,7 @@ class Account:
     symbols: dict = field(default_factory=dict)
     guards: Guards = field(default_factory=Guards)
     enabled: bool = True
+    program: dict = field(default_factory=dict)  # konto-type og mål (FTMO-fase), se app/lifecycle.py
 
     def ea_key(self) -> str:
         return os.getenv(self.ea_key_env, "").strip()
@@ -192,7 +193,33 @@ def _parse_account(aid: str, d: dict) -> Account:
         initial_balance=_opt_float(d.get("initial_balance"), f"{where}.initial_balance"),
         day_tz=tz, max_open_positions=int(d.get("max_open_positions", 1)),
         symbols=syms, guards=guards, enabled=bool(d.get("enabled", True)),
+        program=_parse_program(d.get("program"), where),
     )
+
+
+PROGRAM_TYPES = ("ftmo_trial", "ftmo_p1", "ftmo_p2", "ftmo_funded", "pepperstone", "demo")
+
+
+def _parse_program(p, where: str) -> dict:
+    """program: {type: ftmo_trial, start: 2026-12-01, profit_target_pct: 5, min_trading_days: 2}"""
+    if not p:
+        return {}
+    if isinstance(p, str):
+        p = {"type": p}
+    if not isinstance(p, dict):
+        raise RegistryError(f"{where}.program: må være type eller {{type: ...}}")
+    out = {"type": str(p.get("type") or "demo")}
+    if out["type"] not in PROGRAM_TYPES:
+        raise RegistryError(f"{where}.program.type: '{out['type']}' (bruk {', '.join(PROGRAM_TYPES)})")
+    if p.get("start"):
+        out["start"] = str(p["start"])
+    for k in ("profit_target_pct", "min_trading_days"):
+        if p.get(k) is not None:
+            out[k] = _opt_float(p[k], f"{where}.program.{k}")
+    unknown = set(p) - {"type", "start", "profit_target_pct", "min_trading_days"}
+    if unknown:
+        raise RegistryError(f"{where}.program: ukjente felt {sorted(unknown)}")
+    return out
 
 
 def _parse_strategy(sid: str, d: dict, accounts: dict) -> Strategy:

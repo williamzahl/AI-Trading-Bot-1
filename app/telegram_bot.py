@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from app import config, executor, guards, registry
+from app import config, executor, guards, lifecycle, registry
 from app.db import SessionLocal, get_setting, set_setting
 from app.models import AccountState, EAState, Signal
 
@@ -27,7 +27,13 @@ HELP = ("Kommandoer:\n"
         "/status <id> – én konto eller strategi\n"
         "/pnl – resultat i dag, 7 og 30 dager\n"
         "/strategier – alle strategier med aktiv risikokontroll\n"
-        "/stats – statistikk for alle handler per strategi\n"
+        "/stats – kontoer (FTMO-fase, mål, status), historikk og statistikk per strategi\n"
+        "/konto [konto] – bare kontoene: type, status og mål\n"
+        "/handler [strategi|konto] – siste lukkede handler: utfall (TP/SL/tSL/MC/EA), P/L og R\n"
+        "/handel <nr> – alt om én handel\n"
+        "/varsler – velg hvilke varsler du får\n"
+        "/fase <konto> <trial|p1|p2|funded|pepperstone> – sett konto-type (ny periode hvis forrige er ferdig)\n"
+        "/avslutt <konto> <bestått|strøket|avsluttet> – avslutt perioden manuelt\n"
         "/siste [strategi] – siste signaler\n"
         "/pause <strategi|konto|alle> – stopp nye ordre\n"
         "/resume <strategi|konto|alle> – start igjen (opphever også kontostopp)\n"
@@ -58,9 +64,49 @@ def owner_chat_id() -> str | None:
     return config.TELEGRAM_CHAT_ID or get_setting("telegram_owner_chat_id")
 
 
-async def send(text: str, **extra) -> dict | None:
+# Varseltyper som kan slås av/på med /varsler (tom type = alltid på)
+NOTIFY = {
+    "handel": "📈 Handler (tatt, lukket, påfyll)",
+    "hopp": "⏭ Signal ikke tatt / ingen trade i dag",
+    "sl": "✋ SL/TP flyttet manuelt",
+    "risiko": "🛑 Risikovakter (dagsstopp, kontostopp)",
+    "ea": "🖥 EA/MT5 online, offline og Algo",
+    "konto": "🏁 Konto: mål nådd, bestått, stengt",
+    "milepael": "🏆 Milepæler",
+    "rapport": "🗓 Dagsrapport",
+}
+
+
+def _notify_off() -> set[str]:
+    return {k for k in (get_setting("notify_off") or "").split(",") if k}
+
+
+def wants(kind: str) -> bool:
+    """False hvis varseltypen er slått av i /varsler."""
+    return not kind or kind not in _notify_off()
+
+
+def toggle_notify(kind: str) -> bool:
+    off = _notify_off()
+    off.symmetric_difference_update({kind})
+    set_setting("notify_off", ",".join(sorted(off)))
+    return kind not in off
+
+
+def notify_view() -> tuple[str, dict]:
+    off = _notify_off()
+    lines = ["🔔 <b>VARSLER</b>", "", "Trykk for å slå av/på:", ""]
+    for k, label in NOTIFY.items():
+        lines.append(f"{'✅' if k not in off else '🔕'} {label}")
+    lines += ["", "<i>Feil, kontoer og kommandosvar kommer alltid</i>"]
+    kb = [[{"text": f"{'✅' if k not in off else '🔕'} {label.split(' ', 1)[1]}", "callback_data": f"nv:{k}"}]
+          for k, label in NOTIFY.items()]
+    return "\n".join(lines), {"inline_keyboard": kb}
+
+
+async def send(text: str, kind: str = "", **extra) -> dict | None:
     chat = owner_chat_id()
-    if not (enabled() and chat):
+    if not (enabled() and chat) or not wants(kind):
         return None
     return await call("sendMessage", chat_id=chat, text=text, **extra)
 
@@ -158,7 +204,7 @@ async def notify_signal(sig_id: int) -> None:
         msg_id = None
         if show and enabled() and owner_chat_id():
             extra = {"reply_markup": _keyboard(sig.id)} if sig.status == "NEW" else {}
-            res = await send(signal_text(sig), parse_mode="HTML", **extra)
+            res = await send(signal_text(sig), kind="" if sig.status == "NEW" else "handel", parse_mode="HTML", **extra)
             if res and res.get("ok"):
                 msg_id = sig.telegram_message_id = res["result"]["message_id"]
                 s.commit()
@@ -175,7 +221,7 @@ async def _queue_and_report(sig_id: int, reply_to: int | None) -> None:
     if status == "QUEUED":
         return  # EA-en melder "TRADE TATT" / "INGEN TRADE" om noen sekunder
     extra = {"reply_to_message_id": reply_to} if reply_to else {}
-    await send(text, **extra)
+    await send(text, kind="handel" if status == "FILLED" else "hopp" if status == "SKIPPED" else "", **extra)
 
 
 # ---------------- status / pnl ----------------
@@ -477,6 +523,69 @@ def stats_text() -> str:
     return parts[0] + "\n\n" + "\n\n".join(parts[1:])
 
 
+def trades_text(target: str | None = None, limit: int = 15) -> str:
+    """/handler: siste lukkede handler med utfall (TP/SL/tSL/MC/EA), P/L og R. Påfyll er regnet inn."""
+    from app.ea_bridge import _group, _is_add_sig, outcome  # lokal import: ea_bridge importerer denne modulen
+    reg = registry.get()
+    with SessionLocal() as s:
+        q = s.query(Signal).filter(Signal.closed_at.isnot(None), Signal.exec_status == "FILLED")
+        if target:
+            if reg.account(target):
+                q = q.filter(Signal.account_id == target)
+            elif reg.strategy(target):
+                q = q.filter(Signal.strategy_id == target)
+            else:
+                return f"Fant ingen konto eller strategi «{html.escape(target)}»."
+        rows = [r for r in q.order_by(Signal.closed_at.desc()).limit(limit * 3).all() if not _is_add_sig(r)][:limit]
+        groups = [_group(s, r) for r in rows]
+        s.expunge_all()
+    if not groups:
+        return "Ingen lukkede handler ennå."
+    lines = ["📜 <b>SISTE HANDLER</b>" + (f" · {html.escape(target)}" if target else ""), ""]
+    for g in groups:
+        m = g[0]
+        strat = reg.strategy(m.strategy_id)
+        acc = reg.account(m.account_id)
+        p = sum(r.close_profit or 0 for r in g) if all(r.close_profit is not None for r in g) else None
+        code = outcome(m.close_reason, m.close_profit if len(g) == 1 else p)
+        rm = f" ({p / m.exec_risk:+.2f} R)" if p is not None and m.exec_risk else ""
+        dot = "🟢" if (m.signal or "").upper() == "BUY" else "🔴"
+        add = f" · ➕{len(g) - 1}" if len(g) > 1 else ""
+        res = f"<b>{_money(p, True)} $</b>{rm}" if p is not None else "<b>?</b>"
+        lines += [f"#{m.id} · {oslo(m.closed_at, '%d.%m %H:%M')} · {html.escape(strat.name if strat else '?')}"
+                  f" · {html.escape(acc.name if acc else '?')}",
+                  f"   {dot} <b>{code}</b> · {res}{add}" + (" · ✋" if any(r.manual_moves for r in g) else "")]
+    lines += ["", "<i>TP take profit · SL stop loss · tSL trailing SL · MC manuell close · EA lukket av EA · "
+              "? ikke meldt</i>", "<i>/handel &lt;nr&gt; for detaljer</i>"]
+    return "\n".join(lines)
+
+
+def trade_text(arg: str) -> str:
+    """/handel <nr>: hele historien om én handel."""
+    from app.ea_bridge import _close_text, _group  # lokal import
+    try:
+        sig_id = int(arg.lstrip("#"))
+    except ValueError:
+        return "Skriv /handel <nr>, f.eks. /handel 55 (se /handler)"
+    reg = registry.get()
+    with SessionLocal() as s:
+        sig = s.get(Signal, sig_id)
+        if not sig or sig.exec_status != "FILLED":
+            return f"Fant ingen tatt handel #{sig_id}."
+        group = _group(s, sig)
+        s.expunge_all()
+    strat, acc = reg.strategy(group[0].strategy_id), reg.account(group[0].account_id)
+    if not acc:
+        return f"Handel #{sig_id}: kontoen finnes ikke lenger."
+    if any(r.closed_at is None for r in group):
+        m = group[0]
+        return (f"{html.escape(strat.name if strat else '?')} · {html.escape(acc.name)}\n"
+                f"🟡 Handel #{m.id} er fortsatt åpen\n\n{html.escape(m.signal or '')} {m.exec_lot or 0:g} lot · "
+                f"entry {m.exec_price} · SL {m.cur_sl if m.cur_sl is not None else m.exec_sl} · "
+                f"TP {m.cur_tp if m.cur_tp is not None else m.exec_tp}")
+    return _close_text(strat, acc, group) + f"\n🕒 Åpnet {oslo(group[0].exec_at)} · lukket {oslo(group[0].closed_at)}"
+
+
 # Små forklaringer på hvorfor en innstilling finnes (vises i kursiv i /strategier).
 _WHY = {
     "Kun 1 handel per dag": "kun åpningen har fordelen",
@@ -591,6 +700,13 @@ def daily_summary_text() -> str:
         tot = f"{_money(lv.total_pnl, True)} $" if lv.total_pnl is not None else "-"
         lines.append(f"\n🏦 <b>{html.escape(acc.name)}</b>: i dag {day}, totalt {tot}, "
                      f"equity {_money(lv.equity)}")
+        run = lifecycle.current(acc.id)
+        if run:
+            lines.append(f"   {lifecycle.KINDS.get(run.kind, ('', '🏦'))[1]} {html.escape(lifecycle.kind_name(run.kind))}"
+                         f" · {lifecycle.STATUS.get(run.status, run.status)}")
+        prog = lifecycle.progress_line(acc)
+        if prog:
+            lines.append("   " + prog)
         if acc.guards.daily_loss_pct is not None:
             lines.append(f"   Dagstap brukt: {lv.day_loss_pct:.2f} / {acc.guards.daily_loss_pct:g} %  ·  "
                          f"totalt {lv.total_loss_pct:.2f} / {acc.guards.max_loss_pct or 0:g} %")
@@ -615,7 +731,7 @@ async def daily_summary_loop() -> None:
             key = f"daily_summary:{now.date().isoformat()}"
             if (now.hour, now.minute) >= (hh, mm) and get_setting(key) != "1":
                 set_setting(key, "1")
-                await send(daily_summary_text(), parse_mode="HTML")
+                await send(daily_summary_text(), kind="rapport", parse_mode="HTML")
         except Exception:
             log.exception("Dagsrapport feilet")
         await asyncio.sleep(60)
@@ -691,7 +807,33 @@ async def _handle_message(msg: dict) -> None:
     elif cmd == "/pnl":
         await _reply(chat_id, pnl_text(), True)
     elif cmd in ("/stats", "/statistikk"):
+        await _reply(chat_id, lifecycle.accounts_text(), True)
         await _reply(chat_id, stats_text(), True)
+    elif cmd in ("/konto", "/kontoer"):
+        acc = registry.get().account(arg) if arg else None
+        if acc:
+            await _reply(chat_id, lifecycle.summary_text(acc, lifecycle.ensure(acc)), True)
+        else:
+            await _reply(chat_id, lifecycle.accounts_text(), True)
+    elif cmd in ("/handler", "/historikk"):
+        await _reply(chat_id, trades_text(arg or None), True)
+    elif cmd == "/handel":
+        await _reply(chat_id, trade_text(arg), True)
+    elif cmd in ("/varsler", "/varsel"):
+        text, kb = notify_view()
+        await call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=kb)
+    elif cmd == "/fase":
+        acc = registry.get().account(arg)
+        if not acc or len(parts) < 3:
+            await _reply(chat_id, "Skriv /fase <konto> <trial|p1|p2|funded|pepperstone>, f.eks. /fase ftmo1 p1")
+        else:
+            await _reply(chat_id, lifecycle.set_phase(acc, parts[2]))
+    elif cmd == "/avslutt":
+        acc = registry.get().account(arg)
+        if not acc or len(parts) < 3:
+            await _reply(chat_id, "Skriv /avslutt <konto> bestått|strøket|avsluttet")
+        else:
+            await _reply(chat_id, lifecycle.end_manual(acc, parts[2]))
     elif cmd in ("/strategier", "/strategi", "/strategy", "/strategies", "/oppsett"):
         await _reply(chat_id, strategies_text(), True)
     elif cmd in ("/pause", "/stopp"):
@@ -744,8 +886,19 @@ async def _handle_callback(cq: dict) -> None:
     if chat_id != owner_chat_id():
         await call("answerCallbackQuery", callback_query_id=cq["id"], text="Ingen tilgang")
         return
+    data = cq.get("data", "")
+    if data.startswith("nv:"):
+        kind = data[3:]
+        if kind in NOTIFY:
+            on = toggle_notify(kind)
+            text, kb = notify_view()
+            await call("answerCallbackQuery", callback_query_id=cq["id"],
+                       text=f"{NOTIFY[kind].split(' ', 1)[1]}: {'PÅ' if on else 'AV'}")
+            await call("editMessageText", chat_id=chat_id, message_id=cq["message"]["message_id"],
+                       text=text, parse_mode="HTML", reply_markup=kb)
+        return
     try:
-        action, sid = cq.get("data", "").split(":", 1)
+        action, sid = data.split(":", 1)
         sig_id = int(sid)
     except ValueError:
         return

@@ -1,0 +1,135 @@
+"""Konto-livssyklus (FTMO-fase, mål, 10017), samlet lukkemelding (MC + påfyll), /varsler og /handler."""
+from datetime import datetime, timedelta, timezone
+
+from app import ea_bridge, guards, lifecycle, registry, telegram_bot
+from app.db import SessionLocal
+from app.models import AccountRun, Signal
+from tests.test_system import SENT, hb2, setup  # noqa: F401  (fixture)
+
+
+def _opened(c, pos, days_ago=0, kind="", strategy="x1r", lot=1, risk=250, key="ftmo-key", sym="US100.cash"):
+    params = {"key": key, "strategy": strategy, "symbol": sym, "side": "BUY", "position": pos,
+              "price": 27000, "sl": 26900, "tp": 27300, "lot": lot, "risk": risk}
+    if kind:
+        params["kind"] = kind
+    c.post("/mt5/opened", params=params)
+    if days_ago:
+        with SessionLocal() as s:
+            r = s.query(Signal).filter(Signal.exec_order_id == pos).one()
+            r.exec_at = r.received_at = datetime.now(timezone.utc) - timedelta(days=days_ago)
+            s.commit()
+
+
+def _closed(c, pos, profit, reason="TP", key="ftmo-key"):
+    c.post("/mt5/closed", params={"key": key, "id": "", "position": pos, "price": 27100,
+                                  "profit": profit, "reason": reason})
+
+
+def test_ftmo_trial_passes_and_trade_disabled_ends_it_once(setup):
+    c = setup
+    hb2(c, "x1r")
+    run = lifecycle.current("ftmo1")
+    assert run.kind == "ftmo_trial" and run.status == "active" and run.login == "1515466555"
+    _opened(c, "T1", days_ago=1)
+    _closed(c, "T1", 1500)
+    _opened(c, "T2")
+    _closed(c, "T2", 1300)
+    SENT.clear()
+    hb2(c, "x1r", balance=52800, equity=52800)
+    assert lifecycle.current("ftmo1").status == "passed"
+    assert any("🎉 BESTÅTT · FTMO Free Trial" in m and "✅ Profit target 2 500 $" in m for m in SENT)
+    assert any("🎯 <b>+5 % NÅDD</b>" in m and "Dette er målet for denne kontoen" in m for m in SENT)
+    assert "Free Trial er bestått" in (guards.account_block(registry.get().account("ftmo1")) or "")
+    r = hb2(c, "x1r", balance=52800, equity=52800)
+    assert r.text.startswith("block=")
+    SENT.clear()
+    for _ in range(3):
+        c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
+                                     "text": "Signal KJOEP 2026.12.03 19:10 ble ikke tatt: Ordren feilet: retcode 10017 trade disabled"})
+    assert len(SENT) == 1 and "trade disabled" in SENT[0] and "BESTÅTT" in SENT[0]
+    txt = lifecycle.accounts_text()
+    assert "📚 <b>HISTORIKK</b>" in txt and "FTMO Free Trial: <b>1</b> (1 bestått)" in txt
+    assert "✅ Min. 2 handelsdager: 2" in txt
+    # /fase starter ny periode (Challenge fase 1)
+    msg = lifecycle.set_phase(registry.get().account("ftmo1"), "p1")
+    assert "ny periode" in msg and lifecycle.current("ftmo1").kind == "ftmo_p1"
+    assert guards.account_block(registry.get().account("ftmo1")) is None
+
+
+def test_new_login_starts_new_run(setup):
+    c = setup
+    hb2(c, "x1r")
+    first = lifecycle.current("ftmo1").id
+    from app.db import SessionLocal as S
+    from app.models import AccountState
+    with S() as s:
+        s.get(AccountState, "ftmo1").login = "999"
+        s.commit()
+    lifecycle.ensure(registry.get().account("ftmo1"))
+    with SessionLocal() as s:
+        assert s.query(AccountRun).filter(AccountRun.account_id == "ftmo1").count() == 2
+    assert lifecycle.current("ftmo1").id != first
+
+
+def test_breach_marks_failed(setup):
+    c = setup
+    hb2(c, "x1r")
+    hb2(c, "x1r", balance=50000, equity=44000, pos=1)
+    assert lifecycle.current("ftmo1").status == "failed"
+    assert any("❌ STRØKET" in m for m in SENT)
+
+
+def test_manual_close_all_with_add_gives_one_message_with_mc(setup):
+    c = setup
+    hb2(c, "nyod2")
+    _opened(c, "M1", strategy="nyod2", lot=5)
+    _opened(c, "A1", strategy="nyod2", kind="add", lot=2.5)
+    SENT.clear()
+    _closed(c, "M1", 900, "MANUAL")
+    assert SENT == []            # venter på påfyllet
+    _closed(c, "A1", 334, "MANUAL")
+    assert len(SENT) == 1
+    m = SENT[0]
+    assert "✋ TRADE LUKKET" in m and "<b>MC</b>" in m and "➕ Påfyll" in m and "+1 234.00 USD" in m
+    assert "🖥 MT5 1515466555" in m and "Hoved +900.00 · påfyll +334.00" in m
+    assert "🏁 Siden start" in m
+    txt = telegram_bot.trades_text()
+    assert "<b>MC</b> · <b>+1 234 $</b>" in txt and "➕1" in txt
+    assert "Påfyll" in telegram_bot.trade_text("#" + txt.split("#")[1].split(" ")[0])
+
+
+def test_unreported_close_waits_then_one_message(setup, monkeypatch):
+    c = setup
+    hb2(c, "nyod2")
+    _opened(c, "M2", strategy="nyod2", days_ago=1)
+    SENT.clear()
+    hb2(c, "nyod2", pos=0)
+    assert not any("TRADE LUKKET" in m for m in SENT)   # venter på lukkemeldingen fra EA-en
+    monkeypatch.setattr(ea_bridge, "RECONCILE_GRACE", 0)
+    hb2(c, "nyod2", pos=0)
+    assert sum("TRADE LUKKET" in m for m in SENT) == 1, SENT
+    assert any("<b>?</b>" in m for m in SENT)
+    # lukkingen kommer likevel: resultatet rettes
+    _closed(c, "M2", 500, "MANUAL")
+    assert "<b>MC</b>" in SENT[-1] and "+500.00 USD" in SENT[-1]
+
+
+def test_add_event_and_notify_toggle(setup):
+    c = setup
+    hb2(c, "nyod")
+    SENT.clear()
+    c.post("/mt5/event", params={"key": "nyod-key", "strategy": "nyod",
+                                 "text": "+2.0R naadd: paafyll 2.50 lot, SL flyttet til entry 27307.0"})
+    m = SENT[-1]
+    assert "📈 RISIKOSTYRING" in m and "➕ Påfyll: 2.50 lot" in m and "SL flyttet til entry: 27307.0" in m
+    assert "🖥 MT5 62161676" in m
+    assert telegram_bot.toggle_notify("handel") is False
+    SENT.clear()
+    c.post("/mt5/event", params={"key": "nyod-key", "strategy": "nyod",
+                                 "text": "+2.0R naadd: paafyll 2.50 lot, SL flyttet til entry 27307.0"})
+    assert SENT == []
+    text, kb = telegram_bot.notify_view()
+    assert "🔕 📈 Handler" in text and kb["inline_keyboard"][0][0]["callback_data"] == "nv:handel"
+    telegram_bot.toggle_notify("handel")
+    assert telegram_bot.wants("handel")
+
