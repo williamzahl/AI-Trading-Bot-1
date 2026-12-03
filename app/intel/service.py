@@ -179,6 +179,14 @@ def news_component(items: list[IntelItem], field: str, now: datetime, half_life_
     return score, len(groups), len(scored), why
 
 
+def confidence(ai_conf: float, quant: float, ai_val: float) -> float:
+    """Sikkerhet 0-1: Haiku sin egen vurdering (hvor enige marked, nyheter og kalender er, og om store tall gjenstår),
+    trukket ned når modellen og Haiku peker hver sin vei."""
+    if abs(quant) >= 0.1 and abs(ai_val) >= 0.1 and (quant > 0) != (ai_val > 0):
+        ai_conf *= 0.6
+    return round(max(0.0, min(1.0, ai_conf)), 2)
+
+
 def ai_fresh(analysis: dict | None, now: datetime) -> dict | None:
     if not analysis or not analysis.get("at"):
         return None
@@ -240,7 +248,7 @@ def compute_bias(mkt: dict, events: list[dict], now: datetime | None = None, ana
         val = quant if ai_val is None else (1 - AI_WEIGHT) * quant + AI_WEIGHT * ai_val
         comb[hz] = {"score": round(val, 3), "label": _label(val), "quant": round(quant, 3),
                     "ai": None if ai_val is None else round(ai_val, 3),
-                    "confidence": ai[ai_key]["confidence"] if ai_val is not None else None,
+                    "confidence": None if ai_val is None else confidence(ai[ai_key]["confidence"], quant, ai_val),
                     "why": [f"NQ {out['NAS100'][hz]['score']:+.2f} · ES {out['US500'][hz]['score']:+.2f}"]}
     out[COMBINED] = comb
     return out
@@ -458,8 +466,27 @@ def _market_line(mkt: dict, fg: dict | None) -> str:
     return " · ".join(bits)
 
 
+def day_notes(snap: dict, ai: dict | None, now: datetime) -> list[str]:
+    """«Husk i dag»: nyhetsvinduer, volatilitet og Haiku sine praktiske påminnelser."""
+    out = []
+    for w in snap.get("risk_windows", []):
+        if datetime.fromisoformat(w["to"]) >= now:
+            out.append(f"{_oslo(w['from'])}–{_oslo(w['to'])}: nyhetsvindu {w['title']}, stå over eller ha tight risiko")
+    vix = (snap.get("market") or {}).get("VIX") or {}
+    if vix.get("last") and vix["last"] >= 20:
+        out.append(f"VIX {vix['last']:.0f}: større svingninger enn normalt, vurder mindre størrelse")
+    if snap.get("locked") and snap.get("brief"):
+        lb = ((snap["brief"]["bias"].get(COMBINED) or {}).get("intraday") or {}).get("label")
+        lv = ((snap["live"].get(COMBINED) or {}).get("intraday") or {}).get("label")
+        if lb and lv and lb != lv:
+            out.append(f"Live ({lv}) har snudd fra låst bias ({lb}): vær forsiktig med å følge låst retning")
+    for n in (ai or {}).get("notes", []):
+        out.append(n)
+    return out[:5]
+
+
 def summary_text(now: datetime | None = None, locked_view: bool = False) -> str:
-    """/bias i nyhetsboten (og 15:00-meldingen): konklusjon først, så hvorfor, Trump, kalender og nyheter."""
+    """/bias i nyhetsboten (og 15:00-meldingen): konklusjon først, så hvorfor, kalender, nyheter og «husk i dag»."""
     now = now or datetime.now(UTC)
     snap = snapshot(now)
     bias = snap["brief"]["bias"] if locked_view and snap["brief"] else snap["live"]
@@ -468,43 +495,43 @@ def summary_text(now: datetime | None = None, locked_view: bool = False) -> str:
     start = session_start(now).astimezone(UTC)
     head = f"🧭 <b>Bias {DAYS_NO[osl.weekday()]} {osl.strftime('%d.%m')}</b> · {osl.strftime('%H:%M')}"
     if locked_view:
-        head += f" · 🔒 låst {BRIEF_TIME}"
-    elif snap["locked"]:
-        head += f" · live (låst {BRIEF_TIME} nedenfor)"
+        head += f"\n🔒 Låst {BRIEF_TIME} (dagens fasit før NY-åpning)"
     lines = [head]
     if not bias:
-        lines.append("Ingen data ennå. Første innsamling kjører et par minutter etter oppstart.")
+        lines.append("\nIngen data ennå. Første innsamling kjører et par minutter etter oppstart.")
         return "\n".join(lines)
 
     comb = bias.get(COMBINED) or {}
     d, w = comb.get("intraday") or {}, comb.get("swing") or {}
-    lines.append(f"\n<b>SAMLET NQ + ES</b>\nI dag: {_line(d)}{_conf(d.get('confidence'))}"
+    lines.append(f"\n<b>SAMLET NQ + ES</b>"
+                 f"\nI dag: {_line(d)}{_conf(d.get('confidence'))}"
                  f"\nUke: {_line(w)}{_conf(w.get('confidence'))}")
     if snap["locked"] and not locked_view:
         lb = (snap["brief"]["bias"].get(COMBINED) or {}).get("intraday")
         if lb:
             lines.append(f"🔒 Låst {BRIEF_TIME}: {_line(lb)}")
 
-    lines.append("")
     for name in SYMBOLS:
         res = bias.get(name) or {}
         d, w = res.get("intraday") or {}, res.get("swing") or {}
-        sub = f" <i>(modell {d.get('quant', 0):+.2f} / AI {d['ai']:+.2f})</i>" if d.get("ai") is not None else ""
-        lines.append(f"<b>{name}</b> 1 dag {DOT.get(d.get('label'), '⚪')} {d.get('score', 0):+.2f}{sub} · "
-                     f"1 uke {DOT.get(w.get('label'), '⚪')} {w.get('score', 0):+.2f}")
+        sub = f"  <i>(regler {d.get('quant', 0):+.2f} · Haiku {d['ai']:+.2f})</i>" if d.get('ai') is not None else ""
+        lines.append(f"\n<b>{name}</b>"
+                     f"\n1 dag: {DOT.get(d.get('label'), '⚪')} {d.get('score', 0):+.2f}{sub}"
+                     f"\n1 uke: {DOT.get(w.get('label'), '⚪')} {w.get('score', 0):+.2f}")
 
     if ai:
         lines.append(f"\n🤖 <b>{html.escape(ai.get('headline', ''))}</b>")
         for x in ai.get("drivers", [])[:3]:
             lines.append(f"• {html.escape(x)}")
         if ai.get("trump"):
-            lines.append(f"🗣 Trump: {html.escape(ai['trump'])}")
+            lines.append(f"\n🗣 <b>Trump:</b> {html.escape(ai['trump'])}")
         if ai.get("flip"):
-            lines.append(f"↩️ Kan snu: {html.escape(ai['flip'])}")
+            lines.append(f"\n↩️ <b>Kan snu:</b> {html.escape(ai['flip'])}")
 
     mline = _market_line(snap["market"], snap.get("fear_greed"))
     if mline:
-        lines.append("\n📈 " + mline)
+        bits = mline.split(" · ")
+        lines.append("\n📈 <b>Marked</b>\n" + "\n".join(" · ".join(bits[i:i + 2]) for i in range(0, len(bits), 2)))
 
     trump = [i for i in items_since(start) if i.source in TRUMP_PRIMARY and importance(i) == "høy"]
     for i in sorted(trump, key=lambda i: -abs(i.score_nq))[:2]:
@@ -549,9 +576,15 @@ def summary_text(now: datetime | None = None, locked_view: bool = False) -> str:
     for g in groups[:4]:
         i = max(g, key=lambda x: abs(x.score_nq))
         extra = f" <i>(+{len(g) - 1})</i>" if len(g) > 1 else ""
-        note = f"\n   <i>{html.escape(i.ai_note)}</i>" if i.ai_note and importance(i) == "høy" else ""
         lines.append(f"{DOT[_label(i.score_nq)] if abs(i.score_nq) >= THRESHOLD else '⚪'} "
-                     f"{i.published_at.astimezone(OSLO).strftime('%H:%M')} {html.escape(i.title[:160])}{extra}{note}")
+                     f"{i.published_at.astimezone(OSLO).strftime('%H:%M')} {html.escape(i.title[:150])}{extra}")
+
+    notes = day_notes(snap, ai, now)
+    if notes:
+        lines.append("\n💡 <b>Husk i dag</b>")
+        lines += [f"<i>• {html.escape(n)}</i>" for n in notes]
+    lines.append("\n<i>Regler = beregnet fra marked, nyheter og kalender. Haiku = AI-vurdering. Bias = 70 % regler + 30 % Haiku.\n"
+                 "Sikkerhet = hvor enige signalene er og om store tall gjenstår; lavere når regler og Haiku peker hver sin vei.</i>")
     return "\n".join(lines)
 
 

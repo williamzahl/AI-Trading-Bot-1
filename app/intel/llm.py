@@ -195,7 +195,9 @@ Regler:
 - Fear & Greed: ekstrem frykt kan gi rekyl opp, ekstrem grådighet gjør markedet sårbart. Bruk det som kontekst, ikke som signal alene.
 - Tenk grundig gjennom alt før du svarer, men SKRIV LITE: bare det viktigste av det viktigste. En scalper skal kunne lese alt på 15 sekunder.
   headline maks 15 ord. drivers: 2-3 punkter, maks 10 ord hver. trump, flip og week_view maks 15 ord hver (trump tom hvis ingenting nytt).
-  events: bare røde (High) hendelser i dag og i morgen, view maks 15 ord.
+  events: bare røde (High) hendelser i dag og i morgen, view maks 15 ord. notes: 2-3 korte, praktiske påminnelser for dagen.
+- confidence: høy (0.7+) bare når marked, nyheter og kalender peker samme vei og ingen store tall gjenstår. Middels (0.4-0.7) ved
+  noe motstrid. Lav (under 0.4) ved klar motstrid, eller når et stort tall senere i dag kan snu alt.
 - Vær ærlig om usikkerhet: motstridende signaler = lav confidence og bias nær 0, ikke en tvungen retning.
 - Skriv på norsk, uten fyllord. Ingen anbefaling om kjøp/salg, bare bias."""
 
@@ -226,9 +228,11 @@ ANALYSIS_SCHEMA = {
             },
         },
         "flip": {"type": "string", "description": "Hva kan snu biasen i dag."},
+        "notes": {"type": "array", "items": {"type": "string"},
+                  "description": "2-3 praktiske ting en scalper bør huske i dag (tidspunkter, nivåer, hva som kan gi spikes). Maks 10 ord hver."},
         "week_view": {"type": "string", "description": "1-2 setninger om uka."},
     },
-    "required": ["intraday", "week", "headline", "drivers", "trump", "events", "flip", "week_view"],
+    "required": ["intraday", "week", "headline", "drivers", "trump", "events", "flip", "week_view", "notes"],
     "additionalProperties": False,
 }
 
@@ -250,6 +254,16 @@ def _bias(b) -> dict:
 
 def _s(x, n: int) -> str:
     return str(x or "").strip()[:n]
+
+
+def _short(x, words: int) -> str:
+    """Første setning, maks `words` ord (Haiku skriver av og til for mye)."""
+    t = re.sub(r"\s+", " ", str(x or "")).strip()
+    m = re.match(r"(.+?[.!?])(\s|$)", t)
+    if m and len(m.group(1).split()) >= 4:
+        t = m.group(1)
+    w = t.split()
+    return " ".join(w[:words]).rstrip(",;:") + ("…" if len(w) > words else "")
 
 
 async def analyze(context: str) -> dict | None:
@@ -281,12 +295,13 @@ async def analyze(context: str) -> dict | None:
         return None
     return {
         "intraday": _bias(r.get("intraday")), "week": _bias(r.get("week")),
-        "headline": _s(r.get("headline"), 300),
-        "drivers": [_s(d, 160) for d in (r.get("drivers") or [])[:3] if d],
-        "trump": _s(r.get("trump"), 400),
+        "headline": _short(r.get("headline"), 20),
+        "drivers": [_short(d, 14) for d in (r.get("drivers") or [])[:3] if d],
+        "trump": _short(r.get("trump"), 18),
         "events": [{"title": _s(e.get("title"), 80), "when": _s(e.get("when"), 30), "view": _s(e.get("view"), 250)}
                    for e in (r.get("events") or [])[:8] if isinstance(e, dict)],
-        "flip": _s(r.get("flip"), 300), "week_view": _s(r.get("week_view"), 400),
+        "flip": _short(r.get("flip"), 22), "week_view": _short(r.get("week_view"), 20),
+        "notes": [_short(n, 14) for n in (r.get("notes") or [])[:3] if n],
         "model": MODEL,
     }
 
