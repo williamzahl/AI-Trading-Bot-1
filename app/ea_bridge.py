@@ -14,7 +14,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from app import config, guards, registry, telegram_bot
+from app import config, guards, lifecycle, registry, telegram_bot
 from app.db import SessionLocal, get_setting, set_setting
 from app.executor import Skip, check_all, tag
 from app.models import EAState, Signal
@@ -23,9 +23,10 @@ from app.registry import Account
 log = logging.getLogger("smt-bot")
 
 
-async def _tell(text: str, reply_to: int | None = None, html_mode: bool = False) -> dict | None:
+async def _tell(text: str, reply_to: int | None = None, html_mode: bool = False, kind: str = "") -> dict | None:
+    """Send til Telegram. kind = varseltype (se telegram_bot.NOTIFY); av i /varsler -> sendes ikke."""
     chat = telegram_bot.owner_chat_id()
-    if not (telegram_bot.enabled() and chat):
+    if not (telegram_bot.enabled() and chat) or not telegram_bot.wants(kind):
         return None
     extra = {"reply_to_message_id": reply_to} if reply_to else {}
     if html_mode:
@@ -47,15 +48,8 @@ def trade_head(strat, acc: Account) -> str:
 
 
 def outcome(reason: str | None, profit: float | None) -> str:
-    """TP / SL / tSL (trailing SL i pluss) / manuell / annet."""
-    r = (reason or "").upper()
-    if r == "TP":
-        return "TP"
-    if r == "SL":
-        return "tSL" if (profit or 0) > 0 else "SL"
-    if r == "MANUAL":
-        return "manuell"
-    return "annet"
+    """TP / SL / tSL / MC (manuell close) / EA / SO / ? / annet (se guards.outcome_code)."""
+    return guards.outcome_code(reason, profit)
 
 
 def _usd(v: float, sign: bool = True) -> str:
@@ -129,7 +123,7 @@ async def _note_abc(acc: Account, strat, abc: str) -> None:
     set_setting(f"abc:{strat.id}", abc)
     if old and old[:1] != abc[:1]:
         names, account_line = _who(acc, strat)
-        await _tell("\n".join([f"⚖️ A/B/C-RISIKO {'PÅ' if abc[:1] == '1' else 'AV'} · {names}", account_line]))
+        await _tell("\n".join([f"⚖️ A/B/C-RISIKO {'PÅ' if abc[:1] == '1' else 'AV'} · {names}", account_line]), kind="ea")
 
 
 async def _note_mgmt(acc: Account, strat, mgmt: str) -> None:
@@ -143,7 +137,7 @@ async def _note_mgmt(acc: Account, strat, mgmt: str) -> None:
     if old:
         names, account_line = _who(acc, strat)
         await _tell("\n".join([f"⚙️ RISIKOKONTROLL ENDRET · {names}", account_line, "",
-                               f"Før: {MGMT.get(old, old)}", f"Nå: {MGMT.get(mgmt, mgmt)}"]))
+                               f"Før: {MGMT.get(old, old)}", f"Nå: {MGMT.get(mgmt, mgmt)}"]), kind="ea")
 
 
 def _ago(seconds: float) -> str:
@@ -177,7 +171,8 @@ def _status_msg(acc: Account, strat, online: bool, lines: list[str]) -> str:
     names, account_line = _who(acc, strat)
     head = f"{'🟢 ONLINE' if online else '🔴 OFFLINE'} · {names}"
     num = acc_num(acc)
-    return "\n".join(([num] if num else []) + [head, account_line, ""] + lines)
+    when = f"🕒 {'Tilbake' if online else 'Borte fra'} kl. {datetime.now(ZoneInfo('Europe/Oslo')):%H:%M:%S}"
+    return "\n".join(([num] if num else []) + [head, account_line, when, ""] + lines)
 
 
 def _mark_down(eid: str, since_ts: float) -> None:
@@ -267,12 +262,12 @@ async def _check_login(acc: Account, strat, login: str) -> bool:
         await _tell("\n".join([f"🔴 OFFLINE · {names}", account_line, "",
                                "❓ Grunn: MT5 er ikke logget inn på noen konto",
                                "⛔ Ingen nye handler",
-                               "🛡 Åpne handler har SL/TP hos megleren"]))
+                               "🛡 Åpne handler har SL/TP hos megleren"]), kind="ea")
     else:
         await _tell("\n".join([f"⚠️ FEIL KONTO · {names}", account_line, "",
                                f"🖥 MT5 er logget inn på konto {login[:32]}",
                                f"⛔ Ingen nye handler før EA-ene kjører på {acc.login} igjen",
-                               "👉 Logg inn på riktig konto, eller endre login for kontoen i strategies.yaml"]))
+                               "👉 Logg inn på riktig konto, eller endre login for kontoen i strategies.yaml"]), kind="ea")
     return False
 
 
@@ -307,7 +302,7 @@ async def _went_online(acc: Account, strat, version: str = "", extra: list[str] 
         else:
             lines.append("🔄 Startet på nytt")
     lines.append("✅ Klar til å handle")
-    await _tell(_status_msg(acc, strat, True, lines))
+    await _tell(_status_msg(acc, strat, True, lines), kind="ea")
 
 
 async def _ea_seen(acc: Account, strat, old_algo: str | None, algo: str, conn: str = "") -> None:
@@ -320,9 +315,9 @@ async def _ea_seen(acc: Account, strat, old_algo: str | None, algo: str, conn: s
         if algo == "0":
             await _tell(_status_msg(acc, strat, False, [
                 "❓ Grunn: Algo Trading er slått AV i MT5",
-                "⛔ EA-en kan ikke handle før den slås på igjen"]))
+                "⛔ EA-en kan ikke handle før den slås på igjen"]), kind="ea")
         else:
-            await _tell(_status_msg(acc, strat, True, ["✅ Algo Trading er på igjen. Klar til å handle"]))
+            await _tell(_status_msg(acc, strat, True, ["✅ Algo Trading er på igjen. Klar til å handle"]), kind="ea")
     now = guards.now_utc().timestamp()
     lost_key = f"conn_lost:{eid}"
     since = get_setting(lost_key) or ""
@@ -336,14 +331,14 @@ async def _ea_seen(acc: Account, strat, old_algo: str | None, algo: str, conn: s
                 "❓ Grunn: MT5 har mistet forbindelsen til megleren",
                 "    (megler-serveren svarer ikke, eller nettet på VPS-en er nede)",
                 "⛔ Ingen nye handler før forbindelsen er tilbake",
-                "🛡 Åpne handler har SL/TP hos megleren"]))
+                "🛡 Åpne handler har SL/TP hos megleren"]), kind="ea")
     elif conn == "1" and since:
         set_setting(lost_key, "")
         if since.endswith("!"):
             await _tell(_status_msg(acc, strat, True, [
                 "🔌 Forbindelsen til megleren er tilbake",
                 f"⏱ Var borte i {_ago(now - float(since.rstrip('!')))}",
-                "✅ Klar til å handle"]))
+                "✅ Klar til å handle"]), kind="ea")
 
 
 async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
@@ -370,16 +365,16 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
             if other.enabled and get_setting(f"ea_down:{other.id}") != "1" and ea_state(other.id):
                 _mark_down(other.id, now)
         await _tell(_status_msg(acc, None, False, [
-            "🖥 MT5 ble lukket på VPS-en",
+            "🖥 MT5 ble lukket på VPS-en (vanlig lukking: EA-ene rakk å si fra)",
             "⛔ Ingen nye handler på kontoen", "",
             "🔁 MT5-vakta starter MT5 igjen innen 2 min",
-            "🛡 Åpne handler har SL/TP hos megleren"]))
+            "🛡 Åpne handler har SL/TP hos megleren"]), kind="ea")
         return
     lines = [f"❓ {text[0].upper() + text[1:]}", "⛔ Ingen nye handler", ""]
     if reason in ("1", "4", "7", "8"):
         lines.append("👉 Må startes igjen manuelt")
     lines.append("🛡 Åpne handler har SL/TP hos megleren")
-    await _tell(_status_msg(acc, strat, False, lines))
+    await _tell(_status_msg(acc, strat, False, lines), kind="ea")
 
 
 async def ea_watchdog_loop() -> None:
@@ -390,7 +385,7 @@ async def ea_watchdog_loop() -> None:
             await check_eas()
         except Exception:
             log.exception("EA-vakt feilet")
-        await asyncio.sleep(60)
+        await asyncio.sleep(20)
 
 
 async def check_eas() -> None:
@@ -431,11 +426,12 @@ async def check_eas() -> None:
         _, account_line = _who(acc, None)
         await _tell("\n".join([
             f"🔴 OFFLINE · {names}", account_line, "",
+            f"🕒 Sist sett kl. {(guards.now_utc() - timedelta(seconds=max(a for _, a in items))).astimezone(ZoneInfo('Europe/Oslo')):%H:%M:%S}",
             f"⏱ Ingen kontakt på {_ago(max(a for _, a in items))}",
             "⛔ Ingen nye handler", "",
-            "❓ Trolig er MT5 eller VPS-en krasjet, startet på nytt eller uten nett",
+            "❓ MT5 sa ikke fra: trolig krasjet, VPS-en startet på nytt eller mistet nett",
             "🔁 MT5-vakta starter MT5 igjen hvis den er lukket",
-            "🛡 Åpne handler har SL/TP hos megleren"]))
+            "🛡 Åpne handler har SL/TP hos megleren"]), kind="ea")
 
 
 async def next_order(acc: Account, *, login: str = "", algo: str = "", vps: str = "", balance: str = "",
@@ -454,7 +450,8 @@ async def next_order(acc: Account, *, login: str = "", algo: str = "", vps: str 
 
     alerts, flatten = guards.evaluate_account(acc)
     for a in alerts:
-        await _tell(f"[{acc.name}] {a}")
+        await _tell(f"[{acc.name}] {a}", kind="risiko")
+    await _lifecycle_update(acc)
     if flatten:
         return "cmd=close_all;reason=risk"
 
@@ -476,7 +473,7 @@ async def next_order(acc: Account, *, login: str = "", algo: str = "", vps: str 
                 sig.exec_message = f"⏭ {tag(strat, acc)} INGEN TRADE #{sig.id} ({sig.signal})\nGrunn: {e}"
                 sig.exec_at = now
                 s.commit()
-                await _tell(sig.exec_message, sig.telegram_message_id)
+                await _tell(sig.exec_message, sig.telegram_message_id, kind="hopp")
                 continue
             canon = registry.canonical_symbol(sig.instrument) or ""
             sig.exec_status = "SENDING"
@@ -491,21 +488,44 @@ async def next_order(acc: Account, *, login: str = "", algo: str = "", vps: str 
     return "NONE"
 
 
+RECONCILE_GRACE = 90  # sek med 0 posisjoner foer en uåpnet, umeldt lukking regnes som ukjent
+
+
 async def _reconcile_closed(acc: Account) -> None:
     """EA-en har 0 posisjoner, men Render tror en trade er aapen (lukkingen ble aldri meldt,
-    f.eks. EA-en var av). Marker den lukket saa den ikke blokkerer kontoen."""
+    f.eks. EA-en var av). Vent RECONCILE_GRACE sek (lukkemeldingen fra EA-en kommer ofte litt etter
+    heartbeaten), og marker den så lukket med ukjent resultat, saa den ikke blokkerer kontoen."""
     now = datetime.now(timezone.utc)
+    reg = registry.get()
     with SessionLocal() as s:
         rows = s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_status == "FILLED",
                                       Signal.closed_at.is_(None)).all()
-        stale = [r for r in rows if r.exec_at and (now - guards.aware(r.exec_at)).total_seconds() > 120]
+        stale = []
+        for r in rows:
+            if not r.exec_at or (now - guards.aware(r.exec_at)).total_seconds() <= 120:
+                continue
+            key = f"gone:{r.id}"
+            try:
+                first = float(get_setting(key) or 0)
+            except ValueError:
+                first = 0
+            if not first or now.timestamp() - first > 600:
+                set_setting(key, str(int(now.timestamp())))
+                continue
+            if now.timestamp() - first >= RECONCILE_GRACE:
+                stale.append(r)
         for r in stale:
             r.closed_at, r.close_reason = now, "UKJENT"
         s.commit()
-        msgs = [(f"➖ [{acc.name}] Trade #{r.id} er ikke lenger åpen i MT5, men lukkingen ble ikke meldt. "
-                 "Resultat ukjent; sjekk MT5-historikken.", r.telegram_message_id) for r in stale]
-    for text, reply_to in msgs:
-        await _tell(text, reply_to)
+        done = [(r.id, r.strategy_id) for r in stale]
+    told: set = set()
+    for sid, strat_id in done:
+        with SessionLocal() as s:
+            main_id = _group(s, s.get(Signal, sid))[0].id
+        if main_id in told:
+            continue
+        told.add(main_id)
+        await _send_close(acc, reg.strategy(strat_id), sid)
 
 
 _NO = {"aapne": "åpne", "slaatt": "slått", "utfoert": "utført", "maa": "må", "paa": "på", "naermere": "nærmere",
@@ -556,6 +576,18 @@ async def record_result(acc: Account, sig_id: int, ok: bool, ticket: str, price:
         sig = s.get(Signal, sig_id)
         if not sig or sig.account_id != acc.id:
             return
+        if not ok and lifecycle.DISABLED.search(msg or ""):
+            sig.exec_status, sig.exec_message = "FAILED", "trade disabled (10017): kontoen er stengt"
+            sig.exec_at = datetime.now(timezone.utc)
+            s.commit()
+            disabled = True
+        else:
+            disabled = False
+    if disabled:
+        await _trade_disabled(acc)
+        return
+    with SessionLocal() as s:
+        sig = s.get(Signal, sig_id)
         strat = reg.strategy(sig.strategy_id)
         t = tag(strat, acc)
         if ok:
@@ -583,11 +615,116 @@ async def record_result(acc: Account, sig_id: int, ok: bool, ticket: str, price:
         s.commit()
         log.info("EA-resultat #%s: %s", sig_id, text.replace("\n", " | "))
         reply_to = sig.telegram_message_id
-    await _tell(text, reply_to)
+    await _tell(text, reply_to, kind="handel")
 
 
 REASONS = {"TP": "Take profit 🎯", "SL": "Stop loss 🛑", "MANUAL": "Lukket manuelt",
            "EA": "Lukket av EA", "SO": "Stop out (margin)", "OTHER": "Lukket"}
+
+
+def mt5_line(acc: Account) -> str:
+    """«🖥 MT5 1515466555» (kontonummeret i MT5), tomt hvis login mangler."""
+    st = guards.get_state(acc.id)
+    login = (st.login if st and st.login else None) or acc.login
+    return f"🖥 MT5 {_e(login)}" if login else ""
+
+
+def _is_add_sig(sig: Signal) -> bool:
+    return (sig.raw or {}).get("kind") == "add"
+
+
+def _group(s, sig: Signal) -> list[Signal]:
+    """Hovedtraden og påfyllene som hører til den (NY-OD), i rekkefølge. Lukkes de samtidig, blir det én melding."""
+    q = (s.query(Signal).filter(Signal.account_id == sig.account_id, Signal.strategy_id == sig.strategy_id,
+                                Signal.exec_status == "FILLED", Signal.exec_at.isnot(None))
+         .order_by(Signal.exec_at.asc(), Signal.id.asc()))
+    main = sig
+    if _is_add_sig(sig) and sig.exec_at:
+        before = [r for r in q.filter(Signal.exec_at <= sig.exec_at).all() if not _is_add_sig(r)]
+        main = before[-1] if before else sig
+    out = [main]
+    if main.exec_at:
+        for r in q.filter(Signal.exec_at >= main.exec_at).all():
+            if r.id == main.id:
+                continue
+            if not _is_add_sig(r):
+                break
+            out.append(r)
+    return out
+
+
+def _close_text(strat, acc: Account, group: list[Signal]) -> str:
+    """Én melding for en lukket handel (med påfyll): kode (TP/SL/tSL/MC/EA), P/L, R og varighet."""
+    main, adds = group[0], group[1:]
+    p = sum(r.close_profit or 0 for r in group) if all(r.close_profit is not None for r in group) else None
+    out = outcome(main.close_reason, main.close_profit if not adds else p)
+    icon = {"TP": "💰", "tSL": "💵", "SL": "❌" if (p or 0) < 0 else "➖", "MC": "✋", "?": "❔"}.get(
+        out, "💰" if (p or 0) > 0 else "❌" if (p or 0) < 0 else "➖")
+    reason = (main.close_reason or "").upper()
+    why = ("Trailing SL 💵" if out == "tSL" else "Stop loss i BE ➖" if out == "SL" and (p or 0) >= 0
+           else "Lukket manuelt ✋" if out == "MC" else "Ikke meldt av EA-en ❔" if out == "?"
+           else REASONS.get(reason, reason or "-"))
+    side = (main.signal or "").upper()
+    dot = "🟢" if side == "BUY" else "🔴" if side == "SELL" else "•"
+    head = [trade_head(strat, acc)]
+    if (m := mt5_line(acc)):
+        head.append(m)
+    lines = head + ["", f"{icon} TRADE LUKKET #{main.id} · <b>{out}</b>", "",
+                    f"{dot} {_e(side)} {main.exec_lot or 0:g} lot {_e(main.mt5_symbol or main.instrument)}",
+                    f"Entry {main.exec_price if main.exec_price is not None else '-'} → Exit "
+                    f"{main.close_price if main.close_price is not None else '-'}"]
+    for a in adds:
+        lines.append(f"➕ Påfyll #{a.id}: {a.exec_lot or 0:g} lot · {a.exec_price if a.exec_price is not None else '-'}"
+                     f" → {a.close_price if a.close_price is not None else '-'}")
+    risk = main.exec_risk
+    r_mult = f" ({p / risk:+.2f} R)" if p is not None and risk else ""
+    lines.append("")
+    if p is None:
+        lines.append("Resultat: <b>ukjent</b> (sjekk MT5-historikken)")
+    else:
+        lines.append(f"Resultat: <b>{_usd(p)} USD</b>{r_mult}")
+        if adds:
+            lines.append(f"   Hoved {_usd(main.close_profit or 0)} · påfyll {_usd(sum(a.close_profit or 0 for a in adds))}")
+    lines += ["", f"Grunn: {_e(why)}"]
+    opened = main.exec_at or main.received_at
+    closed = max(guards.aware(r.closed_at) for r in group if r.closed_at)
+    if opened:
+        mins = (closed - guards.aware(opened)).total_seconds() / 60
+        lines.append(f"⏱ Varighet: {mins:.0f} min" if mins < 120 else f"⏱ Varighet: {mins / 60:.1f} t")
+    moves = sum(r.manual_moves or 0 for r in group)
+    if moves:
+        lines.append(f"✋ SL/TP flyttet manuelt: {moves} gang{'er' if moves > 1 else ''}")
+    return "\n".join(lines)
+
+
+async def _send_close(acc: Account, strat, sig_id: int) -> None:
+    """Send lukkemeldingen når hele gruppen (hovedtrade + påfyll) er lukket."""
+    with SessionLocal() as s:
+        sig = s.get(Signal, sig_id)
+        group = _group(s, sig)
+        if any(r.closed_at is None for r in group):
+            return  # resten av handelen er fortsatt åpen: én melding når alt er lukket
+        s.expunge_all()
+    text = _close_text(strat, acc, group)
+    p = sum(r.close_profit or 0 for r in group)
+    lines = [text]
+    prog = lifecycle.progress_line(acc)
+    if strat:
+        trades, losses, pnl = guards.strategy_counts(strat, acc)
+        outs = guards.strategy_outcomes(strat, acc)
+        o = " / ".join(f"{n} {k}" for k, n in outs.items())
+        lines.append(f"📊 I dag: {trades} trade{'s' if trades != 1 else ''}{', ' + o if o else ''} | "
+                     f"<b>{telegram_bot._money(pnl, True)} $</b>")
+        if strat.max_losses_per_day and p < 0 and losses >= strat.max_losses_per_day:
+            lines += ["", f"🛑 Maks tap nådd: {losses} av {strat.max_losses_per_day} i dag",
+                      f"⛔ {_e(strat.name)} tar ingen flere handler i dag"]
+    if prog:
+        lines.append(prog)
+    text = "\n".join(lines)
+    log.info("Lukket #%s: %s", group[0].id, text.replace("\n", " | "))
+    await _tell(text, group[0].telegram_message_id, html_mode=True, kind="handel")
+    if strat and strat.report_every:
+        await check_milestone(strat, acc)
 
 
 async def record_close(acc: Account, sig_id: int | None, price: str, profit: str, reason: str,
@@ -599,47 +736,16 @@ async def record_close(acc: Account, sig_id: int | None, price: str, profit: str
             # Megleren kan ha endret kommentaren; finn traden via ticket
             sig = (s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_order_id == position)
                    .order_by(Signal.id.desc()).first())
-        if not sig or sig.account_id != acc.id or sig.closed_at:
+        if not sig or sig.account_id != acc.id:
             return
+        if sig.closed_at and (sig.close_reason or "").upper() != "UKJENT":
+            return  # meldt før
         sig.close_price, sig.close_profit = _f(price), _f(profit)
         sig.close_reason = reason[:32]
-        sig.closed_at = datetime.now(timezone.utc)
+        sig.closed_at = sig.closed_at or datetime.now(timezone.utc)
         s.commit()
-        strat = reg.strategy(sig.strategy_id)
-        p = sig.close_profit
-        out = outcome(reason, p)
-        icon = {"TP": "💰", "tSL": "💵", "SL": "❌" if (p or 0) < 0 else "➖", "manuell": "✋"}.get(
-            out, "💰" if (p or 0) > 0 else "❌" if (p or 0) < 0 else "➖")
-        why = ("Trailing SL 💵" if out == "tSL" else "Stop loss i BE ➖" if out == "SL" and (p or 0) >= 0
-               else "Lukket manuelt ✋" if out == "manuell" else REASONS.get(reason.upper(), reason))
-        opened = sig.exec_at or sig.received_at
-        mins = (sig.closed_at - guards.aware(opened)).total_seconds() / 60 if opened else None
-        r_mult = f" ({p / sig.exec_risk:+.2f} R)" if p is not None and sig.exec_risk else ""
-        head = trade_head(strat, acc)
-        lines = [head, f"{icon} TRADE LUKKET #{sig.id}", "",
-                 f"{_e(sig.signal)} {sig.exec_lot or 0:g} lot {_e(sig.mt5_symbol or sig.instrument)}",
-                 f"Entry: {sig.exec_price if sig.exec_price is not None else '-'} → Exit: {_e(price)}", "",
-                 f"Resultat: <b>{_usd(p)} USD</b>{r_mult}" if p is not None else "Resultat: -", "",
-                 f"Grunn: {_e(why)}"]
-        if mins is not None:
-            lines.append(f"Varighet: {mins:.0f} min")
-        if sig.manual_moves:
-            lines.append(f"✋ SL/TP flyttet manuelt: {sig.manual_moves} gang{'er' if sig.manual_moves > 1 else ''}")
-        reply_to = sig.telegram_message_id
-    if strat:
-        trades, losses, pnl = guards.strategy_counts(strat, acc)
-        outs = guards.strategy_outcomes(strat, acc)
-        o = " / ".join(f"{n} {k}" for k, n in outs.items())
-        lines.append(f"I dag: {trades} trade{'s' if trades != 1 else ''}{', ' + o if o else ''} | "
-                     f"<b>{telegram_bot._money(pnl, True)} $</b>")
-        if strat.max_losses_per_day and p is not None and p < 0 and losses >= strat.max_losses_per_day:
-            lines += ["", f"🛑 Maks tap nådd: {losses} av {strat.max_losses_per_day} i dag",
-                      f"⛔ {_e(strat.name)} tar ingen flere handler i dag"]
-    text = "\n".join(lines)
-    log.info("Lukket #%s: %s", sig.id, text.replace("\n", " | "))
-    await _tell(text, reply_to, html_mode=True)
-    if strat and strat.report_every:
-        await check_milestone(strat, acc)
+        strat, sid = reg.strategy(sig.strategy_id), sig.id
+    await _send_close(acc, strat, sid)
 
 
 def _r(v: float, d: int = 2) -> str:
@@ -731,7 +837,7 @@ async def check_milestone(strat, acc) -> None:
         badds = [a for a in adds if a.closed_at and guards.aware(a.exec_at or a.received_at) >= t0]
         s.expunge_all()
     text = milestone_text(strat, acc, block, badds, mains, len(mains) - n_every + 1, adds)
-    await _tell(text, None, html_mode=True)
+    await _tell(text, None, html_mode=True, kind="milepael")
 
 
 async def record_modified(acc: Account, *, strategy: str, position: str, sl: str, tp: str,
@@ -769,9 +875,10 @@ async def record_modified(acc: Account, *, strategy: str, position: str, sl: str
         sig.manual_moves = (sig.manual_moves or 0) + 1
         sig.cur_sl, sig.cur_tp = new_sl, new_tp
         s.commit()
-        text = "\n".join([trade_head(strat, acc), f"✋ SL/TP FLYTTET MANUELT #{sig.id}", ""] + rows)
+        head = [trade_head(strat, acc)] + ([m] if (m := mt5_line(acc)) else [])
+        text = "\n".join(head + ["", f"✋ SL/TP FLYTTET MANUELT #{sig.id}", ""] + rows)
         reply_to = sig.telegram_message_id
-    await _tell(text, reply_to, html_mode=True)
+    await _tell(text, reply_to, html_mode=True, kind="sl")
 
 
 # ---------------------------------------------------------------------------
@@ -808,7 +915,8 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
         await _reconcile_closed(acc)
     alerts, flatten = guards.evaluate_account(acc)
     for a in alerts:
-        await _tell(f"[{acc.name}] {a}")
+        await _tell(f"[{acc.name}] {a}", kind="risiko")
+    await _lifecycle_update(acc)
     if flatten:
         return "cmd=close_all;reason=risk"
     why = guards.account_block(acc)
@@ -878,9 +986,12 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
             half = " (halvert etter drawdown)" if extra.get("halved") == "1" else ""
             info += f"{chr(10) if info else ''}Risiko: {extra['risk_pct']} % av balansen{half}"
         title = "➕ PÅFYLL" if extra.get("kind") == "add" else "✅ TRADE TATT"
-        parts = [f"{trade_head(strat, acc)}\n{title} #{sig_id}",
+        head = trade_head(strat, acc) + (f"\n{m}" if (m := mt5_line(acc)) else "")
+        parts = [head, f"<b>{title} #{sig_id}</b>",
                  f"{icon} {side} {sig.exec_lot or 0:g} lot - <code>{_e(symbol)}</code>",
-                 f"Entry: {_e(price)}\nSL: {_e(sl)}\nTP: {_e(tp)}"]
+                 f"📍 Entry: {_e(price)}\n🛑 SL: {_e(sl)}\n🎯 TP: {_e(tp)}"]
+        if extra.get("kind") == "add":
+            parts.append("<i>Påfyll ved +2R: samme SL (entry) og TP som hovedtraden</i>")
         if risk_line:
             parts.append(risk_line)
         if info:
@@ -891,7 +1002,7 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         s.commit()
     log.info("EA-handel #%s: %s", sig_id, text.replace("\n", " | "))
     chat = telegram_bot.owner_chat_id()
-    if telegram_bot.enabled() and chat:
+    if telegram_bot.enabled() and chat and telegram_bot.wants("handel"):
         res = await telegram_bot.call("sendMessage", chat_id=chat, text=text, parse_mode="HTML")
         if isinstance(res, dict) and res.get("ok"):
             with SessionLocal() as s:
@@ -920,16 +1031,60 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
     strat = _strat_for(acc, strategy)
     head = tag(strat, acc) if strat else f"[{acc.name}]"
     num = acc_num(acc)
+    if lifecycle.DISABLED.search(text):
+        await _trade_disabled(acc)
+        return
+    add = re.match(r"\+([\d.]+)R naadd: paafyll ([\d.]+) lot, SL flyttet til entry ([\d.]+)", text)
+    if add:
+        await _tell(_risk_event(acc, strat, "📈 RISIKOSTYRING", [
+            f"🎯 +{add.group(1)}R nådd", "",
+            f"➕ Påfyll: {add.group(2)} lot", f"🛡 SL flyttet til entry: {add.group(3)}", "",
+            "<i>Hovedtraden er nå risikofri</i>"]), html_mode=True, kind="handel")
+        return
+    nb = re.match(r"SL flyttet til entry, men ikke paafyll: (.*)", text, re.S)
+    if nb:
+        await _tell(_risk_event(acc, strat, "📈 RISIKOSTYRING", [
+            "🛡 SL flyttet til entry", f"⛔ Ikke påfyll: {_e(_norsk(nb.group(1)))}"]), html_mode=True, kind="handel")
+        return
+    stop = re.match(r"(Dagsstopp|Kontostopp|Lukker ALLE posisjoner): (.*)", text, re.S)
+    if stop:
+        icon = "🚨" if stop.group(1).startswith("Lukker") else "🛑"
+        await _tell(_risk_event(acc, strat, f"{icon} {stop.group(1).upper()}",
+                                [_e(_norsk(stop.group(2)))]), html_mode=True, kind="risiko")
+        return
     nd = re.match(r"Ingen [\w-]+-trade i dag: (.*)", text, re.S)
     if nd:
         who = f"{strat.name} · {acc.name}" if strat else acc.name
         await _tell("\n".join(([num] if num else []) +
-                               [f"📭 {who}", "", "Ingen trade i dag", f"Grunn: {_norsk(nd.group(1))}"])[:1000])
+                               [f"📭 {who}", "", "Ingen trade i dag", f"Grunn: {_norsk(nd.group(1))}"])[:1000], kind="hopp")
         return
     sk = re.match(r"Signal (KJOEP|SALG) (\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}) ble ikke tatt: (.*)", text, re.S)
     if sk:
-        await _tell(_skip_msg(head, sk.group(1) == "KJOEP", sk.group(2), _norsk(sk.group(3))))
+        await _tell(_skip_msg(head, sk.group(1) == "KJOEP", sk.group(2), _norsk(sk.group(3))), kind="hopp")
         return
     icon = "📭 " if text.startswith("Ingen") else "⏭ " if text.startswith("Signal hoppet over") else \
         "⚠️ " if text.startswith("Ordre feilet") else "🛑 " if text.startswith("Hard-stopp") else ""
-    await _tell((f"{num}\n" if num else "") + f"{icon}{head} {_norsk(text)}"[:1000])
+    kind = "risiko" if icon == "🛑 " else "hopp" if icon in ("📭 ", "⏭ ", "⚠️ ") else ""
+    await _tell((f"{num}\n" if num else "") + f"{icon}{head} {_norsk(text)}"[:1000], kind=kind)
+
+
+def _risk_event(acc: Account, strat, title: str, body: list[str]) -> str:
+    """Risikostyring fra EA-en (påfyll, SL til entry, stopp) i samme stil som handelsvarslene."""
+    head = [trade_head(strat, acc)] if strat else [f"{acc_num(acc)} [{_e(acc.name)}]".strip()]
+    if (m := mt5_line(acc)):
+        head.append(m)
+    return "\n".join(head + ["", f"<b>{title}</b>", ""] + body)
+
+
+async def _trade_disabled(acc: Account) -> None:
+    """MT5: «trade disabled» (10017). Kontoen er stengt (FTMO bestått/strøket): én melding, ingen feilspam."""
+    msg = lifecycle.trade_disabled(acc)
+    if msg:
+        num = acc_num(acc)
+        await _tell((f"{num}\n" if num else "") + msg, html_mode=True, kind="konto")
+
+
+async def _lifecycle_update(acc: Account) -> None:
+    for a in lifecycle.update(acc):
+        num = acc_num(acc)
+        await _tell((f"{num}\n" if num else "") + a, html_mode=True, kind="konto")

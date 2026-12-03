@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app import main, registry, telegram_bot
 from app.db import SessionLocal
-from app.models import AccountState, EAState, Setting, Signal
+from app.models import AccountRun, AccountState, EAState, Setting, Signal
 
 SENT: list[str] = []
 
@@ -29,6 +29,7 @@ def setup(monkeypatch):
         with SessionLocal() as s:
             s.query(Signal).delete()
             s.query(AccountState).delete()
+            s.query(AccountRun).delete()
             s.query(EAState).delete()
             s.query(Setting).filter(Setting.key != "telegram_owner_chat_id").delete()
             s.commit()
@@ -480,7 +481,8 @@ def test_status_outcomes_in_italics_and_no_loss_text_without_trades(setup):
     txt = telegram_bot.status_text()
     assert "🟢 SMT-EMA-1: 3 trades · 1/3 tap\n         <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
     assert "   <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
-    assert any(m.startswith("1️⃣ SMT-EMA-1 · [FTMO 50k]\n💵 TRADE LUKKET") and "Trailing SL 💵" in m for m in SENT)
+    assert any(m.startswith("1️⃣ SMT-EMA-1 · [FTMO 50k]\n🖥 MT5 1515466555\n\n💵 TRADE LUKKET") and "<b>tSL</b>" in m
+               and "Trailing SL 💵" in m for m in SENT)
     assert any("💰 TRADE LUKKET" in m and "<b>+750.00 USD</b>" in m for m in SENT)
 
 
@@ -629,7 +631,7 @@ def test_manual_sl_tp_move_and_manual_close_and_stats(setup):
     m = SENT[-1]
     assert "✋ TRADE LUKKET" in m and "Lukket manuelt ✋" in m and "flyttet manuelt: 2 ganger" in m
     txt = telegram_bot.stats_text()
-    assert "1 trade · 100 % vunnet" in txt and "1 manuell" in txt and "✋ Grep inn: 1 handel" in txt
+    assert "1 trade · 100 % vunnet" in txt and "1 MC" in txt and "✋ Grep inn: 1 handel" in txt
     assert "Ingen lukkede handler ennå" in txt   # NYSE-OD
     assert "<b>1️⃣ SMT-EMA-1</b>\n<b>[FTMO 50k]</b>" in txt and "\n   📅 fra " in txt
     # /nullstill: handler foer reset telles ikke i /stats
