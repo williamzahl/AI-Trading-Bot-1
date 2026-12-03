@@ -291,9 +291,13 @@ def news_text(n: int = 8) -> str:
 _alert_times: list[datetime] = []
 
 
+OUTBOX: list[str] = []  # siste meldinger (for egen varslingsbot og tester)
+
+
 async def _send(text: str) -> None:
-    from app import telegram_bot
-    await telegram_bot.send(text, parse_mode="HTML", disable_web_page_preview=True)
+    """Nyheter sendes ALDRI til trading-boten. Egen varslingsbot kobles på her."""
+    OUTBOX.append(text)
+    del OUTBOX[:-50]
 
 
 async def send_alerts(new: list[IntelItem], now: datetime) -> None:

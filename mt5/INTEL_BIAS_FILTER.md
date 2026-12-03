@@ -1,7 +1,7 @@
 # Fundamental Intelligence som filter i EA-ene
 
 Nettside: `https://<render-url>/intel` (mobilvennlig, oppdateres hvert 2. minutt).
-Telegram: `/bias` og `/nyheter`. Breaking-varsler og 15:00-bias kommer automatisk.
+Telegram: nyheter sendes ikke til trading-boten. Egen varslingsbot kommer.
 
 ## Endepunkt for EA
 
