@@ -148,6 +148,7 @@ class IntelItem(Base):
     score_es: Mapped[float] = mapped_column(Float, default=0.0)
     breaking: Mapped[bool] = mapped_column(Boolean, default=False)
     alerted: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_note: Mapped[str | None] = mapped_column(String(300))  # kort begrunnelse fra Claude
 
 
 class IntelBlob(Base):

@@ -30,7 +30,7 @@ def _check(key: str | None) -> None:
 def _item(i) -> dict:
     return {"time": i.published_at.astimezone(UTC).isoformat(), "source": i.source, "source_name": i.source_name,
             "title": i.title, "url": i.url, "category": i.category, "tags": i.tags,
-            "nq": i.score_nq, "es": i.score_es, "breaking": i.breaking}
+            "nq": i.score_nq, "es": i.score_es, "breaking": i.breaking, "ai_note": i.ai_note}
 
 
 @router.get("/intel/bias.json")
@@ -177,7 +177,8 @@ def page(key: str | None = Query(None)):
             f" · <span class={_cls(i.score_nq)}>NQ {i.score_nq:+.1f}</span> <span class={_cls(i.score_es)}>ES {i.score_es:+.1f}</span>"
         parts.append(f"<div class='news{' brk' if i.breaking else ''}' data-c='{html.escape(c)}' data-b='{1 if i.breaking else 0}'>"
                      f"{link}<div class=m>{_t(i.published_at.astimezone(UTC).isoformat(), '%d.%m %H:%M')} · "
-                     f"{html.escape(i.source_name or i.source)}{score}{' · ' + html.escape(i.tags) if i.tags else ''}</div></div>")
+                     f"{html.escape(i.source_name or i.source)}{score}{' · ' + html.escape(i.tags) if i.tags else ''}"
+                     f"{'<br>🤖 ' + html.escape(i.ai_note) if i.ai_note else ''}</div></div>")
     parts.append("</div>")
 
     src = snap["sources"]
