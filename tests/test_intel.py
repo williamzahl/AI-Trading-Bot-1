@@ -171,3 +171,36 @@ def test_ai_off_without_key(fakes, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     st = asyncio.run(service.cycle(first=True))
     assert st["sources"]["AI (Claude)"].startswith("av")
+
+
+def test_newsbot(fakes, setup, monkeypatch):  # noqa: F811
+    from app.intel import newsbot
+    sent = []
+
+    async def call(method, **p):
+        if method == "sendMessage":
+            sent.append((p["chat_id"], p["text"]))
+        return {"ok": True}
+
+    monkeypatch.setenv("NEWS_TELEGRAM_BOT_TOKEN", "news")
+    monkeypatch.setattr(newsbot, "call", call)
+    hdr = {"X-Telegram-Bot-Api-Secret-Token": newsbot.webhook_secret()}
+    asyncio.run(service.cycle(first=True))
+
+    def msg(text, chat=7):
+        return setup.post(newsbot.WEBHOOK_PATH, json={"message": {"chat": {"id": chat}, "text": text}}, headers=hdr)
+
+    assert setup.post(newsbot.WEBHOOK_PATH, json={}, headers={"X-Telegram-Bot-Api-Secret-Token": "feil"}).status_code == 401
+    msg("/start")
+    assert "eier av nyhetsboten" in sent[-1][1] and sent[-1][0] == "7"
+    msg("/bias")
+    t = sent[-1][1]
+    assert "1 dag" in t and "1 uke" in t and "NAS100" in t and "US500" in t and "Viktigste nyheter" in t
+    assert "Kommer i dag" in t
+    n = len(sent)
+    msg("/bias", chat=99)  # fremmed chat får ingenting
+    assert len(sent) == n
+    # breaking går til nyhetsboten, ikke trading-boten
+    fakes["rss"] = fakes["rss"].replace(b"Weather is nice", b"Commerce adds Nvidia to entity list, export ban on AI chips")
+    asyncio.run(service.cycle(first=False))
+    assert any("BREAKING" in x[1] for x in sent) and not SENT
