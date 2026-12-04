@@ -152,7 +152,10 @@ def _trades(acc: Account, run: AccountRun) -> list[Signal]:
     """Handlene i perioden: merket med periodens MT5-login, ellers (eldre handler uten login) etter tid."""
     from sqlalchemy import and_, or_
     with SessionLocal() as s:
-        window = and_(Signal.login.is_(None), Signal.exec_at >= run.started_at,
+        # Eldre handler uten login: med hvis åpnet ELLER lukket i perioden (FTMO teller på lukkedato,
+        # og en handel åpnet kvelden før startdatoen hører til kontoen)
+        window = and_(Signal.login.is_(None),
+                      or_(Signal.exec_at >= run.started_at, Signal.closed_at >= run.started_at),
                       *([Signal.exec_at <= run.ended_at] if run.ended_at else []))
         mine = or_(Signal.login == run.login, window) if run.login else window
         q = s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_status == "FILLED", mine)
@@ -269,8 +272,10 @@ def period_pnl(acc: Account) -> tuple[float, str] | None:
         return None
     st = guards.get_state(acc.id)
     init, p = _profit(acc, run)
-    if init and st and st.balance is not None and run.status == "active" and (not run.login or st.login == run.login):
-        p = st.balance - init
+    if init and st and st.balance is not None and (not run.login or st.login == run.login):
+        p = st.balance - init          # samme MT5-konto (aktiv eller bestått): balansen er fasit
+    elif init and run.last_balance is not None:
+        p = run.last_balance - init    # kontoen er byttet: siste balanse vi så
     return (p, _date(run.started_at, acc)) if p is not None else None
 
 

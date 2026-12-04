@@ -400,13 +400,13 @@ def overview_text(accounts: list) -> str:
             lines.append(f"   🖥 MT5 · {html.escape(login)}")
         pp = lifecycle.period_pnl(acc)
         if pp:
-            lines.append(f"   💵 Denne kontoen: <b>{_money(pp[0], True)} $</b> siden {pp[1]}")
+            lines.append(f"   💵 Totalt siden {pp[1]}: <b>{_money(pp[0], True)} $</b>")
         for strat in registry.get().strategies_for(acc.id):
             trades, losses, pnl = guards.strategy_counts(strat, acc)
             total += pnl or 0
             lines += [f"   {_light(strat, acc)} {html.escape(strat.name)}: {_trades(trades)}"
                       + _losses(strat, trades, losses),
-                      f"         <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
+                      f"         I dag: <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
         lines.append("")
     for num, name in _empty_slots(len(accounts) + 1):
         lines.append(f"{num} <i>{html.escape(name)} · ikke satt opp ennå</i>" if name

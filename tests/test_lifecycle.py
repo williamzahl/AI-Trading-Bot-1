@@ -151,7 +151,7 @@ def test_unknown_result_is_estimated_from_balance_and_can_be_fixed(setup):
         prof = sorted(r.close_profit for r in s.query(Signal).all())
     assert prof == [800.0, 1600.0]
     assert SENT == []   # stille: ingen ekstra lukkemelding
-    assert "1 trade · 0 tap\n         <b>+2 400 $</b> · <i>2 MC</i>" in telegram_bot.status_text()
+    assert "1 trade · 0 tap\n         I dag: <b>+2 400 $</b> · <i>2 MC</i>" in telegram_bot.status_text()
     m = telegram_bot.fix_trade(str(min(r for r in [1, 2])), "mc")
     assert "✅ Rettet" in m and "<b>MC</b>" in m
     assert "<b>MC</b> · <b>+2 400 $</b>" in telegram_bot.trades_text()
@@ -186,9 +186,28 @@ def test_trade_before_start_date_counts_by_login_and_pnl_follows_mt5(setup):
     hb2(c, "x1r", balance=52804.6, equity=52804.6)
     acc = registry.get().account("ftmo1")
     run = lifecycle.current("ftmo1")
-    assert lifecycle._profit(acc, run)[1] == 2804.6
-    assert lifecycle.period_pnl(acc)[0] == 2804.6 and lifecycle.gap(acc, run) is None
+    assert round(lifecycle._profit(acc, run)[1], 2) == 2804.6
+    assert round(lifecycle.period_pnl(acc)[0], 2) == 2804.6 and lifecycle.gap(acc, run) is None
     with SessionLocal() as s:
         assert {r.login for r in s.query(Signal).all()} == {"1515466555"}
     hb2(c, "x1r", balance=52900, equity=52900)   # 95.40 $ i MT5 uten registrert handel
     assert "⚠️ +95 $ i MT5 er ikke registrert" in lifecycle.summary_text(acc, lifecycle.current("ftmo1"))
+
+
+def test_passed_account_pnl_uses_balance_and_old_trade_closed_in_period_counts(setup):
+    c = setup
+    hb2(c, "x1r")
+    _opened(c, "O1", days_ago=6)
+    with SessionLocal() as s:     # eldre handel uten login, åpnet før startdato, lukket i perioden
+        r = s.query(Signal).filter(Signal.exec_order_id == "O1").one()
+        r.login = None
+        s.commit()
+    _closed(c, "O1", 749.71)
+    hb2(c, "x1r", balance=52804.6, equity=52804.6)
+    acc = registry.get().account("ftmo1")
+    assert lifecycle._profit(acc, lifecycle.current("ftmo1"))[1] == 749.71
+    with SessionLocal() as s:
+        s.query(AccountRun).update({AccountRun.status: "passed"})
+        s.commit()
+    assert round(lifecycle.period_pnl(acc)[0], 2) == 2804.6
+    assert "Totalt siden" in telegram_bot.status_text()
