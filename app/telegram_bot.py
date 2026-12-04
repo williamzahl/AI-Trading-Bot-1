@@ -51,8 +51,31 @@ def webhook_secret() -> str:
     return hashlib.sha256(("tg:" + config.WEBHOOK_SECRET).encode()).hexdigest()
 
 
+_last_send = 0.0
+_send_lock = None
+
+
 async def call(method: str, **payload) -> dict:
-    """Kall Telegram. Ved «Too Many Requests» (429, mange varsler på en gang) ventes det og prøves igjen."""
+    """Kall Telegram. Meldinger sendes med minst 1,1 s mellomrom (Telegram tillater ca. 1 per sek
+    i samme chat), og ved «Too Many Requests» (429) ventes det og prøves igjen."""
+    import asyncio
+    import time
+    global _last_send, _send_lock
+    if method == "sendMessage":
+        if _send_lock is None:
+            _send_lock = asyncio.Lock()
+        async with _send_lock:
+            gap = 1.1 - (time.monotonic() - _last_send)
+            if gap > 0:
+                await asyncio.sleep(gap)
+            try:
+                return await _call(method, **payload)
+            finally:
+                _last_send = time.monotonic()
+    return await _call(method, **payload)
+
+
+async def _call(method: str, **payload) -> dict:
     import asyncio
     url = API.format(token=config.TELEGRAM_BOT_TOKEN, method=method)
     data: dict = {"ok": False}
