@@ -364,7 +364,9 @@ async def flush_online(force: bool = False) -> None:
         names, account_line = _who(acc, None)
         num = acc_num(acc)
         when = f"🕒 Tilbake kl. {datetime.now(ZoneInfo('Europe/Oslo')):%H:%M:%S}"
-        out = ([num] if num else []) + [f"🟢 ONLINE · {' + '.join(i['name'] for i in items)}", account_line, when]
+        joined = " + ".join(i["name"] for i in items)
+        out = ([num] if num else []) + [f"🟢 ONLINE\n{joined}" if len(items) > 1 else f"🟢 ONLINE · {joined}",
+                                        account_line, when]
         for i in items:
             out += ["", f"<b>{_e(i['name'])}</b>"] + [f"   {_e(l)}" for l in i["lines"]]
         out.append("")
@@ -435,11 +437,16 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
         for other in registry.get().strategies_for(acc.id):
             if other.enabled and get_setting(f"ea_down:{other.id}") != "1" and ea_state(other.id):
                 _mark_down(other.id, now)
-        await _tell(_status_msg(acc, None, False, [
+        res = await _tell(_status_msg(acc, None, False, [
             "🖥 MT5 ble lukket på VPS-en (vanlig lukking: EA-ene rakk å si fra)",
             "⛔ Ingen nye handler på kontoen", "",
             "🔁 MT5-vakta starter MT5 igjen innen 2 min",
             "🛡 Åpne handler har SL/TP hos megleren"]), kind="ea")
+        if res is not None and not res.get("ok"):  # ikke sendt: la EA-vakta melde OFFLINE i stedet
+            set_setting(key, "")
+            for other in registry.get().strategies_for(acc.id):
+                set_setting(f"ea_down:{other.id}", "0")
+            set_setting(f"ea_down:{eid}", "0")
         return
     lines = [f"❓ {text[0].upper() + text[1:]}", "⛔ Ingen nye handler", ""]
     if reason in ("1", "4", "7", "8"):
@@ -535,8 +542,9 @@ async def check_eas() -> None:
         names = " + ".join(x.name for x in strats if x) or acc.name
         _, account_line = _who(acc, None)
         num = acc_num(acc)
-        await _tell("\n".join(([num] if num else []) + [
-            f"🔴 OFFLINE · {names}", account_line,
+        head = f"🔴 OFFLINE\n{names}" if len(strats) > 1 else f"🔴 OFFLINE · {names}"
+        res = await _tell("\n".join(([num] if num else []) + [
+            head, account_line,
             f"🕒 Sist sett kl. {(guards.now_utc() - timedelta(seconds=max(a for _, a in items))).astimezone(ZoneInfo('Europe/Oslo')):%H:%M:%S}", "",
             f"⏱ Ingen kontakt på {_ago(max(a for _, a in items))}",
             "⛔ Ingen nye handler", "",
@@ -544,6 +552,11 @@ async def check_eas() -> None:
             "🔁 MT5-vakta starter MT5 igjen hvis den er lukket",
             "🛡 Åpne handler har SL/TP hos megleren", "",
             "Du får «🟢 ONLINE» når EA-en er tilbake"]), kind="ea")
+        if res is not None and not res.get("ok"):
+            # Telegram feilet: prøv igjen i neste runde i stedet for å miste OFFLINE-varselet
+            set_setting(f"offline_told:{acc_id}", "")
+            for x, _ in items:
+                set_setting(f"ea_down:{x.id if x else acc_id}", "0")
     for acc_id, items in remind.items():
         acc = reg.account(acc_id)
         names = " + ".join(x.name for x, _ in items if x) or acc.name

@@ -531,7 +531,7 @@ def test_mt5_closed_gives_one_message_per_account(setup):
         s.commit()
     SENT.clear()
     asyncio.run(ea_bridge.check_eas())
-    assert len(SENT) == 1 and "🔴 OFFLINE · SMT-EMA-1 + NY-OD-2" in SENT[0] and "Ingen kontakt på" in SENT[0]
+    assert len(SENT) == 1 and "🔴 OFFLINE\nSMT-EMA-1 + NY-OD-2" in SENT[0] and "Ingen kontakt på" in SENT[0]
 
 
 
@@ -865,7 +865,7 @@ def test_mt5_closed_gives_one_offline_and_one_online_for_two_eas(setup):
     assert not any("ONLINE" in m for m in SENT)  # venter på NY-OD-2
     hb2(c, "nyod2", ver="4.31")
     on = [m for m in SENT if "ONLINE" in m]
-    assert len(on) == 1 and "🟢 ONLINE · SMT-EMA-1 + NY-OD-2" in on[0]
+    assert len(on) == 1 and "🟢 ONLINE\nSMT-EMA-1 + NY-OD-2" in on[0]
     assert "v3.52" in on[0] and "v4.31" in on[0] and "Ikke tilbake" not in on[0]
     # Bare én kommer tilbake: etter ventetiden sier meldingen hvem som mangler
     with SessionLocal() as s:
@@ -898,3 +898,23 @@ def test_offline_sent_even_if_mt5_restarts_without_login_first(setup):
     SENT.clear()
     asyncio.run(ea_bridge.check_eas())
     assert any("🔴 OFFLINE" in m for m in SENT)
+
+
+def test_offline_is_retried_if_telegram_send_fails(setup, monkeypatch):
+    """Telegram avviser OFFLINE (f.eks. 429): EA-en blir ikke stående som borte uten varsel, neste runde prøver igjen."""
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    c = setup
+    hb2(c, "x1r")
+    with SessionLocal() as s:
+        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(seconds=40)
+        s.commit()
+
+    async def failing(method, **payload):
+        return {"ok": False, "error_code": 500, "description": "x"}
+    monkeypatch.setattr(telegram_bot, "call", failing)
+    SENT.clear()
+    asyncio.run(ea_bridge.check_eas())
+    monkeypatch.setattr(telegram_bot, "call", fake_call)
+    asyncio.run(ea_bridge.check_eas())
+    assert sum("🔴 OFFLINE" in m for m in SENT) == 1
