@@ -162,7 +162,7 @@ def vlog(line: str) -> None:
 def vakt_text() -> str:
     """/vakt: tilstand per EA og siste hendelser fra EA-vakta."""
     now = guards.now_utc()
-    out = ["🛰 <b>EA-VAKTA</b>", f"Grense: {config.EA_DOWN_ALERT_SECONDS} s", ""]
+    out = ["🛰 <b>EA-VAKTA</b>", f"Grense: {config.EA_DOWN_ALERT_SECONDS} s · vakt: {_e((get_setting('vakt_lease') or '').split('|')[0])} (denne: {_ME})", ""]
     with SessionLocal() as s:
         rows = s.query(EAState).order_by(EAState.account_id).all()
     for r in rows:
@@ -511,7 +511,27 @@ async def ea_watchdog_loop() -> None:
         await asyncio.sleep(5)
 
 
+_ME = f"{__import__('os').getpid()}-{__import__('uuid').uuid4().hex[:6]}"
+
+
+def _hold_lease() -> bool:
+    """Bare én EA-vakt om gangen. Kjører Render flere prosesser/instanser (f.eks. under deploy eller med
+    flere workers), ville to vakter ellers sette «borte»-merker for hverandre og varsler forsvinne."""
+    now = guards.now_utc().timestamp()
+    owner, _, ts = (get_setting("vakt_lease") or "").partition("|")
+    try:
+        fresh = now - float(ts or 0) < 15
+    except ValueError:
+        fresh = False
+    if owner and owner != _ME and fresh:
+        return False
+    set_setting("vakt_lease", f"{_ME}|{now:.0f}")
+    return True
+
+
 async def check_eas() -> None:
+    if not _hold_lease():
+        return
     await flush_online()
     reg = registry.get()
     with SessionLocal() as s:
@@ -585,13 +605,12 @@ async def check_eas() -> None:
             recent = now_ts - float(get_setting(f"offline_told:{acc_id}") or 0) < 120
         except ValueError:
             recent = False
-        set_setting(f"offline_told:{acc_id}", f"{now_ts:.0f}")
         if recent:
             vlog(f"{acc_id}: OFFLINE meldt for under 2 min siden -> ikke ny melding")
             for x, a in items:
-                if silent(x.id if x else acc_id):
-                    _mark_down(x.id if x else acc_id, (guards.now_utc() - timedelta(seconds=a)).timestamp())
+                _mark_down(x.id if x else acc_id, (guards.now_utc() - timedelta(seconds=a)).timestamp())
             continue  # kontoen er nettopp meldt OFFLINE; samlet ONLINE tar med alle
+        set_setting(f"offline_told:{acc_id}", f"{now_ts:.0f}")
         strats = [x for x, _ in items]
         names = " + ".join(x.name for x in strats if x) or acc.name
         _, account_line = _who(acc, None)
