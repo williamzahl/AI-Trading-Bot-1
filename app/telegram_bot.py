@@ -52,12 +52,27 @@ def webhook_secret() -> str:
 
 
 async def call(method: str, **payload) -> dict:
+    """Kall Telegram. Ved «Too Many Requests» (429, mange varsler på en gang) ventes det og prøves igjen."""
+    import asyncio
     url = API.format(token=config.TELEGRAM_BOT_TOKEN, method=method)
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.post(url, json=payload)
-    data = r.json()
-    if not data.get("ok"):
-        log.warning("Telegram %s feilet: %s", method, data.get("description"))
+    data: dict = {"ok": False}
+    for attempt in range(4):
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                r = await client.post(url, json=payload)
+            data = r.json()
+        except Exception as e:  # nett-feil: prøv igjen
+            data = {"ok": False, "description": str(e)}
+            await asyncio.sleep(1 + attempt)
+            continue
+        if data.get("ok"):
+            return data
+        wait = (data.get("parameters") or {}).get("retry_after")
+        if data.get("error_code") == 429 and wait:
+            await asyncio.sleep(min(float(wait), 30) + 0.5)
+            continue
+        break
+    log.warning("Telegram %s feilet: %s", method, data.get("description"))
     return data
 
 
