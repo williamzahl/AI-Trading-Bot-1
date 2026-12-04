@@ -1203,10 +1203,8 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
         return "cmd=close_all;reason=risk"
     why = guards.account_block(acc)
     if not why and strat:
-        if not strat.enabled:
-            why = "strategien er slaatt av i strategies.yaml"
-        elif guards.is_paused("strat", strat.id):
-            why = f"strategien er pauset (/resume {strat.id})"
+        # Samme regler som /status viser: av, pauset, maks tap og maks trades per dag
+        why = guards.strategy_block(strat, acc)
     return f"block={why}" if why else "NONE"
 
 
@@ -1225,6 +1223,8 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
     canon = next((k for k, v in acc.symbols.items() if v == symbol), None) or \
         registry.canonical_symbol(symbol) or symbol
     now = datetime.now(timezone.utc)
+    # Var grensen alt nådd da EA-en tok handelen? (påfyll er en del av en åpen handel og teller ikke)
+    over = guards.strategy_block(strat, acc) if extra.get("kind") != "add" else None
     with SessionLocal() as s:
         old = (s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_order_id == position[:64])
                .order_by(Signal.id.desc()).first())
@@ -1280,6 +1280,8 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         if info:
             parts.append(_e(info))
         parts.append(f"Ticket: {_e(position)}")
+        if over:
+            parts.append(f"⚠️ <b>Tatt selv om grensen var nådd</b>\n{_e(over)}")
         text = "\n\n".join(parts)
         sig.exec_message = text[:500]
         s.commit()
