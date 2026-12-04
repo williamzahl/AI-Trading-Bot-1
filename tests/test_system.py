@@ -1085,3 +1085,12 @@ def test_status_splits_closed_and_open_pnl(setup):
     hb2(c, "x1r3", key="x1r3-key", login="62161681", balance=50433, equity=50423, pos=1)
     txt = telegram_bot.status_text("konto3")
     assert "Konto i dag: <b>+433 $</b>" in txt and "Åpen posisjon nå: -10 $" in txt
+
+
+def test_daily_summary_layout(setup):
+    c = setup
+    hb2(c, "x1r", balance=52805, equity=52805)
+    txt = telegram_bot.daily_summary_text()
+    print(txt)
+    assert "1️⃣ <b>FTMO 50k</b>" in txt and "Siden start: <b>+2 805 $</b> (+5.61 %)" in txt
+    assert "🎯 5 % ✅" in txt and "Ingen trades i dag" in txt and "equity" not in txt
