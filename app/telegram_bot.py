@@ -350,8 +350,13 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
     if risk:  # egen blokk med luft over og under (bare SMT-EMA-2)
         lines += [""] + risk + [""]
     trades, losses, pnl = guards.strategy_counts(strat, acc)
-    lines += ["   I dag: " + _trades(trades) + _losses(strat, trades, losses, always=True),
-              f"   <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
+    lines.append("   I dag: " + _trades(trades) + _losses(strat, trades, losses, always=True))
+    money, out = f"<b>{_money(pnl, True)} $</b>", _outcomes(strat, acc)
+    plain = len(f"{_money(pnl, True)} $ · " + " / ".join(f"{n} {k}" for k, n in guards.strategy_outcomes(strat, acc).items()))
+    if out and plain > 30:  # for lang for mobil: fordelingen på egen linje under
+        lines += [f"   {money}", "   " + out[3:]]
+    else:
+        lines.append(f"   {money}" + out)
     return lines
 
 
