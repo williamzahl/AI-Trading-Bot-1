@@ -505,7 +505,6 @@ async def check_eas() -> None:
                 remind.setdefault(acc.id, []).append((strat, age))
             continue
         if True:
-            _mark_down(st.id, guards.aware(st.last_seen).timestamp())
             off = off_account(st.id)
             try:
                 off_first = float(get_setting(f"offacct_first:{st.id}") or 0)
@@ -514,6 +513,7 @@ async def check_eas() -> None:
             seen_ts = guards.aware(st.last_seen).timestamp()
             if (off and off[0] != "0" and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS
                     and off_first - seen_ts < config.EA_DOWN_ALERT_SECONDS):
+                _mark_down(st.id, guards.aware(st.last_seen).timestamp())
                 continue  # EA-en lever, men paa feil/ingen konto: det er alt varslet
             # (var EA-en stille foer den dukket opp uten konto, f.eks. MT5 som starter igjen: meld OFFLINE)
             down.setdefault(acc.id, []).append((strat, age))
@@ -525,7 +525,6 @@ async def check_eas() -> None:
                 continue
             age = (guards.now_utc() - guards.aware(st.last_seen)).total_seconds()
             if age >= 15 and get_setting(f"ea_down:{st.id}") != "1" and reg.strategy(st.strategy_id):
-                _mark_down(st.id, guards.aware(st.last_seen).timestamp())
                 items.append((reg.strategy(st.strategy_id), age))
     for acc_id, items in down.items():
         # Én melding per konto, selv om flere EA-er på samme MT5 forsvant samtidig
@@ -537,6 +536,8 @@ async def check_eas() -> None:
             recent = False
         set_setting(f"offline_told:{acc_id}", f"{now_ts:.0f}")
         if recent:
+            for x, a in items:
+                _mark_down(x.id if x else acc_id, (guards.now_utc() - timedelta(seconds=a)).timestamp())
             continue  # kontoen er nettopp meldt OFFLINE; samlet ONLINE tar med alle
         strats = [x for x, _ in items]
         names = " + ".join(x.name for x in strats if x) or acc.name
@@ -555,8 +556,11 @@ async def check_eas() -> None:
         if res is not None and not res.get("ok"):
             # Telegram feilet: prøv igjen i neste runde i stedet for å miste OFFLINE-varselet
             set_setting(f"offline_told:{acc_id}", "")
-            for x, _ in items:
-                set_setting(f"ea_down:{x.id if x else acc_id}", "0")
+            continue
+        # Først etter at meldingen er sendt: marker EA-ene som borte. Stopper Render midt i
+        # (deploy), er ingenting markert, og den nye instansen sender OFFLINE i stedet.
+        for x, a in items:
+            _mark_down(x.id if x else acc_id, (guards.now_utc() - timedelta(seconds=a)).timestamp())
     for acc_id, items in remind.items():
         acc = reg.account(acc_id)
         names = " + ".join(x.name for x, _ in items if x) or acc.name
