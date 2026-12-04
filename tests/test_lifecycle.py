@@ -151,7 +151,7 @@ def test_unknown_result_is_estimated_from_balance_and_can_be_fixed(setup):
         prof = sorted(r.close_profit for r in s.query(Signal).all())
     assert prof == [800.0, 1600.0]
     assert SENT == []   # stille: ingen ekstra lukkemelding
-    assert "1 trade · 0 tap\n         I dag: <b>+2 400 $</b> · <i>2 MC</i>" in telegram_bot.status_text()
+    assert "1 trade · 0 tap\n      I dag: <b>+2 400 $</b> · <i>2 MC</i>" in telegram_bot.status_text()
     m = telegram_bot.fix_trade(str(min(r for r in [1, 2])), "mc")
     assert "✅ Rettet" in m and "<b>MC</b>" in m
     assert "<b>MC</b> · <b>+2 400 $</b>" in telegram_bot.trades_text()
@@ -226,7 +226,8 @@ def test_new_works_after_mt5_already_logged_in(setup):
     run = lifecycle.current("ftmo1")
     assert run.kind == "ftmo_trial" and run.login == "1530000001"
     assert "FTMO Free Trial 2" in lifecycle.accounts_text()
+    assert "1️⃣ 🏦 <b>FTMO 50k Free Trial · 2</b>" in telegram_bot.status_text()
     txt = telegram_bot.status_text()
-    assert "   🖥 MT5 · 1530000001\n   💵 Siden " in txt and " $</b>\n\n   🟢 SMT-EMA-1" in txt
+    assert "   MT5 · 1530000001\n   💵 Siden " in txt and " $</b>\n\n   🟢 SMT-EMA-1" in txt
     from app.db import set_setting
     set_setting("login_override:ftmo1", "")

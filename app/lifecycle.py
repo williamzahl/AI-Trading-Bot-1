@@ -89,6 +89,15 @@ def run_name(run: AccountRun) -> str:
     return f"{name} {ordinal(run)}" if is_ftmo(run.kind) else name
 
 
+SHORT = {"ftmo_trial": "Free Trial", "ftmo_p1": "Challenge", "ftmo_p2": "Verification", "ftmo_funded": "Funded"}
+
+
+def short_name(acc: Account) -> str:
+    """« Free Trial 1» / « Challenge 2» bak kontonavnet i /status (tomt for Pepperstone)."""
+    run = current(acc.id)
+    return f" {SHORT[run.kind]} · {ordinal(run)}" if run and run.kind in SHORT else ""
+
+
 def current(acc_id: str) -> AccountRun | None:
     with SessionLocal() as s:
         return s.query(AccountRun).filter(AccountRun.account_id == acc_id).order_by(AccountRun.id.desc()).first()
