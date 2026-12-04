@@ -281,6 +281,7 @@ async def _went_online(acc: Account, strat, version: str = "", extra: list[str] 
     was_down = get_setting(f"ea_down:{eid}") == "1"
     since = get_setting(f"ea_down_since:{eid}") or ""
     set_setting(f"ea_down:{eid}", "0")
+    set_setting(f"ea_remind:{eid}", "0")
     set_setting(f"ea_online_at:{eid}", str(int(guards.now_utc().timestamp())))
     last_bad = get_setting(f"login_warn_last:{acc.id}")
     if last_bad:  # tilbake paa riktig konto: neste kontobytte skal varsles igjen
@@ -389,7 +390,7 @@ async def ea_watchdog_loop() -> None:
             await check_eas()
         except Exception:
             log.exception("EA-vakt feilet")
-        await asyncio.sleep(20)
+        await asyncio.sleep(10)
 
 
 async def check_eas() -> None:
@@ -406,6 +407,7 @@ async def check_eas() -> None:
         s.commit()
         rows = [r for r in rows if r not in stale]
     down: dict[str, list] = {}  # konto-id -> [(strategi, alder)] som falt ut i denne runden
+    remind: dict[str, list] = {}
     for st in rows:
         acc = reg.account(st.account_id)
         strat = reg.strategy(st.strategy_id) if st.strategy_id else None
@@ -416,7 +418,13 @@ async def check_eas() -> None:
         age = (guards.now_utc() - guards.aware(st.last_seen)).total_seconds() if st.last_seen else None
         if age is None or age < config.EA_DOWN_ALERT_SECONDS:
             continue
-        if get_setting(f"ea_down:{st.id}") != "1":
+        if get_setting(f"ea_down:{st.id}") == "1":
+            # Fortsatt borte etter 10 min: én påminnelse (MT5 kan ha startet uten EA-en på chartet)
+            if age >= 600 and get_setting(f"ea_remind:{st.id}") != "1":
+                set_setting(f"ea_remind:{st.id}", "1")
+                remind.setdefault(acc.id, []).append((strat, age))
+            continue
+        if True:
             _mark_down(st.id, guards.aware(st.last_seen).timestamp())
             off = off_account(st.id)
             if off and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS:
@@ -433,9 +441,21 @@ async def check_eas() -> None:
             f"🕒 Sist sett kl. {(guards.now_utc() - timedelta(seconds=max(a for _, a in items))).astimezone(ZoneInfo('Europe/Oslo')):%H:%M:%S}",
             f"⏱ Ingen kontakt på {_ago(max(a for _, a in items))}",
             "⛔ Ingen nye handler", "",
-            "❓ MT5 sa ikke fra: trolig krasjet, VPS-en startet på nytt eller mistet nett",
+            "❓ MT5 ble lukket, krasjet eller mistet nett",
             "🔁 MT5-vakta starter MT5 igjen hvis den er lukket",
-            "🛡 Åpne handler har SL/TP hos megleren"]), kind="ea")
+            "🛡 Åpne handler har SL/TP hos megleren", "",
+            "Du får «🟢 ONLINE» når EA-en er tilbake"]), kind="ea")
+    for acc_id, items in remind.items():
+        acc = reg.account(acc_id)
+        names = " + ".join(x.name for x, _ in items if x) or acc.name
+        _, account_line = _who(acc, None)
+        await _tell("\n".join([
+            f"🔴 FORTSATT OFFLINE · {names}", account_line, "",
+            f"⏱ Ingen kontakt på {_ago(max(a for _, a in items))}", "",
+            "👉 Sjekk på VPS-en:",
+            "• MT5 kjører",
+            "• EA-en ligger på US100-chartet (ikke bare EURUSD)",
+            "• Algo Trading er på"]), kind="ea")
 
 
 async def next_order(acc: Account, *, login: str = "", algo: str = "", vps: str = "", balance: str = "",
