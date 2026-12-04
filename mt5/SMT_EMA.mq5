@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_EMA.mq5  (v3.53)                                             |
+//| SMT_EMA.mq5  (v3.54)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -30,6 +30,7 @@
 //|  - v3.51: London-oekta (02-08 NY) teller som C (SMT-EMA-2.0).     |
 //|  - v3.52: nytt navn SMT-EMA (tidligere SMT-X1R), samme regler.    |
 //|  - v3.53: melder A/B/C av/på til Render (vises i /status).        |
+//|  - v3.54: melder også lukking gjort for hånd i MT5 (MC) til Render. |
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -45,8 +46,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-EMA"
-#property description "SMT-EMA v3.53 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
-#property version   "3.53"
+#property description "SMT-EMA v3.54 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
+#property version   "3.54"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -134,7 +135,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.53";
+const string VER = "3.54";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -1229,12 +1230,29 @@ void CheckManualMod(ulong pos)
            "&old_sl=" + DoubleToString(oldSL, dg) + "&old_tp=" + DoubleToString(oldTP, dg));
   }
 
+// Posisjonen ble åpnet av denne EA-en (åpnings-dealen har vår magic)
+bool OwnPosition(const long posId)
+  {
+   if(posId <= 0 || !HistorySelectByPosition(posId)) return false;
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN && HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic) return true;
+     }
+   return false;
+  }
+
 void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
   {
    if(trans.type == TRADE_TRANSACTION_POSITION) { CheckManualMod(trans.position); return; }
    if(trans.type != TRADE_TRANSACTION_DEAL_ADD || trans.deal == 0) return;
    if(!HistoryDealSelect(trans.deal)) return;
-   if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic) return;
+   if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic)
+     {
+      // Lukket for hånd i MT5 (MC): lukke-dealen har magic 0. Sjekk magic på åpningen av posisjonen.
+      if(!OwnPosition(HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID))) return;
+      if(!HistoryDealSelect(trans.deal)) return;
+     }
    long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
    if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return;
    long posId = HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
