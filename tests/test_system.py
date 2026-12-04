@@ -270,11 +270,14 @@ def test_early_loss_warning_algo_off_and_ea_down(setup):
         st.last_seen = guards.now_utc() - timedelta(minutes=10)
         s.commit()
 
+    ea_bridge.WATCHDOG_STARTUP_GRACE = 0
+
     async def one_round():
         task = aio.create_task(ea_bridge.ea_watchdog_loop())
         await aio.sleep(0.2)
         task.cancel()
     aio.run(one_round())
+    ea_bridge.WATCHDOG_STARTUP_GRACE = 60
     assert any("Ingen kontakt på" in m and "🔴 OFFLINE" in m for m in SENT)
     hb(c, balance=50000, equity=48400)
     assert any("🟢 ONLINE" in m and "Var borte i" in m for m in SENT)
