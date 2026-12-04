@@ -210,4 +210,23 @@ def test_passed_account_pnl_uses_balance_and_old_trade_closed_in_period_counts(s
         s.query(AccountRun).update({AccountRun.status: "passed"})
         s.commit()
     assert round(lifecycle.period_pnl(acc)[0], 2) == 2804.6
-    assert "Totalt siden" in telegram_bot.status_text()
+    assert "💵 Siden " in telegram_bot.status_text()
+
+
+def test_new_works_after_mt5_already_logged_in(setup):
+    c = setup
+    hb2(c, "x1r")
+    r = hb2(c, "x1r", login="1530000001")      # MT5 logget inn på ny konto FØR /new
+    assert r.text.startswith("block=")
+    lifecycle.new_account("ftmoFT")
+    SENT.clear()
+    r = hb2(c, "x1r", login="1530000001")
+    assert not r.text.startswith("block=") and any("NY KONTO KOBLET PÅ" in m for m in SENT)
+    hb2(c, "x1r", login="1530000001")
+    run = lifecycle.current("ftmo1")
+    assert run.kind == "ftmo_trial" and run.login == "1530000001"
+    assert "FTMO Free Trial 2" in lifecycle.accounts_text()
+    txt = telegram_bot.status_text()
+    assert "   🖥 MT5 · 1530000001\n   💵 Siden " in txt and " $</b>\n\n   🟢 SMT-EMA-1" in txt
+    from app.db import set_setting
+    set_setting("login_override:ftmo1", "")
