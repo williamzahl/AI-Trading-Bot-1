@@ -827,3 +827,15 @@ def test_still_offline_reminder_once(setup):
     SENT.clear()
     hb2(c, "x1r", ver="3.10")
     assert any("🟢 ONLINE" in m for m in SENT)
+
+
+def test_wrong_strategy_id_after_readd_gives_clear_alert_and_no_online(setup):
+    c = setup
+    hb2(c, "x1r", ver="3.52")
+    SENT.clear()
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod",
+                                 "text": "NY-OD v4.31 startet paa konto 1515466555. Modus CHALLENGE"})
+    assert not any("ONLINE" in m for m in SENT)
+    r = hb2(c, "nyod", ver="4.31")
+    assert r.text.startswith("block=")
+    assert any("FEIL STRATEGI-ID" in m and "InpStrategyId" in m and "nyod2" in m for m in SENT)

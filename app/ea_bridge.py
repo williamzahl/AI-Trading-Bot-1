@@ -965,10 +965,20 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
         # Feil InpStrategyId: lagre ingen status for den (ellers blir den en «konto-EA» som senere
         # meldes OFFLINE), og stopp nye handler til id-en er rettet.
         key = f"unknown_strat:{acc.id}:{strategy[:32]}"
-        if get_setting(key) != "1":
-            set_setting(key, "1")
-            await _tell(f"⚠️ [{acc.name}] En EA melder seg med strategi-id «{strategy[:32]}», som ikke finnes "
-                        f"på denne kontoen i strategies.yaml. Den får ikke handle før InpStrategyId er rettet.")
+        now = guards.now_utc().timestamp()
+        try:
+            last = float(get_setting(key) or 0)
+        except ValueError:
+            last = 0.0
+        if now - last > 6 * 3600:   # minst hver 6. time til det er rettet (f.eks. EA lagt på på nytt med standardverdier)
+            set_setting(key, f"{now:.0f}")
+            right = [s.id for s in registry.get().strategies_for(acc.id)]
+            names, account_line = _who(acc, None)
+            await _tell("\n".join([
+                f"⚠️ FEIL STRATEGI-ID · {acc.name}", account_line, "",
+                f"En EA melder seg som «{strategy[:32]}», som ikke hører til denne kontoen",
+                "⛔ Den får ikke handle", "",
+                f"👉 Sett InpStrategyId i EA-en til: {' eller '.join(right)}"]), kind="ea")
         return "block=ukjent strategi-id for denne noekkelen"
     if not await _check_login(acc, strat, login):
         return "block=ingen MT5-konto innlogget" if login == "0" else "block=feil MT5-konto for denne noekkelen"
@@ -1088,6 +1098,8 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
     k = re.search(r"startet paa konto (\d+)", text)
     if m and k and (k.group(1) == "0" or (acc.login and k.group(1) != acc.login)):
         return  # feil eller ingen konto: heartbeaten sier fra, ingen ONLINE
+    if m and strategy and not _strat_for(acc, strategy):
+        return  # feil InpStrategyId: heartbeaten sier fra, ingen ONLINE for hele kontoen
     if m:
         bars = re.search(r"Leste (\d+)/(\d+) 1M-bars", text)
         extra = [f"📊 Leste {bars.group(1)}/{bars.group(2)} 1M-bars"] if bars else []
