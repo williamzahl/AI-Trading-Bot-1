@@ -405,9 +405,12 @@ def overview_text(accounts: list) -> str:
         for strat in registry.get().strategies_for(acc.id):
             trades, losses, pnl = guards.strategy_counts(strat, acc)
             total += pnl or 0
-            lines += [f"   {_light(strat, acc)} {html.escape(strat.name)}: {_trades(trades)}"
-                      + _losses(strat, trades, losses),
-                      f"      I dag: <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
+            # Korte linjer (mobil): navn + trades, så dagens P/L og tap, så utfallene
+            lines += [f"   {_light(strat, acc)} {html.escape(strat.name)}: {_trades(trades)}",
+                      f"      I dag: <b>{_money(pnl, True)} $</b>" + _losses(strat, trades, losses)]
+            out = _outcomes(strat, acc)
+            if out:
+                lines.append("      " + out[3:])
         if lines[-1] == "":
             lines.pop()
         lines.append("")
