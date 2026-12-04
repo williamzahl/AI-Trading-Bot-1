@@ -1311,12 +1311,20 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
         online_at = get_setting(f"ea_online_at:{eid}") or "0"
         if get_setting(f"ea_down:{eid}") != "1" and guards.now_utc().timestamp() - float(online_at) < 120:
             return  # ONLINE er nettopp meldt fra heartbeat
-        await _went_online(acc, strat, m.group(1), extra)
-        with SessionLocal() as s:  # EA-en lever: ikke la vakta melde den borte før første heartbeat kommer
+        # EA-en lever: oppdater «sist sett» FØR ONLINE sendes. _went_online fjerner «borte»-merket og venter
+        # så på Telegram (kø med 1,1 s mellom meldinger). Ble «sist sett» oppdatert først etterpå, kunne
+        # EA-vakta i mellomtiden se en EA uten «borte»-merke som har vært stille i minutter, og melde
+        # en falsk OFFLINE rett etter ONLINE.
+        with SessionLocal() as s:
             st = s.get(EAState, eid)
             if st:
-                st.last_seen = guards.now_utc()
+                now = guards.now_utc()
+                if st.last_seen and (now - guards.aware(st.last_seen)).total_seconds() > 60:
+                    # ONLINE-meldingen skal fortsatt kunne si hvor lenge EA-en var stille
+                    set_setting(f"ea_gap:{eid}", f"{guards.aware(st.last_seen).timestamp():.0f}:{now.timestamp():.0f}")
+                st.last_seen = now
                 s.commit()
+        await _went_online(acc, strat, m.group(1), extra)
         return
     strat = _strat_for(acc, strategy)
     head = tag(strat, acc) if strat else f"[{acc.name}]"
