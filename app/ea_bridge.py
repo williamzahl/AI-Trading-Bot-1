@@ -1246,9 +1246,11 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         e_, sl_, tp_ = _f(price), _f(sl), _f(tp)
         if e_ and sl_ and tp_ and abs(e_ - sl_) > 0:
             rr = round(abs(tp_ - e_) / abs(e_ - sl_), 1)  # faktisk RR fra EA-ens SL/TP
-        risk_line = f"Risiko: <b>{r:.0f} $</b> → Mål: <b>{r * rr:.0f} $</b> (1:{rr:g})" if r else ""
+        pct = f" ({_e(extra['risk_pct'])} %)" if extra.get("risk_pct") else ""
+        half = "\n<i>Halvert risiko etter drawdown</i>" if extra.get("halved") == "1" else ""
+        risk_line = f"💰 Risiko: <b>{r:.0f} $</b>{pct}\n🏁 Mål: <b>{r * rr:.0f} $</b> (1:{rr:g}){half}" if r else ""
         if r and tp_ == 0:
-            risk_line = f"Risiko: <b>{r:.0f} $</b> → Ingen fast TP (trailing SL)"
+            risk_line = f"💰 Risiko: <b>{r:.0f} $</b>{pct}\n🏁 Ingen fast TP (trailing SL){half}"
             tp = "ingen"
         sig.cur_sl, sig.cur_tp = _f(sl), _f(tp) if tp != "ingen" else 0.0
         info = ""
@@ -1260,14 +1262,12 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
             info += f"{chr(10) if info else ''}Range: {extra['range_lo']} – {extra['range_hi']}"
         if extra.get("rs_bp"):
             info += f"{chr(10) if info else ''}NAS vs US500: {float(extra['rs_bp']):+.1f} bp"
-        if extra.get("setup") in ("A", "B", "C"):
+        if extra.get("setup") in ("A", "B", "C") and extra.get("abc") == "1":  # bare EA-er med A/B/C-risiko
             why = [w for w, k in (("SMT-bias", "bias"), ("1H-sone", "zone"), ("London", "lon")) if extra.get(k) == "1"]
             info += (f"{chr(10) if info else ''}Oppsett: {extra['setup']}"
-                     + (f" ({' + '.join(why)})" if why else "")
-                     + ("" if extra.get("abc") == "1" else " · lik risiko"))
-        if extra.get("risk_pct"):
-            half = " (halvert etter drawdown)" if extra.get("halved") == "1" else ""
-            info += f"{chr(10) if info else ''}Risiko: {extra['risk_pct']} % av balansen{half}"
+                     + (f" ({' + '.join(why)})" if why else ""))
+        if extra.get("risk_pct") and not r:
+            info += f"{chr(10) if info else ''}Risiko: {extra['risk_pct']} % av balansen"
         title = "➕ PÅFYLL" if extra.get("kind") == "add" else "✅ TRADE TATT"
         head = trade_head(strat, acc) + (f"\n{m}" if (m := mt5_line(acc)) else "")
         parts = [head, f"<b>{title} #{sig_id}</b>",

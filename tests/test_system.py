@@ -292,7 +292,7 @@ def test_nyod_trade_message_has_setup_info(setup):
                                       "range_lo": "26900.0", "range_hi": "26990.0"})
     assert r.text.startswith("id=")
     msg = SENT[-1]
-    assert "TRADE TATT" in msg and "Range: 26900.0 – 26990.0" in msg and "+7.2 bp" in msg and "halvert" in msg
+    assert "TRADE TATT" in msg and "Range: 26900.0 – 26990.0" in msg and "+7.2 bp" in msg and "Halvert risiko" in msg
 
 
 def test_ea_bye_reason_and_broker_connection(setup, monkeypatch):
@@ -754,13 +754,20 @@ def test_abc_setup_shown_on_trade(setup):
                                   "position": "77", "price": 27000, "sl": 26950, "tp": 27150, "lot": 1, "risk": 375,
                                   "setup": "A", "bias": "1", "zone": "0", "abc": "1", "risk_pct": "0.75"})
     m = [x for x in SENT if "TRADE TATT" in x][0]
-    assert "Oppsett: A (SMT-bias)" in m and "Risiko: 0.75 % av balansen" in m
+    assert "Oppsett: A (SMT-bias)" in m and "💰 Risiko: <b>375 $</b> (0.75 %)\n🏁 Mål: <b>1125 $</b> (1:3)" in m
     SENT.clear()
     c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "BUY",
                                   "position": "78", "price": 27000, "sl": 26950, "tp": 27150, "lot": 1, "risk": 125,
                                   "setup": "C", "bias": "1", "zone": "0", "lon": "1", "abc": "1", "risk_pct": "0.25"})
     m = [x for x in SENT if "TRADE TATT" in x][0]
     assert "Oppsett: C (SMT-bias + London)" in m
+    # Vanlig EMA (uten A/B/C, som konto 3): ingen oppsett-linje
+    SENT.clear()
+    c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "SELL",
+                                  "position": "79", "price": 26996.7, "sl": 27064.2, "tp": 26794.2, "lot": 3.7,
+                                  "risk": 250, "setup": "C", "zone": "1", "abc": "0", "risk_pct": "0.50"})
+    m = [x for x in SENT if "TRADE TATT" in x][0]
+    assert "Oppsett" not in m and "lik risiko" not in m and "(0.50 %)" in m
 
 
 def test_status_shows_abc_and_mgmt(setup):
