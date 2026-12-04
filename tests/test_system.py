@@ -868,6 +868,9 @@ def test_mt5_closed_gives_one_offline_and_one_online_for_two_eas(setup):
     assert len(on) == 1 and "🟢 ONLINE\nSMT-EMA-1 + NY-OD-2" in on[0]
     assert "v3.52" in on[0] and "v4.31" in on[0] and "Ikke tilbake" not in on[0]
     # Bare én kommer tilbake: etter ventetiden sier meldingen hvem som mangler
+    from app.db import set_setting
+    for e in ("x1r", "nyod2"):  # forrige ONLINE var for lenge siden
+        set_setting(f"ea_online_at:{e}", "0")
     with SessionLocal() as s:
         for e in ("x1r", "nyod2"):
             s.get(EAState, e).last_seen = guards.now_utc() - timedelta(minutes=2)

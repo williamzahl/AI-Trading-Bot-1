@@ -287,6 +287,12 @@ async def _went_online(acc: Account, strat, version: str = "", extra: list[str] 
     since = get_setting(f"ea_down_since:{eid}") or ""
     set_setting(f"ea_down:{eid}", "0")
     set_setting(f"ea_remind:{eid}", "0")
+    try:  # ONLINE er alt meldt etter at EA-en falt ut (utdatert «borte»-merke): ikke meld igjen
+        online_at = float(get_setting(f"ea_online_at:{eid}") or 0)
+        if was_down and since and online_at > float(since) and guards.now_utc().timestamp() - online_at < 120:
+            return
+    except ValueError:
+        pass
     set_setting(f"ea_online_at:{eid}", str(int(guards.now_utc().timestamp())))
     last_bad = get_setting(f"login_warn_last:{acc.id}")
     if last_bad:  # tilbake paa riktig konto: neste kontobytte skal varsles igjen
@@ -526,9 +532,18 @@ async def check_eas() -> None:
             age = (guards.now_utc() - guards.aware(st.last_seen)).total_seconds()
             if age >= 15 and get_setting(f"ea_down:{st.id}") != "1" and reg.strategy(st.strategy_id):
                 items.append((reg.strategy(st.strategy_id), age))
+    def silent(eid: str) -> bool:
+        """Les på nytt fra databasen: sendingen over kan ha tatt tid, og EA-en kan være tilbake."""
+        cur = ea_state(eid)
+        return bool(cur and cur.last_seen and get_setting(f"ea_down:{eid}") != "1" and
+                    (guards.now_utc() - guards.aware(cur.last_seen)).total_seconds() >= config.EA_DOWN_ALERT_SECONDS - 5)
+
     for acc_id, items in down.items():
         # Én melding per konto, selv om flere EA-er på samme MT5 forsvant samtidig
         acc = reg.account(acc_id)
+        items[:] = [(x, a) for x, a in items if silent(x.id if x else acc_id)]
+        if not items:
+            continue  # kom tilbake mens andre varsler ble sendt
         now_ts = guards.now_utc().timestamp()
         try:
             recent = now_ts - float(get_setting(f"offline_told:{acc_id}") or 0) < 120
@@ -537,7 +552,8 @@ async def check_eas() -> None:
         set_setting(f"offline_told:{acc_id}", f"{now_ts:.0f}")
         if recent:
             for x, a in items:
-                _mark_down(x.id if x else acc_id, (guards.now_utc() - timedelta(seconds=a)).timestamp())
+                if silent(x.id if x else acc_id):
+                    _mark_down(x.id if x else acc_id, (guards.now_utc() - timedelta(seconds=a)).timestamp())
             continue  # kontoen er nettopp meldt OFFLINE; samlet ONLINE tar med alle
         strats = [x for x, _ in items]
         names = " + ".join(x.name for x in strats if x) or acc.name
@@ -560,7 +576,8 @@ async def check_eas() -> None:
         # Først etter at meldingen er sendt: marker EA-ene som borte. Stopper Render midt i
         # (deploy), er ingenting markert, og den nye instansen sender OFFLINE i stedet.
         for x, a in items:
-            _mark_down(x.id if x else acc_id, (guards.now_utc() - timedelta(seconds=a)).timestamp())
+            if silent(x.id if x else acc_id):
+                _mark_down(x.id if x else acc_id, (guards.now_utc() - timedelta(seconds=a)).timestamp())
     for acc_id, items in remind.items():
         acc = reg.account(acc_id)
         names = " + ".join(x.name for x, _ in items if x) or acc.name
