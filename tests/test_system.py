@@ -515,7 +515,7 @@ def test_mt5_closed_gives_one_message_per_account(setup):
     assert len(SENT) == 1 and "SMT-EMA-1 + NY-OD-2" in SENT[0] and "MT5 ble lukket på VPS-en" in SENT[0]
     with SessionLocal() as s:
         for eid in ("x1r", "nyod2"):
-            s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(minutes=10)
+            s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(minutes=5)
         s.commit()
     asyncio.run(ea_bridge.check_eas())
     assert len(SENT) == 1  # alt meldt
@@ -524,7 +524,7 @@ def test_mt5_closed_gives_one_message_per_account(setup):
     hb2(c, "nyod2", ver="4.20")
     with SessionLocal() as s:
         for eid in ("x1r", "nyod2"):
-            s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(minutes=10)
+            s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(minutes=5)
         s.commit()
     SENT.clear()
     asyncio.run(ea_bridge.check_eas())
@@ -802,3 +802,25 @@ def test_overnight_trade_counts_and_day_start(setup):
         st = s.get(AccountState, "ftmo1"); st.day_key = "2000-01-01"; s.commit()
     hb2(c, "x1r", balance=49250, equity=49250)
     assert guards.get_state("ftmo1").day_start_balance == 50000
+
+
+def test_still_offline_reminder_once(setup):
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    c = setup
+    hb2(c, "x1r", ver="3.10")
+    with SessionLocal() as s:
+        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(minutes=1)
+        s.commit()
+    SENT.clear()
+    asyncio.run(ea_bridge.check_eas())
+    assert len(SENT) == 1 and "🔴 OFFLINE" in SENT[0] and "ONLINE» når EA-en er tilbake" in SENT[0]
+    with SessionLocal() as s:
+        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(minutes=11)
+        s.commit()
+    asyncio.run(ea_bridge.check_eas())
+    asyncio.run(ea_bridge.check_eas())
+    assert len(SENT) == 2 and "FORTSATT OFFLINE" in SENT[1] and "US100-chartet" in SENT[1]
+    SENT.clear()
+    hb2(c, "x1r", ver="3.10")
+    assert any("🟢 ONLINE" in m for m in SENT)

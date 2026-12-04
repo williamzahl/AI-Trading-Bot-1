@@ -6,6 +6,11 @@ Gjør dette én gang. Etterpå starter begge MT5-terminalene (FTMO og Pepperston
 1. Logg inn med **«Save password»** huket av (*File > Login to Trade Account*).
 2. *Tools > Options > Expert Advisors*: «Allow algorithmic trading» PÅ. Ta AV hakene for «Disable algorithmic trading when the account has been changed» og «... when the profile has been changed».
 3. Lukk MT5 én gang med *File > Exit* (ikke krysset under en krasj). Da lagres chartene med EA-en.
+4. **Lagre en fast profil** så MT5 alltid åpner med US100-chartet og EA-en (ikke bare EURUSD):
+   - Ha US100-chartet med EA-en åpent (og lukk EURUSD-chartet).
+   - *File > Profiles > Save As...*, kall den `Bot`.
+   - Høyreklikk MT5-snarveien på skrivebordet > *Egenskaper*. I *Mål* legger du til ` /profile:Bot` etter `terminal64.exe"` (med mellomrom foran). Trykk OK.
+   - Vakta bruker snarveien, så MT5 starter alltid med `Bot`-profilen.
 
 ## 2. Windows logger inn av seg selv etter omstart
 MT5 trenger en innlogget bruker.
@@ -29,4 +34,4 @@ Vakta finner selv alle snarveier på skrivebordet som peker på en MT5-terminal 
 - **Strøm:** *Strømalternativer* > aldri dvale/hvilemodus.
 
 ## 5. Varsling
-Hvis en EA likevel blir borte i over 5 minutter (og MT5 ikke rakk å si fra selv), får du 🔴 i Telegram, og 🟢 når den er tilbake. Åpne handler har alltid SL/TP liggende hos megleren, så de er beskyttet selv om MT5 er nede.
+Hvis en EA blir borte i over 30 sekunder (og MT5 ikke rakk å si fra selv), får du 🔴 OFFLINE i Telegram, og 🟢 ONLINE når EA-en sender igjen. Er den fortsatt borte etter 10 minutter, kommer én påminnelse (da har MT5 ofte startet uten EA-en på chartet). Åpne handler har alltid SL/TP liggende hos megleren, så de er beskyttet selv om MT5 er nede.
