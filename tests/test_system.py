@@ -921,3 +921,42 @@ def test_offline_is_retried_if_telegram_send_fails(setup, monkeypatch):
     monkeypatch.setattr(telegram_bot, "call", fake_call)
     asyncio.run(ea_bridge.check_eas())
     assert sum("🔴 OFFLINE" in m for m in SENT) == 1
+
+
+def test_close_all_terminals_in_order_gives_offline_for_each(setup, monkeypatch):
+    """Krasjtest: MT5 på konto 1, 2 og 3 lukkes etter hverandre. Hver konto skal få sin OFFLINE,
+    også med ekte Telegram-kø (1,1 s mellom meldinger)."""
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    c = setup
+    hb2(c, "x1r"); hb2(c, "nyod2")
+    hb2(c, "nyod", key="nyod-key", login="62161676")
+    hb2(c, "x1r3", key="x1r3-key", login="62161681")
+
+    async def fake_raw(method, **payload):
+        return await fake_call(method, **payload)
+    monkeypatch.setattr(telegram_bot, "call", telegram_bot.call.__wrapped__ if hasattr(telegram_bot.call, "__wrapped__") else telegram_bot.call)
+    monkeypatch.setattr(telegram_bot, "_call", fake_raw)
+    telegram_bot._send_lock = None
+    telegram_bot._last_send = 0.0
+
+    def age(eid, sec):
+        with SessionLocal() as s:
+            s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(seconds=sec)
+            s.commit()
+    SENT.clear()
+    age("x1r", 25); age("nyod2", 25)          # konto 1 lukket først
+    asyncio.run(ea_bridge.check_eas())
+    age("nyod", 22)                            # konto 2
+    asyncio.run(ea_bridge.check_eas())
+    age("x1r3", 21)                            # konto 3
+    asyncio.run(ea_bridge.check_eas())
+    asyncio.run(ea_bridge.check_eas())
+    off = [m for m in SENT if "🔴 OFFLINE" in m]
+    assert len(off) == 3, (off, get_setting_log())
+    assert "FTMO 50k" in off[0] and "Pepperstone 1" in off[1] and "Pepperstone 2" in off[2]
+
+
+def get_setting_log():
+    from app.db import get_setting
+    return get_setting("vakt_log")

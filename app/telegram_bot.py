@@ -96,6 +96,10 @@ async def _call(method: str, **payload) -> dict:
             continue
         break
     log.warning("Telegram %s feilet: %s", method, data.get("description"))
+    try:
+        set_setting("tg_last_error", f"{oslo(datetime.now(timezone.utc))} {method}: {data.get('description')}"[:200])
+    except Exception:
+        pass
     return data
 
 
@@ -907,6 +911,9 @@ async def _handle_message(msg: dict) -> None:
     elif cmd in ("/varsler", "/varsel"):
         text, kb = notify_view()
         await call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=kb)
+    elif cmd == "/vakt":
+        from app import ea_bridge
+        await _reply(chat_id, ea_bridge.vakt_text(), True)
     elif cmd == "/new":
         await _reply(chat_id, lifecycle.new_account(parts[1] if len(parts) > 1 else "",
                                                     parts[2] if len(parts) > 2 else ""))

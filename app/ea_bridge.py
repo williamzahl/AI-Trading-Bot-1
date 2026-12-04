@@ -148,6 +148,36 @@ def _ago(seconds: float) -> str:
     return f"{seconds / 3600:.1f} t"
 
 
+def vlog(line: str) -> None:
+    """Logg for EA-vakta (siste 40 linjer), vises med /vakt i Telegram."""
+    try:
+        old = (get_setting("vakt_log") or "").split("\n")
+        stamp = datetime.now(ZoneInfo("Europe/Oslo")).strftime("%H:%M:%S")
+        set_setting("vakt_log", "\n".join([l for l in old if l][-39:] + [f"{stamp} {line}"]))
+    except Exception:
+        log.exception("vakt-logg feilet")
+    log.info("VAKT %s", line)
+
+
+def vakt_text() -> str:
+    """/vakt: tilstand per EA og siste hendelser fra EA-vakta."""
+    now = guards.now_utc()
+    out = ["🛰 <b>EA-VAKTA</b>", f"Grense: {config.EA_DOWN_ALERT_SECONDS} s", ""]
+    with SessionLocal() as s:
+        rows = s.query(EAState).order_by(EAState.account_id).all()
+    for r in rows:
+        age = f"{(now - guards.aware(r.last_seen)).total_seconds():.0f}s" if r.last_seen else "-"
+        down = get_setting(f"ea_down:{r.id}") == "1"
+        off = off_account(r.id)
+        out.append(f"{'🔴' if down else '🟢'} {_e(r.id)} ({_e(r.account_id)}) · sist sett {age} siden"
+                   + (f" · uten/feil konto {off[0]}" if off and now.timestamp() - off[1] < 60 else ""))
+    err = get_setting("tg_last_error") or ""
+    if err:
+        out += ["", f"⚠️ Siste Telegram-feil: {_e(err)}"]
+    out += ["", "<b>Siste hendelser</b>", "<code>" + _e(get_setting("vakt_log") or "(ingen)") + "</code>"]
+    return "\n".join(out)[:4000]
+
+
 def _eid(acc: Account, strat=None) -> str:
     """Id for én EA: strategi-id (flere EA-er per konto), ellers konto-id (gammel bro-EA)."""
     return strat.id if strat else acc.id
@@ -290,10 +320,12 @@ async def _went_online(acc: Account, strat, version: str = "", extra: list[str] 
     try:  # ONLINE er alt meldt etter at EA-en falt ut (utdatert «borte»-merke): ikke meld igjen
         online_at = float(get_setting(f"ea_online_at:{eid}") or 0)
         if was_down and since and online_at > float(since) and guards.now_utc().timestamp() - online_at < 120:
+            vlog(f"{eid}: ONLINE alt meldt -> ikke ny melding")
             return
     except ValueError:
         pass
     set_setting(f"ea_online_at:{eid}", str(int(guards.now_utc().timestamp())))
+    vlog(f"{eid}: tilbake (var meldt borte: {'ja' if was_down else 'nei'})")
     last_bad = get_setting(f"login_warn_last:{acc.id}")
     if last_bad:  # tilbake paa riktig konto: neste kontobytte skal varsles igjen
         set_setting(f"login_warn:{acc.id}:{last_bad}", "")
@@ -425,6 +457,7 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
     strat = _strat_for(acc, strategy)
     eid = _eid(acc, strat)
     text, restarts = DEINIT.get(reason, (f"ukjent grunn ({reason})", False))
+    vlog(f"{eid}: EA sa fra at den stopper (kode {reason}: {text})")
     set_setting(f"ea_bye:{eid}", text)
     if restarts:
         return  # starter igjen med en gang; ingen grunn til å varsle
@@ -520,6 +553,7 @@ async def check_eas() -> None:
             if (off and off[0] != "0" and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS
                     and off_first - seen_ts < config.EA_DOWN_ALERT_SECONDS):
                 _mark_down(st.id, guards.aware(st.last_seen).timestamp())
+                vlog(f"{st.id}: stille {age:.0f}s, men lever på konto {off[0]} -> ingen OFFLINE")
                 continue  # EA-en lever, men paa feil/ingen konto: det er alt varslet
             # (var EA-en stille foer den dukket opp uten konto, f.eks. MT5 som starter igjen: meld OFFLINE)
             down.setdefault(acc.id, []).append((strat, age))
@@ -541,8 +575,10 @@ async def check_eas() -> None:
     for acc_id, items in down.items():
         # Én melding per konto, selv om flere EA-er på samme MT5 forsvant samtidig
         acc = reg.account(acc_id)
+        before = [x.id if x else acc_id for x, _ in items]
         items[:] = [(x, a) for x, a in items if silent(x.id if x else acc_id)]
         if not items:
+            vlog(f"{acc_id}: {', '.join(before)} kom tilbake før OFFLINE ble sendt")
             continue  # kom tilbake mens andre varsler ble sendt
         now_ts = guards.now_utc().timestamp()
         try:
@@ -551,6 +587,7 @@ async def check_eas() -> None:
             recent = False
         set_setting(f"offline_told:{acc_id}", f"{now_ts:.0f}")
         if recent:
+            vlog(f"{acc_id}: OFFLINE meldt for under 2 min siden -> ikke ny melding")
             for x, a in items:
                 if silent(x.id if x else acc_id):
                     _mark_down(x.id if x else acc_id, (guards.now_utc() - timedelta(seconds=a)).timestamp())
@@ -571,8 +608,11 @@ async def check_eas() -> None:
             "Du får «🟢 ONLINE» når EA-en er tilbake"]), kind="ea")
         if res is not None and not res.get("ok"):
             # Telegram feilet: prøv igjen i neste runde i stedet for å miste OFFLINE-varselet
+            vlog(f"{acc_id}: OFFLINE feilet i Telegram ({res.get('description')}) -> prøver igjen")
             set_setting(f"offline_told:{acc_id}", "")
             continue
+        vlog(f"{acc_id}: OFFLINE sendt ({', '.join(x.id if x else acc_id for x, _ in items)})"
+             + (" [varsler av i /varsler]" if res is None else ""))
         # Først etter at meldingen er sendt: marker EA-ene som borte. Stopper Render midt i
         # (deploy), er ingenting markert, og den nye instansen sender OFFLINE i stedet.
         for x, a in items:
