@@ -462,7 +462,7 @@ async def ea_watchdog_loop() -> None:
             await check_eas()
         except Exception:
             log.exception("EA-vakt feilet")
-        await asyncio.sleep(10)
+        await asyncio.sleep(5)
 
 
 async def check_eas() -> None:
