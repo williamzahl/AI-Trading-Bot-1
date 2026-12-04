@@ -398,6 +398,9 @@ def overview_text(accounts: list) -> str:
         login = (st.login if st and st.login else None) or acc.login
         if login:
             lines.append(f"   🖥 MT5 {html.escape(login)}")
+        pp = lifecycle.period_pnl(acc)
+        if pp:
+            lines.append(f"   💵 Denne kontoen: <b>{_money(pp[0], True)} $</b> siden {pp[1]}")
         for strat in registry.get().strategies_for(acc.id):
             trades, losses, pnl = guards.strategy_counts(strat, acc)
             total += pnl or 0

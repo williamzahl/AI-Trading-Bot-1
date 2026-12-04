@@ -233,6 +233,15 @@ def _profit(acc: Account, run: AccountRun) -> tuple[float | None, float | None]:
     return init, sum(closed)
 
 
+def period_pnl(acc: Account) -> tuple[float, str] | None:
+    """(realisert P/L, startdato) for kontoens aktive periode (siden /new eller ny login)."""
+    run = current(acc.id)
+    if not run:
+        return None
+    _, p = _profit(acc, run)
+    return (p, _date(run.started_at, acc)) if p is not None else None
+
+
 def progress_line(acc: Account) -> str:
     """«🏁 Periode: +2 805 $ · 5 % ✅ · 10 % 56 %» til lukkemeldingen."""
     run = current(acc.id)
@@ -376,6 +385,9 @@ def summary_text(acc: Account, run: AccountRun, headline: bool = False, disabled
     end = _date(run.ended_at, acc) if run.ended_at else "nå"
     days = (guards.aware(run.ended_at or guards.now_utc()) - guards.aware(run.started_at)).days + 1
     lines.append(f"📅 {_date(run.started_at, acc)} – {end} ({days} dag{'er' if days != 1 else ''})")
+    pp = period_pnl(acc) if run.status == "active" or run.id == getattr(current(acc.id), "id", None) else None
+    if pp:
+        lines.append(f"💵 P/L denne kontoen: <b>{_usd(pp[0], True)} $</b>")
     if n["balance"] is not None:
         lines.append(f"💰 Balanse {_usd(n['balance'])} $")
         p = n["profit"]
