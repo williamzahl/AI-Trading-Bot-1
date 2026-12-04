@@ -538,26 +538,24 @@ async def estimate_unknown(acc: Account) -> set:
     with SessionLocal() as s:
         rows = s.query(Signal).filter(Signal.account_id == acc.id, Signal.closed_at >= start,
                                       Signal.closed_at < end).all()
+        # Beregnet tidligere (alle dager): en lukking EA-en ikke meldte, er gjort i MT5 for hånd (TP/SL/EA meldes alltid)
+        for r in s.query(Signal).filter(Signal.account_id == acc.id, Signal.close_reason == "UKJENT",
+                                        Signal.close_profit.isnot(None)).all():
+            if (r.raw or {}).get("estimated"):
+                r.close_reason = "MANUAL"
         unknown = [r for r in rows if r.close_profit is None and (r.close_reason or "").upper() == "UKJENT"]
         if not unknown:
+            s.commit()
             return set()
         known = sum(r.close_profit for r in rows if r.close_profit is not None)
         rest = st.balance - st.day_start_balance - known
         lots = sum(r.exec_lot or 0 for r in unknown) or len(unknown)
         for r in unknown:
             r.close_profit = round(rest * ((r.exec_lot or 0) or 1) / lots, 2)
+            r.close_reason = "MANUAL"
             r.raw = dict(r.raw or {}, estimated=True)
         s.commit()
-        first = [(r.id, r.strategy_id) for r in unknown]
-    reg = registry.get()
-    told: set = set()
-    for sid, strat_id in first:
-        with SessionLocal() as s:
-            main_id = _group(s, s.get(Signal, sid))[0].id
-        if main_id not in told:
-            told.add(main_id)
-            await _send_close(acc, reg.strategy(strat_id), sid)
-    return told
+    return set()  # stille: lukkemeldingen sendes bare når handelen faktisk lukkes (_reconcile_closed)
 
 
 _NO = {"aapne": "åpne", "slaatt": "slått", "utfoert": "utført", "maa": "må", "paa": "på", "naermere": "nærmere",
@@ -771,8 +769,8 @@ async def record_close(acc: Account, sig_id: int | None, price: str, profit: str
                    .order_by(Signal.id.desc()).first())
         if not sig or sig.account_id != acc.id:
             return
-        if sig.closed_at and (sig.close_reason or "").upper() != "UKJENT":
-            return  # meldt før
+        if sig.closed_at and (sig.close_reason or "").upper() != "UKJENT" and not (sig.raw or {}).get("estimated"):
+            return  # meldt før (en beregnet lukking rettes av den ekte meldingen)
         sig.close_price, sig.close_profit = _f(price), _f(profit)
         sig.close_reason = reason[:32]
         sig.closed_at = sig.closed_at or datetime.now(timezone.utc)
