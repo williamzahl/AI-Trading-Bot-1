@@ -33,7 +33,7 @@ HELP = ("Kommandoer:\n"
         "/handel <nr> – alt om én handel\n"
         "/varsler – velg hvilke varsler du får\n"
         "/rett <nr> <mc|tp|sl|ea> [beløp] – rett utfall (og P/L) på en handel som står med «?»\n"
-        "/fase <konto> <trial|p1|p2|funded|pepperstone> – sett konto-type (ny periode hvis forrige er ferdig)\n"
+        "/new ftmoFT | ftmoCP1 | ftmoCP2 | ftmoF – ny FTMO-konto (logg så MT5 inn på den)\n"
         "/avslutt <konto> <bestått|strøket|avsluttet> – avslutt perioden manuelt\n"
         "/siste [strategi] – siste signaler\n"
         "/pause <strategi|konto|alle> – stopp nye ordre\n"
@@ -860,6 +860,9 @@ async def _handle_message(msg: dict) -> None:
     elif cmd in ("/varsler", "/varsel"):
         text, kb = notify_view()
         await call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=kb)
+    elif cmd == "/new":
+        await _reply(chat_id, lifecycle.new_account(parts[1] if len(parts) > 1 else "",
+                                                    parts[2] if len(parts) > 2 else ""))
     elif cmd == "/fase":
         acc = registry.get().account(arg)
         if not acc or len(parts) < 3:

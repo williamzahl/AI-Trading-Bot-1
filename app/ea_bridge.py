@@ -239,6 +239,10 @@ async def _check_login(acc: Account, strat, login: str) -> bool:
     """
     if not login or not acc.login or (login == acc.login and login != "0"):
         return True
+    msg = lifecycle.adopt_pending(acc, login)
+    if msg:  # /new venter på denne kontoen
+        await _tell(msg, html_mode=True, kind="konto")
+        return True
     eid = _eid(acc, strat)
     now = guards.now_utc().timestamp()
     prev = off_account(eid)

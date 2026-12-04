@@ -106,6 +106,7 @@ def _new_run(s, acc: Account, login: str | None, kind: str | None = None, balanc
 
 def ensure(acc: Account) -> AccountRun | None:
     """Sørg for at kontoen har en periode for gjeldende MT5-login."""
+    acc = registry.get().account(acc.id) or acc  # /new kan ha byttet login/type siden kallet startet
     st = guards.get_state(acc.id)
     login = (st.login if st else None) or acc.login
     with SessionLocal() as s:
@@ -414,7 +415,9 @@ def history_text() -> str:
         s.expunge_all()
     if not runs:
         return ""
-    lines = ["📚 <b>HISTORIKK</b>", ""]
+    ftmo = [r for r in runs if is_ftmo(r.kind)]
+    lines = ["📚 <b>HISTORIKK</b>", "", f"FTMO-kontoer totalt: <b>{len(ftmo)}</b> "
+             f"({sum(1 for r in ftmo if r.status == 'passed')} bestått)", ""]
     for kind, (name, icon, _, _) in KINDS.items():
         mine = [r for r in runs if r.kind == kind]
         if not mine:
@@ -449,6 +452,62 @@ def accounts_text() -> str:
     if hist:
         parts.append(hist)
     return "\n\n━━━━━━━━━━━━━━━\n\n".join(parts)
+
+
+# ---------------- /new: ny konto fra Telegram ----------------
+
+NEW_CODES = {"ftmoft": "ftmo_trial", "ft": "ftmo_trial", "ftmocp1": "ftmo_p1", "cp1": "ftmo_p1",
+             "ftmocp2": "ftmo_p2", "cp2": "ftmo_p2", "ftmof": "ftmo_funded", "ftmofunded": "ftmo_funded"}
+
+
+def apply_overrides() -> None:
+    """Login og type satt med /new vinner over strategies.yaml (lagret i databasen, overlever deploy)."""
+    import dataclasses
+    reg = registry.get()
+    for aid, acc in list(reg.accounts.items()):
+        login, kind = get_setting(f"login_override:{aid}"), get_setting(f"kind_override:{aid}")
+        if not login:
+            continue
+        prog = dict(acc.program or {}, type=kind or (acc.program or {}).get("type", "demo"))
+        prog.pop("start", None)
+        reg.accounts[aid] = dataclasses.replace(acc, login=login, program=prog)
+
+
+def _ftmo_account() -> Account | None:
+    accs = list(registry.get().accounts.values())
+    return next((a for a in accs if is_ftmo(default_kind(a))), None)
+
+
+def new_account(code: str, login: str = "") -> str:
+    """/new ftmoCP1 [login]: ny FTMO-konto. Uten login kobles den første nye MT5-kontoen EA-en melder seg fra."""
+    kind = NEW_CODES.get(re.sub(r"\d+$", "", code.lower()) if code.lower().startswith("ftmoft") else code.lower())
+    acc = _ftmo_account()
+    if not kind or not acc:
+        return ("Skriv /new ftmoFT (free trial), /new ftmoCP1 (challenge fase 1), /new ftmoCP2 (fase 2) "
+                "eller /new ftmoF (funded). Legg til MT5-nr hvis du vil: /new ftmoCP1 1520012345")
+    if login:
+        _adopt(acc, login, kind)
+        return f"🆕 Ny konto: {kind_name(kind)} · MT5 {login}\nLogg MT5 inn på den, så starter den nye perioden."
+    set_setting(f"new_pending:{acc.id}", kind)
+    return (f"🆕 Klar for ny konto: {kind_name(kind)}\n\n"
+            "Logg MT5 inn på den nye FTMO-kontoen (samme EA-er og nøkkel).\n"
+            "Den første nye kontoen EA-en melder seg fra, blir koblet på automatisk.")
+
+
+def _adopt(acc: Account, login: str, kind: str) -> None:
+    set_setting(f"login_override:{acc.id}", login)
+    set_setting(f"kind_override:{acc.id}", kind)
+    set_setting(f"new_pending:{acc.id}", "")
+    apply_overrides()
+
+
+def adopt_pending(acc: Account, login: str) -> str | None:
+    """Kalles når EA-en melder en ny login. Venter /new på en konto, kobles den på; svar = melding."""
+    kind = get_setting(f"new_pending:{acc.id}") or ""
+    if not kind or not login or login == "0":
+        return None
+    _adopt(acc, login, kind)
+    return f"🆕 <b>NY KONTO KOBLET PÅ</b>\n{kind_name(kind)} · MT5 {html.escape(login)}\n\nMål og tall telles fra nå. Se /stats"
 
 
 def set_phase(acc: Account, word: str) -> str:

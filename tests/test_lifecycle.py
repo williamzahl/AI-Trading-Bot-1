@@ -155,3 +155,20 @@ def test_unknown_result_is_estimated_from_balance_and_can_be_fixed(setup):
     m = telegram_bot.fix_trade(str(min(r for r in [1, 2])), "mc")
     assert "✅ Rettet" in m and "<b>MC</b>" in m
     assert "<b>MC</b> · <b>+2 400 $</b>" in telegram_bot.trades_text()
+
+
+def test_new_command_adopts_next_login(setup):
+    c = setup
+    hb2(c, "x1r")
+    assert "Skriv /new" in lifecycle.new_account("tull")
+    assert "Klar for ny konto: FTMO Challenge · fase 1" in lifecycle.new_account("ftmoCP1")
+    SENT.clear()
+    r = hb2(c, "x1r", login="1520012345")
+    assert not r.text.startswith("block=")
+    assert any("NY KONTO KOBLET PÅ" in m for m in SENT)
+    assert registry.get().account("ftmo1").login == "1520012345"
+    hb2(c, "x1r", login="1520012345")
+    run = lifecycle.current("ftmo1")
+    assert run.kind == "ftmo_p1" and run.login == "1520012345" and run.status == "active"
+    assert "FTMO Challenge · fase 1 1" in lifecycle.accounts_text()
+    assert "FTMO-kontoer totalt: <b>2</b>" in lifecycle.accounts_text()
