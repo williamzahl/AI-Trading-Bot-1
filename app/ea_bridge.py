@@ -523,9 +523,10 @@ async def check_eas() -> None:
         strats = [x for x, _ in items]
         names = " + ".join(x.name for x in strats if x) or acc.name
         _, account_line = _who(acc, None)
-        await _tell("\n".join([
-            f"🔴 OFFLINE · {names}", account_line, "",
-            f"🕒 Sist sett kl. {(guards.now_utc() - timedelta(seconds=max(a for _, a in items))).astimezone(ZoneInfo('Europe/Oslo')):%H:%M:%S}",
+        num = acc_num(acc)
+        await _tell("\n".join(([num] if num else []) + [
+            f"🔴 OFFLINE · {names}", account_line,
+            f"🕒 Sist sett kl. {(guards.now_utc() - timedelta(seconds=max(a for _, a in items))).astimezone(ZoneInfo('Europe/Oslo')):%H:%M:%S}", "",
             f"⏱ Ingen kontakt på {_ago(max(a for _, a in items))}",
             "⛔ Ingen nye handler", "",
             "❓ MT5 ble lukket, krasjet eller mistet nett",
@@ -536,7 +537,8 @@ async def check_eas() -> None:
         acc = reg.account(acc_id)
         names = " + ".join(x.name for x, _ in items if x) or acc.name
         _, account_line = _who(acc, None)
-        await _tell("\n".join([
+        num = acc_num(acc)
+        await _tell("\n".join(([num] if num else []) + [
             f"🔴 FORTSATT OFFLINE · {names}", account_line, "",
             f"⏱ Ingen kontakt på {_ago(max(a for _, a in items))}", "",
             "👉 Sjekk på VPS-en:",
