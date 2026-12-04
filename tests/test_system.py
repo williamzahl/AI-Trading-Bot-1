@@ -428,7 +428,7 @@ def test_x1r_alone_on_konto3(setup):
     assert any("3️⃣ SMT-EMA-1 · [Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
     assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣\n🏦 <b>Pepperstone 3</b> · 62161682" in txt
-    assert "🟢 SMT-EMA-1: 1 trade · 0/3 tap\n" in txt and "SMT-EMA-2: 0 trades" in txt
+    assert "🟢 SMT-EMA-1: 1 trade\n      I dag: <b>+0 $</b> · 0/3 tap" in txt and "SMT-EMA-2: 0 trades" in txt
 
 
 def test_no_account_logged_in_is_silent(setup):
@@ -479,7 +479,7 @@ def test_status_outcomes_in_italics_and_no_loss_text_without_trades(setup):
         c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": pos, "price": 27000,
                                       "profit": profit, "reason": reason})
     txt = telegram_bot.status_text()
-    assert "🟢 SMT-EMA-1: 3 trades · 1/3 tap\n      I dag: <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
+    assert "🟢 SMT-EMA-1: 3 trades\n      I dag: <b>+875 $</b> · 1/3 tap\n      <i>1 SL / 1 TP / 1 tSL</i>" in txt
     assert "   <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
     assert any(m.startswith("1️⃣ SMT-EMA-1 · [FTMO 50k]\n🖥 MT5 · 1515466555\n\n💵 TRADE LUKKET") and "<b>tSL</b>" in m
                and "Trailing SL 💵" in m for m in SENT)
