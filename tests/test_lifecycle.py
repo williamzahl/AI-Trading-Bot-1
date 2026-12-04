@@ -46,7 +46,8 @@ def test_ftmo_trial_passes_and_trade_disabled_ends_it_once(setup):
     for _ in range(3):
         c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
                                      "text": "Signal KJOEP 2026.12.03 19:10 ble ikke tatt: Ordren feilet: retcode 10017 trade disabled"})
-    assert len(SENT) == 1 and "trade disabled" in SENT[0] and "BESTÅTT" in SENT[0]
+    assert SENT == []  # bestått er alt meldt: 10017 etterpå gir ikke nytt kort
+    assert lifecycle.current("ftmo1").ended_at is not None
     txt = lifecycle.accounts_text()
     assert "📚 <b>HISTORIKK</b>" in txt and "FTMO Free Trial: <b>1</b> (1 bestått)" in txt
     assert "✅ Min. 2 handelsdager: 2" in txt
