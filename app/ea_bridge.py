@@ -505,7 +505,7 @@ async def check_eas() -> None:
             except ValueError:
                 off_first = 0.0
             seen_ts = guards.aware(st.last_seen).timestamp()
-            if (off and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS
+            if (off and off[0] != "0" and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS
                     and off_first - seen_ts < config.EA_DOWN_ALERT_SECONDS):
                 continue  # EA-en lever, men paa feil/ingen konto: det er alt varslet
             # (var EA-en stille foer den dukket opp uten konto, f.eks. MT5 som starter igjen: meld OFFLINE)
@@ -1203,6 +1203,11 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
         if get_setting(f"ea_down:{eid}") != "1" and guards.now_utc().timestamp() - float(online_at) < 120:
             return  # ONLINE er nettopp meldt fra heartbeat
         await _went_online(acc, strat, m.group(1), extra)
+        with SessionLocal() as s:  # EA-en lever: ikke la vakta melde den borte før første heartbeat kommer
+            st = s.get(EAState, eid)
+            if st:
+                st.last_seen = guards.now_utc()
+                s.commit()
         return
     strat = _strat_for(acc, strategy)
     head = tag(strat, acc) if strat else f"[{acc.name}]"
