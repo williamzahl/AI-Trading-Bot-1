@@ -401,6 +401,15 @@ def trade_disabled(acc: Account) -> str | None:
     if get_setting(key) == "1":
         return None
     set_setting(key, "1")
+    if run.status != "active":
+        # Bestått/strøket er alt meldt med eget kort: bare avslutt perioden stille, ingen nytt kort
+        with SessionLocal() as s:
+            r = s.get(AccountRun, run.id)
+            if not r.ended_at:
+                r.ended_at = guards.now_utc()
+                r.end_reason = "MT5: trade disabled (10017), kontoen er stengt"
+                s.commit()
+        return None
     objs = objectives(acc, run)
     status = "passed" if _passed(objs) or run.status == "passed" else "failed" if _breached(objs) else "ended"
     with SessionLocal() as s:
