@@ -479,7 +479,7 @@ def test_status_outcomes_in_italics_and_no_loss_text_without_trades(setup):
         c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "position": pos, "price": 27000,
                                       "profit": profit, "reason": reason})
     txt = telegram_bot.status_text()
-    assert "🟢 SMT-EMA-1: 3 trades · 1/3 tap\n         <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
+    assert "🟢 SMT-EMA-1: 3 trades · 1/3 tap\n         I dag: <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
     assert "   <b>+875 $</b> · <i>1 SL / 1 TP / 1 tSL</i>" in txt
     assert any(m.startswith("1️⃣ SMT-EMA-1 · [FTMO 50k]\n🖥 MT5 · 1515466555\n\n💵 TRADE LUKKET") and "<b>tSL</b>" in m
                and "Trailing SL 💵" in m for m in SENT)
