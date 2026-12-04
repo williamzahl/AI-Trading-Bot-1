@@ -62,3 +62,33 @@ def set_setting(key: str, value: str) -> None:
         else:
             s.add(Setting(key=key, value=value))
         s.commit()
+
+
+def cas_setting(key: str, old: str | None, new: str) -> bool:
+    """Atomisk: sett key til new bare hvis verdien fortsatt er old (None = finnes ikke).
+    Trygt når Render kjører flere prosesser samtidig: bare én vinner overgangen."""
+    from sqlalchemy import update
+    from sqlalchemy.exc import IntegrityError
+    from app.models import Setting
+    with SessionLocal() as s:
+        if old is None:
+            s.add(Setting(key=key, value=new))
+            try:
+                s.commit()
+                return True
+            except IntegrityError:
+                s.rollback()
+                return False
+        res = s.execute(update(Setting).where(Setting.key == key, Setting.value == old).values(value=new))
+        s.commit()
+        return res.rowcount == 1
+
+
+def update_setting(key: str, fn, tries: int = 8) -> str | None:
+    """Les-endre-skriv uten å miste andre prosessers endringer (prøver igjen ved kollisjon)."""
+    for _ in range(tries):
+        old = get_setting(key)
+        new = fn(old)
+        if new is None or cas_setting(key, old, new):
+            return new
+    return None

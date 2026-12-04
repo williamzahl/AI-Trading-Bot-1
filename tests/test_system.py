@@ -960,3 +960,54 @@ def test_close_all_terminals_in_order_gives_offline_for_each(setup, monkeypatch)
 def get_setting_log():
     from app.db import get_setting
     return get_setting("vakt_log")
+
+
+def test_two_processes_one_offline_and_one_online_per_account(setup, monkeypatch):
+    """Render kjører to prosesser: bare én vakt, og hver overgang (OFFLINE/ONLINE) meldes nøyaktig én gang,
+    også når heartbeat og startmelding kommer samtidig i hver sin prosess."""
+    from datetime import timedelta
+    from app import ea_bridge, guards, registry as reg
+    c = setup
+    hb2(c, "x1r"); hb2(c, "nyod2")
+    hb2(c, "nyod", key="nyod-key", login="62161676")
+    hb2(c, "x1r3", key="x1r3-key", login="62161681")
+
+    async def slow_call(method, **payload):
+        await asyncio.sleep(0.01)  # la andre oppgaver slippe til midt i sendingen
+        return await fake_call(method, **payload)
+    monkeypatch.setattr(telegram_bot, "call", slow_call)
+    # Prosess B har vakta; prosess A får den ikke
+    monkeypatch.setattr(ea_bridge, "_ME", "B")
+    assert ea_bridge._hold_lease()
+    monkeypatch.setattr(ea_bridge, "_ME", "A")
+    assert not ea_bridge._hold_lease()
+    monkeypatch.setattr(ea_bridge, "_ME", "B")
+
+    with SessionLocal() as s:
+        for e, sec in (("x1r", 30), ("nyod2", 30), ("nyod", 26), ("x1r3", 22)):
+            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(seconds=sec)
+        s.commit()
+    SENT.clear()
+
+    async def run_watch():
+        await asyncio.gather(ea_bridge.check_eas(), ea_bridge.check_eas())
+    asyncio.run(run_watch())
+    off = [m for m in SENT if "OFFLINE" in m]
+    assert len(off) == 3, off
+
+    # Alle kommer tilbake; hver EA melder seg to ganger samtidig (heartbeat + startmelding i hver sin prosess)
+    SENT.clear()
+    r = reg.get()
+
+    async def back():
+        jobs = []
+        for sid in ("x1r", "nyod2", "nyod", "x1r3"):
+            st = r.strategy(sid)
+            acc = r.account(st.account_id)
+            jobs += [ea_bridge._went_online(acc, st, "1.0"), ea_bridge._went_online(acc, st, "1.0")]
+        await asyncio.gather(*jobs)
+        await ea_bridge.flush_online(force=True)
+    asyncio.run(back())
+    on = [m for m in SENT if "ONLINE" in m]
+    assert len(on) == 3, on
+    assert sum("FTMO 50k" in m for m in on) == 1

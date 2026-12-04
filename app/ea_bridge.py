@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from app import config, guards, lifecycle, registry, telegram_bot
-from app.db import SessionLocal, get_setting, set_setting
+from app.db import SessionLocal, cas_setting, get_setting, set_setting, update_setting
 from app.executor import Skip, check_all, tag
 from app.models import EAState, Signal
 from app.registry import Account
@@ -151,9 +151,11 @@ def _ago(seconds: float) -> str:
 def vlog(line: str) -> None:
     """Logg for EA-vakta (siste 40 linjer), vises med /vakt i Telegram."""
     try:
-        old = (get_setting("vakt_log") or "").split("\n")
         stamp = datetime.now(ZoneInfo("Europe/Oslo")).strftime("%H:%M:%S")
-        set_setting("vakt_log", "\n".join([l for l in old if l][-39:] + [f"{stamp} {line}"]))
+        def add(old):
+            lines = [l for l in (old or "").split("\n") if l][-29:] + [f"{stamp} {line[:120]}"]
+            return "\n".join(lines)[-500:]
+        update_setting("vakt_log", add)
     except Exception:
         log.exception("vakt-logg feilet")
     log.info("VAKT %s", line)
@@ -313,18 +315,29 @@ async def _check_login(acc: Account, strat, login: str) -> bool:
 async def _went_online(acc: Account, strat, version: str = "", extra: list[str] | None = None) -> None:
     """Felles ONLINE-melding: EA-en er tilbake (fra heartbeat eller startmelding)."""
     eid = _eid(acc, strat)
-    was_down = get_setting(f"ea_down:{eid}") == "1"
     since = get_setting(f"ea_down_since:{eid}") or ""
-    set_setting(f"ea_down:{eid}", "0")
+    # Atomisk overgang borte -> oppe: kommer heartbeat og startmelding samtidig (to prosesser),
+    # får bare én av dem sende ONLINE.
+    seen_down = get_setting(f"ea_down:{eid}") == "1"
+    was_down = seen_down and cas_setting(f"ea_down:{eid}", "1", "0")
+    if seen_down and not was_down:
+        return  # en annen prosess tok overgangen og melder ONLINE
     set_setting(f"ea_remind:{eid}", "0")
-    try:  # ONLINE er alt meldt etter at EA-en falt ut (utdatert «borte»-merke): ikke meld igjen
-        online_at = float(get_setting(f"ea_online_at:{eid}") or 0)
-        if was_down and since and online_at > float(since) and guards.now_utc().timestamp() - online_at < 120:
-            vlog(f"{eid}: ONLINE alt meldt -> ikke ny melding")
-            return
+    old_at = get_setting(f"ea_online_at:{eid}")
+    try:
+        if not was_down and guards.now_utc().timestamp() - float(old_at or 0) < 60:
+            return  # ONLINE/omstart er alt meldt for under 1 min siden
     except ValueError:
         pass
-    set_setting(f"ea_online_at:{eid}", str(int(guards.now_utc().timestamp())))
+    if not cas_setting(f"ea_online_at:{eid}", old_at, str(int(guards.now_utc().timestamp()))):
+        return  # en annen prosess tok den samme overgangen
+    if was_down and since:
+        try:  # utdatert «borte»-merke (satt før forrige ONLINE): ikke meld igjen
+            if old_at and float(old_at) > float(since) and guards.now_utc().timestamp() - float(old_at) < 120:
+                vlog(f"{eid}: ONLINE alt meldt -> ikke ny melding")
+                return
+        except ValueError:
+            pass
     vlog(f"{eid}: tilbake (var meldt borte: {'ja' if was_down else 'nei'})")
     last_bad = get_setting(f"login_warn_last:{acc.id}")
     if last_bad:  # tilbake paa riktig konto: neste kontobytte skal varsles igjen
@@ -353,14 +366,16 @@ async def _went_online(acc: Account, strat, version: str = "", extra: list[str] 
     if strat and len(siblings) > 1:
         # Flere EA-er i samme MT5: samle ONLINE til én melding for kontoen
         key = f"online_buf:{acc.id}"
-        try:
-            buf = json.loads(get_setting(key) or "") or {}
-        except ValueError:
-            buf = {}
-        buf.setdefault("t", guards.now_utc().timestamp())
-        items = [i for i in buf.get("items", []) if i["id"] != strat.id]
-        buf["items"] = items + [{"id": strat.id, "name": strat.name, "lines": lines, "down": was_down}]
-        set_setting(key, json.dumps(buf))
+        def add(raw):
+            try:
+                buf = json.loads(raw or "") or {}
+            except ValueError:
+                buf = {}
+            buf.setdefault("t", guards.now_utc().timestamp())
+            items = [i for i in buf.get("items", []) if i["id"] != strat.id]
+            buf["items"] = items + [{"id": strat.id, "name": strat.name, "lines": lines, "down": was_down}]
+            return json.dumps(buf)
+        update_setting(key, add)  # atomisk: to EA-er som melder seg samtidig mister ikke hverandre
         await flush_online()
         return
     lines.append("✅ Klar til å handle")
@@ -396,7 +411,8 @@ async def flush_online(force: bool = False) -> None:
         wait = (missing and age < ONLINE_WAIT_DOWN) or (restart and others and age < ONLINE_WAIT_RESTART)
         if not force and items and wait:
             continue
-        set_setting(key, "")
+        if not cas_setting(key, raw, ""):
+            continue  # en annen prosess sender (eller bufferen ble endret): tas i neste runde
         if not items:
             continue
         names, account_line = _who(acc, None)
@@ -518,15 +534,15 @@ def _hold_lease() -> bool:
     """Bare én EA-vakt om gangen. Kjører Render flere prosesser/instanser (f.eks. under deploy eller med
     flere workers), ville to vakter ellers sette «borte»-merker for hverandre og varsler forsvinne."""
     now = guards.now_utc().timestamp()
-    owner, _, ts = (get_setting("vakt_lease") or "").partition("|")
+    cur = get_setting("vakt_lease")
+    owner, _, ts = (cur or "").partition("|")
     try:
         fresh = now - float(ts or 0) < 15
     except ValueError:
         fresh = False
     if owner and owner != _ME and fresh:
         return False
-    set_setting("vakt_lease", f"{_ME}|{now:.0f}")
-    return True
+    return cas_setting("vakt_lease", cur, f"{_ME}|{now:.0f}")  # atomisk: bare én prosess får vakta
 
 
 async def check_eas() -> None:
