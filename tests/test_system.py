@@ -558,9 +558,10 @@ def test_account_switch_gives_one_clear_message(setup):
     hb2(c, "x1r", login="1515452918"); hb2(c, "nyod2", login="1515452918")
     asyncio.run(ea_bridge.check_eas())
     assert len(SENT) == 1
-    # Tilbake paa riktig konto: ONLINE for hver EA
+    # Tilbake paa riktig konto: én samlet ONLINE for begge EA-ene
     hb2(c, "x1r", ver="3.10"); hb2(c, "nyod2", ver="4.20")
-    assert sum("🟢 ONLINE" in m for m in SENT) == 2
+    on = [m for m in SENT if "🟢 ONLINE" in m]
+    assert len(on) == 1 and "SMT-EMA-1 + NY-OD-2" in on[0]
 
 
 def test_new_login_or_nullstill_resets_today(setup):
@@ -839,3 +840,38 @@ def test_wrong_strategy_id_after_readd_gives_clear_alert_and_no_online(setup):
     r = hb2(c, "nyod", ver="4.31")
     assert r.text.startswith("block=")
     assert any("FEIL STRATEGI-ID" in m and "InpStrategyId" in m and "nyod2" in m for m in SENT)
+
+
+def test_mt5_closed_gives_one_offline_and_one_online_for_two_eas(setup):
+    """FTMO med to EA-er: MT5 krasjer -> én OFFLINE, og én samlet ONLINE når begge er tilbake."""
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    c = setup
+    hb2(c, "x1r", ver="3.52"); hb2(c, "nyod2", ver="4.31")
+    with SessionLocal() as s:
+        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(seconds=40)
+        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(seconds=25)
+        s.commit()
+    SENT.clear()
+    asyncio.run(ea_bridge.check_eas())
+    asyncio.run(ea_bridge.check_eas())
+    off = [m for m in SENT if "OFFLINE" in m]
+    assert len(off) == 1 and "SMT-EMA-1 + NY-OD-2" in off[0]
+    SENT.clear()
+    hb2(c, "x1r", ver="3.52")
+    assert not any("ONLINE" in m for m in SENT)  # venter på NY-OD-2
+    hb2(c, "nyod2", ver="4.31")
+    on = [m for m in SENT if "ONLINE" in m]
+    assert len(on) == 1 and "🟢 ONLINE · SMT-EMA-1 + NY-OD-2" in on[0]
+    assert "v3.52" in on[0] and "v4.31" in on[0] and "Ikke tilbake" not in on[0]
+    # Bare én kommer tilbake: etter ventetiden sier meldingen hvem som mangler
+    with SessionLocal() as s:
+        for e in ("x1r", "nyod2"):
+            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(minutes=2)
+        s.commit()
+    asyncio.run(ea_bridge.check_eas())
+    SENT.clear()
+    hb2(c, "x1r", ver="3.52")
+    asyncio.run(ea_bridge.flush_online(force=True))
+    on = [m for m in SENT if "ONLINE" in m]
+    assert len(on) == 1 and "Ikke tilbake ennå: NY-OD-2" in on[0]

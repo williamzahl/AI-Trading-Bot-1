@@ -8,6 +8,7 @@ risikovaktene bruker. Svar:
 - "cmd=close_all;reason=..."            lukk alle posisjoner (risikovakt / /lukk)
 - "id=..;symbol=..;side=..;magic=..;.." ny ordre
 """
+import json
 import html
 import logging
 import re
@@ -306,8 +307,69 @@ async def _went_online(acc: Account, strat, version: str = "", extra: list[str] 
             lines.append("❓ MT5 ble trolig lukket (rakk ikke å si fra)")
         else:
             lines.append("🔄 Startet på nytt")
+    siblings = [x for x in registry.get().strategies_for(acc.id) if x.enabled]
+    if strat and len(siblings) > 1:
+        # Flere EA-er i samme MT5: samle ONLINE til én melding for kontoen
+        key = f"online_buf:{acc.id}"
+        try:
+            buf = json.loads(get_setting(key) or "") or {}
+        except ValueError:
+            buf = {}
+        buf.setdefault("t", guards.now_utc().timestamp())
+        items = [i for i in buf.get("items", []) if i["id"] != strat.id]
+        buf["items"] = items + [{"id": strat.id, "name": strat.name, "lines": lines, "down": was_down}]
+        set_setting(key, json.dumps(buf))
+        await flush_online()
+        return
     lines.append("✅ Klar til å handle")
     await _tell(_status_msg(acc, strat, True, lines), kind="ea")
+
+
+ONLINE_WAIT_DOWN = 60   # sek å vente på en annen EA som var OFFLINE
+ONLINE_WAIT_RESTART = 20  # sek å vente på de andre ved en rask omstart
+
+
+async def flush_online(force: bool = False) -> None:
+    """Send samlet ONLINE for kontoer med flere EA-er når alle er tilbake (eller ventetiden er ute)."""
+    reg = registry.get()
+    now = guards.now_utc().timestamp()
+    for acc in reg.accounts.values():
+        key = f"online_buf:{acc.id}"
+        raw = get_setting(key) or ""
+        if not raw:
+            continue
+        try:
+            buf = json.loads(raw)
+        except ValueError:
+            set_setting(key, "")
+            continue
+        items = buf.get("items", [])
+        back = {i["id"] for i in items}
+        others = [x for x in reg.strategies_for(acc.id) if x.enabled and x.id not in back and ea_state(x.id)]
+        missing = [x for x in others if get_setting(f"ea_down:{x.id}") == "1"]
+        age = now - float(buf.get("t", now))
+        # Var de OFFLINE: vent på de andre som også var borte. Rask omstart (ingen var meldt borte):
+        # vent litt på at de andre EA-ene også melder seg, så det blir én melding.
+        restart = not any(i.get("down") for i in items)
+        wait = (missing and age < ONLINE_WAIT_DOWN) or (restart and others and age < ONLINE_WAIT_RESTART)
+        if not force and items and wait:
+            continue
+        set_setting(key, "")
+        if not items:
+            continue
+        names, account_line = _who(acc, None)
+        num = acc_num(acc)
+        when = f"🕒 Tilbake kl. {datetime.now(ZoneInfo('Europe/Oslo')):%H:%M:%S}"
+        out = ([num] if num else []) + [f"🟢 ONLINE · {' + '.join(i['name'] for i in items)}", account_line, when]
+        for i in items:
+            out += ["", f"<b>{_e(i['name'])}</b>"] + [f"   {_e(l)}" for l in i["lines"]]
+        out.append("")
+        if missing:
+            out.append(f"⚠️ Ikke tilbake ennå: {' + '.join(x.name for x in missing)}")
+            out.append("✅ Resten er klar til å handle")
+        else:
+            out.append("✅ Klar til å handle")
+        await _tell("\n".join(out), html_mode=True, kind="ea")
 
 
 async def _ea_seen(acc: Account, strat, old_algo: str | None, algo: str, conn: str = "") -> None:
@@ -400,6 +462,7 @@ async def ea_watchdog_loop() -> None:
 
 
 async def check_eas() -> None:
+    await flush_online()
     reg = registry.get()
     with SessionLocal() as s:
         rows = s.query(EAState).all()
@@ -436,9 +499,27 @@ async def check_eas() -> None:
             if off and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS:
                 continue  # EA-en lever, men paa feil/ingen konto: det er alt varslet
             down.setdefault(acc.id, []).append((strat, age))
+    for acc_id, items in list(down.items()):
+        # Ta med søsken-EA-er som også er stille (de faller ut i neste runde ellers: to meldinger)
+        have = {x.id for x, _ in items if x}
+        for st in rows:
+            if st.account_id != acc_id or not st.strategy_id or st.strategy_id in have or not st.last_seen:
+                continue
+            age = (guards.now_utc() - guards.aware(st.last_seen)).total_seconds()
+            if age >= 15 and get_setting(f"ea_down:{st.id}") != "1" and reg.strategy(st.strategy_id):
+                _mark_down(st.id, guards.aware(st.last_seen).timestamp())
+                items.append((reg.strategy(st.strategy_id), age))
     for acc_id, items in down.items():
         # Én melding per konto, selv om flere EA-er på samme MT5 forsvant samtidig
         acc = reg.account(acc_id)
+        now_ts = guards.now_utc().timestamp()
+        try:
+            recent = now_ts - float(get_setting(f"offline_told:{acc_id}") or 0) < 120
+        except ValueError:
+            recent = False
+        set_setting(f"offline_told:{acc_id}", f"{now_ts:.0f}")
+        if recent:
+            continue  # kontoen er nettopp meldt OFFLINE; samlet ONLINE tar med alle
         strats = [x for x, _ in items]
         names = " + ".join(x.name for x in strats if x) or acc.name
         _, account_line = _who(acc, None)
