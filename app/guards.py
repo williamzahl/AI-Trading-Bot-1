@@ -339,8 +339,8 @@ def strategy_outcomes(strat: Strategy, acc: Account) -> dict[str, int]:
     rows, start, end = _day_rows(strat, acc)
     out: dict[str, int] = {}
     for r in rows:
-        if _is_add(r) or not _in(r.closed_at, start, end):
-            continue
+        if not _in(r.closed_at, start, end):
+            continue  # påfyll telles med: close all med påfyll = 2 MC
         k = outcome_code(r.close_reason, r.close_profit)
         out[k] = out.get(k, 0) + 1
     return {k: out[k] for k in OUTCOME_ORDER if k in out}

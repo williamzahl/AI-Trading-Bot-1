@@ -394,6 +394,10 @@ def overview_text(accounts: list) -> str:
     total = 0.0
     for n, acc in enumerate(accounts, 1):
         lines.append(f"{_num(n)} 🏦 <b>{html.escape(acc.name)}</b>")
+        st = guards.get_state(acc.id)
+        login = (st.login if st and st.login else None) or acc.login
+        if login:
+            lines.append(f"   🖥 MT5 {html.escape(login)}")
         for strat in registry.get().strategies_for(acc.id):
             trades, losses, pnl = guards.strategy_counts(strat, acc)
             total += pnl or 0

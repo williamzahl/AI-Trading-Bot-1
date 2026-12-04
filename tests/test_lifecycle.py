@@ -108,7 +108,7 @@ def test_unreported_close_waits_then_one_message(setup, monkeypatch):
     monkeypatch.setattr(ea_bridge, "RECONCILE_GRACE", 0)
     hb2(c, "nyod2", pos=0)
     assert sum("TRADE LUKKET" in m for m in SENT) == 1, SENT
-    assert any("<b>?</b>" in m for m in SENT)
+    assert any("<b>MC</b>" in m and "beregnet fra balansen" in m for m in SENT)
     # lukkingen kommer likevel: resultatet rettes
     _closed(c, "M2", 500, "MANUAL")
     assert "<b>MC</b>" in SENT[-1] and "+500.00 USD" in SENT[-1]
@@ -150,7 +150,8 @@ def test_unknown_result_is_estimated_from_balance_and_can_be_fixed(setup):
     with SessionLocal() as s:
         prof = sorted(r.close_profit for r in s.query(Signal).all())
     assert prof == [800.0, 1600.0]
-    assert any("+2 400.00 USD" in m and "beregnet fra balansen" in m for m in SENT)
+    assert SENT == []   # stille: ingen ekstra lukkemelding
+    assert "1 trade · 0 tap\n         <b>+2 400 $</b> · <i>2 MC</i>" in telegram_bot.status_text()
     m = telegram_bot.fix_trade(str(min(r for r in [1, 2])), "mc")
     assert "✅ Rettet" in m and "<b>MC</b>" in m
     assert "<b>MC</b> · <b>+2 400 $</b>" in telegram_bot.trades_text()
