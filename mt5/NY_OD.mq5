@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| NY_OD.mq5  (v4.31)                                               |
+//| NY_OD.mq5  (v4.32)                                               |
 //| NAS100 premarket-range breakout ved NY cash open, med US500-filter|
 //|                                                                  |
 //| Regler (NY-tid, Pepperstone servertid = NY + 7 t):               |
@@ -29,8 +29,8 @@
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NY-OD"
-#property description "NY-OD v4.31 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
-#property version   "4.31"
+#property description "NY-OD v4.32 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
+#property version   "4.32"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -106,7 +106,7 @@ int OnInit()
    if(!GlobalVariableCheck(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NY-OD v4.31 startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", login,
+   Say(StringFormat("NY-OD v4.32 startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", login,
                     InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY));
    return(INIT_SUCCEEDED);
   }
@@ -635,7 +635,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.31";
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.32";
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
@@ -686,12 +686,29 @@ void CheckManualMod(ulong pos)
            "&old_sl=" + DoubleToString(oldSL, dg) + "&old_tp=" + DoubleToString(oldTP, dg));
   }
 
+// Posisjonen ble åpnet av denne EA-en (åpnings-dealen har vår magic)
+bool OwnPosition(const long posId)
+  {
+   if(posId <= 0 || !HistorySelectByPosition(posId)) return false;
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN && HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic) return true;
+     }
+   return false;
+  }
+
 void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
   {
    if(trans.type == TRADE_TRANSACTION_POSITION) { CheckManualMod(trans.position); return; }
    if(trans.type != TRADE_TRANSACTION_DEAL_ADD || trans.deal == 0) return;
    if(!HistoryDealSelect(trans.deal)) return;
-   if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic) return;
+   if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic)
+     {
+      // Lukket for hånd i MT5 (MC): lukke-dealen har magic 0. Sjekk magic på åpningen av posisjonen.
+      if(!OwnPosition(HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID))) return;
+      if(!HistoryDealSelect(trans.deal)) return;
+     }
    long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
    if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return;
    long posId = HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
