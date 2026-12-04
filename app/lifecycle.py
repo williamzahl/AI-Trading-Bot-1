@@ -533,6 +533,79 @@ def accounts_text() -> str:
     return "\n\n━━━━━━━━━━━━━━━\n\n".join(parts)
 
 
+def _acc_or_stub(account_id: str):
+    """Kontoen fra strategies.yaml, eller en enkel stand-in hvis den er fjernet fra fila."""
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    acc = registry.get().account(account_id)
+    if acc:
+        return acc, False
+    return SimpleNamespace(id=account_id, name=account_id, tz=ZoneInfo("Europe/Oslo"), initial_balance=None,
+                           program={}, login=None), True
+
+
+def run_block(run: AccountRun, nr: int, ordinals: dict[int, int], status: str | None = None) -> str:
+    """Kort, mobilvennlig blokk for én konto-periode i /accounts."""
+    acc, removed = _acc_or_stub(run.account_id)
+    n = numbers(acc, run)
+    status = status or run.status
+    name = kind_name(run.kind) + (f" {ordinals.get(run.id, 1)}" if is_ftmo(run.kind) else "")
+    lines = [f"<b>{nr}. {html.escape(name)}</b>", STATUS.get(status, status)]
+    login = f" · {html.escape(run.login)}" if run.login else ""
+    lines.append(f"🏦 {html.escape(acc.name)}{login}" + (" <i>(fjernet)</i>" if removed else ""))
+    end = _date(run.ended_at, acc) if run.ended_at else "nå"
+    days = (guards.aware(run.ended_at or guards.now_utc()) - guards.aware(run.started_at)).days + 1
+    lines.append(f"📅 {_date(run.started_at, acc)} – {end}")
+    lines.append(f"     {days} dag{'er' if days != 1 else ''}")
+    if n["initial"]:
+        bal = f" → {_usd(n['balance'])} $" if n["balance"] is not None else ""
+        lines.append(f"💰 {_usd(n['initial'])} ${bal}")
+        if n["profit"] is not None:
+            lines.append(f"💵 <b>{_usd(n['profit'], True)} $</b> ({n['profit'] / n['initial'] * 100:+.2f} %)")
+    if n["trades"]:
+        wr = f" · {n['win_rate']:.0f} % vunnet" if n["win_rate"] is not None else ""
+        lines.append(f"📈 {n['trades']} trade{'s' if n['trades'] != 1 else ''}{wr}")
+        lines.append(f"     {n['days']} handelsdag{'er' if n['days'] != 1 else ''}")
+    else:
+        lines.append("📈 Ingen handler")
+    reason = run.end_reason or ("byttet til ny MT5-konto" if status != run.status else "")
+    if status != "active" and reason:
+        lines.append(f"<i>{html.escape(reason)}</i>")
+    return "\n".join(lines)
+
+
+def all_accounts_blocks() -> list[str]:
+    """/accounts: alle kontoer som noen gang har vært brukt (også fjernede/ferdige), aktive først."""
+    for acc in registry.get().accounts.values():
+        ensure(acc)
+    with SessionLocal() as s:
+        runs = s.query(AccountRun).order_by(AccountRun.started_at.asc(), AccountRun.id.asc()).all()
+        s.expunge_all()
+    seen: dict[str, int] = {}
+    ordinals: dict[int, int] = {}
+    for r in sorted(runs, key=lambda r: r.id):
+        seen[r.kind] = seen.get(r.kind, 0) + 1
+        ordinals[r.id] = seen[r.kind]
+    reg = registry.get()
+    latest = {r.account_id: r.id for r in sorted(runs, key=lambda r: r.id)}
+    # En periode som er erstattet av en nyere (ny login) eller hører til en fjernet konto, er ikke aktiv lenger
+    eff = {r.id: ("ended" if r.status == "active" and (latest[r.account_id] != r.id or not reg.account(r.account_id))
+                  else r.status) for r in runs}
+    active = [r for r in runs if eff[r.id] == "active"]
+    done = sorted((r for r in runs if eff[r.id] != "active"),
+                  key=lambda r: guards.aware(r.ended_at or r.started_at), reverse=True)
+    cnt = {k: sum(1 for r in runs if eff[r.id] == k) for k in STATUS}
+    summary = " · ".join(f"{cnt[k]} {w}" for k, w in (("active", "aktive"), ("passed", "bestått"),
+                                                       ("failed", "strøket"), ("ended", "avsluttet")) if cnt[k])
+    head = f"🏦 <b>ALLE KONTOER</b> · {len(runs)}\n{summary}" if runs else "🏦 <b>ALLE KONTOER</b>\n\nIngen kontoer ennå."
+    out = [head]
+    for i, r in enumerate(active + done, 1):
+        if i == len(active) + 1:
+            out.append("📚 <b>TIDLIGERE KONTOER</b>")
+        out.append(run_block(r, i, ordinals, eff[r.id]))
+    return out
+
+
 # ---------------- /new: ny konto fra Telegram ----------------
 
 NEW_CODES = {"ftmoft": "ftmo_trial", "ft": "ftmo_trial", "ftmocp1": "ftmo_p1", "cp1": "ftmo_p1",

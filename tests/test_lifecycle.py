@@ -227,6 +227,11 @@ def test_new_works_after_mt5_already_logged_in(setup):
     run = lifecycle.current("ftmo1")
     assert run.kind == "ftmo_trial" and run.login == "1530000001"
     assert "FTMO Free Trial 2" in lifecycle.accounts_text()
+    blocks = lifecycle.all_accounts_blocks()
+    txt = "\n\n".join(blocks)
+    assert "FTMO Free Trial 2" in txt and "📚 <b>TIDLIGERE KONTOER</b>" in txt
+    assert "byttet til ny MT5-konto" in txt     # gammel FTMO-konto vises fortsatt, som avsluttet
+    assert all(len(p) < 3900 for p in telegram_bot._chunks(blocks))
     assert "1️⃣ 🏦 <b>FTMO 50k Free Trial · 2</b>" in telegram_bot.status_text()
     txt = telegram_bot.status_text()
     assert "   MT5 · 1530000001\n   💵 Siden " in txt and " $</b>\n\n   🟢 SMT-EMA-1" in txt

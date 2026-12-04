@@ -27,7 +27,9 @@ HELP = ("Kommandoer:\n"
         "/status <id> – én konto eller strategi\n"
         "/pnl – resultat i dag, 7 og 30 dager\n"
         "/strategier – alle strategier med aktiv risikokontroll\n"
-        "/stats – kontoer (FTMO-fase, mål, status), historikk og statistikk per strategi\n"
+        "/stats – kort statistikk per strategi (én melding)\n"
+        "/accounts – alle kontoer noen gang, også fjernede og ferdige\n"
+        "/trades [konto|strategi] [side] – alle handler noen gang, nyeste først\n"
         "/konto [konto] – bare kontoene: type, status og mål\n"
         "/handler [strategi|konto] – siste lukkede handler: utfall (TP/SL/tSL/MC/EA), P/L og R\n"
         "/handel <nr> – alt om én handel\n"
@@ -40,6 +42,21 @@ HELP = ("Kommandoer:\n"
         "/resume <strategi|konto|alle> – start igjen (opphever også kontostopp)\n"
         "/lukk <konto> ja – lukk alle posisjoner på kontoen\n"
         "/nullstill <konto> – start dagens tall og stopp på nytt (ny konto eller endret strategi)")
+
+
+# Kommandomenyen i Telegram («/»-knappen)
+COMMANDS = [
+    {"command": "status", "description": "Alle kontoer og strategier nå"},
+    {"command": "stats", "description": "Statistikk per strategi"},
+    {"command": "accounts", "description": "Alle kontoer noen gang, også fjernede"},
+    {"command": "trades", "description": "Alle handler noen gang"},
+    {"command": "pnl", "description": "Resultat i dag, 7 og 30 dager"},
+    {"command": "handler", "description": "Siste lukkede handler"},
+    {"command": "konto", "description": "Aktive kontoer: type, status og mål"},
+    {"command": "strategier", "description": "Strategier og risikokontroll"},
+    {"command": "varsler", "description": "Velg hvilke varsler du får"},
+    {"command": "hjelp", "description": "Alle kommandoer"},
+]
 
 
 def enabled() -> bool:
@@ -164,6 +181,8 @@ async def setup_webhook() -> None:
     res = await call("setWebhook", url=config.PUBLIC_URL + WEBHOOK_PATH, secret_token=webhook_secret(),
                      allowed_updates=["message", "callback_query"])
     log.info("Telegram-webhook satt: %s", res.get("ok"))
+    res = await call("setMyCommands", commands=COMMANDS)
+    log.info("Telegram-kommandomeny satt: %s", res.get("ok"))
 
 
 def oslo(dt: datetime | None, fmt: str = "%d.%m.%Y %H:%M:%S") -> str:
@@ -536,27 +555,32 @@ def _mgmt_line(strat: registry.Strategy) -> str:
 
 
 def stats_text() -> str:
-    """/stats: alle lukkede handler per strategi, med utfall og manuelle inngrep."""
-    from app.ea_bridge import outcome, trade_head  # lokal import: ea_bridge importerer denne modulen
+    """/stats: én kort melding med statistikk per strategi (alle lukkede handler siden /nullstill).
+    Kontoer og enkelthandler ligger i /accounts og /trades."""
+    from app.ea_bridge import outcome  # lokal import: ea_bridge importerer denne modulen
     reg = registry.get()
     with SessionLocal() as s:
         rows = (s.query(Signal).filter(Signal.closed_at.isnot(None), Signal.strategy_id.isnot(None))
                 .order_by(Signal.closed_at.asc()).all())
         data = [(r.strategy_id, r.closed_at, r.close_profit or 0.0, r.exec_risk, r.close_reason,
                  r.manual_moves or 0, (r.raw or {}).get("kind") == "add") for r in rows]
-    parts = ["📊 <b>STATISTIKK</b> · alle handler\n" + LINE]
+    parts = ["📊 <b>STATISTIKK</b> · alle handler"]
     order = list(reg.accounts)
+    grand = 0.0
+    empty: list[str] = []
     for strat in sorted(reg.strategies.values(), key=lambda x: order.index(x.account_id) if x.account_id in order else 99):
         acc = reg.account(strat.account_id)
         cut = guards.count_from(acc) if acc else None   # /nullstill: bare handler etter reset
         mine = [d for d in data if d[0] == strat.id and (cut is None or guards.aware(d[1]) >= cut)]
-        num, _, rest = trade_head(strat, acc).partition(" · ")
-        lines = [f"<b>{num}</b>" + (f"\n<b>{rest}</b>" if rest else "")]
+        n = order.index(acc.id) + 1 if acc and acc.id in order else 0
+        lines = [f"{_num(n)} <b>{html.escape(strat.name)}</b>" if n else f"<b>{html.escape(strat.name)}</b>",
+                 f"<i>{html.escape(acc.name if acc else '?')}</i>", ""]
         main = [d for d in mine if not d[6]]
         if not main:
-            parts.append("\n".join(lines + ["   <i>Ingen lukkede handler ennå</i>"]))
+            empty.append(f"• {html.escape(strat.name)} · <i>{html.escape(acc.name if acc else '?')}</i>")
             continue
         total = sum(d[2] for d in mine)
+        grand += total
         wins = sum(1 for d in main if d[2] > 0)
         rs = [d[2] / d[3] for d in main if d[3]]
         outs: dict[str, int] = {}
@@ -564,19 +588,19 @@ def stats_text() -> str:
             k = outcome(d[4], d[2]); outs[k] = outs.get(k, 0) + 1
         o = " / ".join(f"{outs[k]} {k}" for k in guards.OUTCOME_ORDER if k in outs)
         touched = [d for d in main if d[5] or (d[4] or "").upper() == "MANUAL"]
-        lines += [f"   📈 {len(main)} trade{'s' if len(main) != 1 else ''} · {wins / len(main) * 100:.0f} % vunnet",
-                  f"   📅 fra {guards.aware(main[0][1]).astimezone(OSLO).strftime('%d.%m.%Y')}",
-                  f"   💵 <b>{_money(total, True)} $</b>" + (f" · snitt {sum(rs) / len(rs):+.2f} R" if rs else ""),
-                  f"   🎯 {o}",
-                  f"   🏆 Beste <b>{_money(max(d[2] for d in main), True)} $</b> · verste <b>{_money(min(d[2] for d in main), True)} $</b>"]
+        lines += [f"📈 {_trades(len(main))} · {wins / len(main) * 100:.0f} % vunnet",
+                  f"💵 <b>{_money(total, True)} $</b>" + (f" · snitt {sum(rs) / len(rs):+.2f} R" if rs else ""),
+                  f"🎯 {o}",
+                  f"🏆 Beste {_money(max(d[2] for d in main), True)} $",
+                  f"📉 Verste {_money(min(d[2] for d in main), True)} $"]
         if touched:
-            t_sum = sum(d[2] for d in touched)
-            lines.append(f"   ✋ Grep inn: {len(touched)} handel{'er' if len(touched) != 1 else ''} · "
-                         f"<b>{_money(t_sum, True)} $</b> (uten inngrep: {_money(total - t_sum, True)} $)")
-        else:
-            lines.append("   ✋ Ingen manuelle inngrep")
+            lines.append(f"✋ Grep inn: {len(touched)} · {_money(sum(d[2] for d in touched), True)} $")
+        lines.append(f"📅 Fra {guards.aware(main[0][1]).astimezone(OSLO).strftime('%d.%m.%Y')}")
         parts.append("\n".join(lines))
-    return parts[0] + "\n\n" + "\n\n".join(parts[1:])
+    if empty:
+        parts.append("⏳ <b>Ingen lukkede handler ennå</b>\n" + "\n".join(empty))
+    parts.append(f"💰 <b>Sum: {_money(grand, True)} $</b>\n\n<i>/accounts kontoer · /trades alle handler</i>")
+    return f"\n\n{LINE}\n\n".join(parts)[:4000]
 
 
 def trades_text(target: str | None = None, limit: int = 15) -> str:
@@ -614,6 +638,127 @@ def trades_text(target: str | None = None, limit: int = 15) -> str:
     lines += ["", "<i>TP take profit · SL stop loss · tSL trailing SL · MC manuell close · EA lukket av EA · "
               "? ikke meldt</i>", "<i>/handel &lt;nr&gt; for detaljer</i>"]
     return "\n".join(lines)
+
+
+TRADES_PER_PAGE = 12
+
+
+def _trade_groups(rows: list[Signal]) -> list[list[Signal]]:
+    """Hovedhandel + påfyll (samme konto og strategi, i rekkefølge), regnet i minnet."""
+    rows = sorted(rows, key=lambda r: (r.account_id or "", r.strategy_id or "", guards.aware(r.exec_at), r.id))
+    groups: list[list[Signal]] = []
+    for r in rows:
+        add = (r.raw or {}).get("kind") == "add"
+        if add and groups and groups[-1][0].account_id == r.account_id and groups[-1][0].strategy_id == r.strategy_id:
+            groups[-1].append(r)
+        else:
+            groups.append([r])
+    return groups
+
+
+def _run_for(runs: list, sig: Signal):
+    """Kontoperioden handelen hører til: samme MT5-login, ellers siste periode som startet før handelen."""
+    mine = [r for r in runs if r.account_id == sig.account_id]
+    if sig.login:
+        hit = [r for r in mine if r.login == sig.login]
+        if hit:
+            return hit[-1]
+    before = [r for r in mine if guards.aware(r.started_at) <= guards.aware(sig.exec_at)]
+    return before[-1] if before else (mine[0] if mine else None)
+
+
+def all_trades_text(args: list[str]) -> str:
+    """/trades [konto|strategi] [side]: alle handler som noen gang er tatt, nyeste først, gruppert per konto."""
+    from app.models import AccountRun
+    reg = registry.get()
+    target, page = None, 1
+    for a in args:
+        if a.isdigit():
+            page = max(1, int(a))
+        elif a:
+            target = a.lower()
+    with SessionLocal() as s:
+        q = s.query(Signal).filter(Signal.exec_status == "FILLED", Signal.exec_at.isnot(None))
+        if target:
+            known = {r[0] for r in s.query(Signal.account_id).distinct()}
+            if reg.account(target) or target in known:
+                q = q.filter(Signal.account_id == target)
+            elif reg.strategy(target) or s.query(Signal.id).filter(Signal.strategy_id == target).first():
+                q = q.filter(Signal.strategy_id == target)
+            else:
+                return f"Fant ingen konto eller strategi «{html.escape(target)}»."
+        rows = q.all()
+        runs = s.query(AccountRun).order_by(AccountRun.id.asc()).all()
+        s.expunge_all()
+    groups = sorted(_trade_groups(rows), key=lambda g: (guards.aware(g[0].exec_at), g[0].id), reverse=True)
+    if not groups:
+        return "Ingen handler ennå."
+    seen: dict[str, int] = {}
+    ords: dict[int, int] = {}
+    for r in runs:
+        seen[r.kind] = seen.get(r.kind, 0) + 1
+        ords[r.id] = seen[r.kind]
+    pages = (len(groups) + TRADES_PER_PAGE - 1) // TRADES_PER_PAGE
+    page = min(page, pages)
+    closed = [g for g in groups if all(r.closed_at and r.close_profit is not None for r in g)]
+    total = sum(r.close_profit for g in closed for r in g)
+    wins = sum(1 for g in closed if sum(r.close_profit for r in g) > 0)
+    lines = ["📜 <b>ALLE HANDLER</b>" + (f" · {html.escape(target)}" if target else ""),
+             f"{_trades(len(groups))} · side {page}/{pages}"]
+    if closed:
+        lines.append(f"💵 <b>{_money(total, True)} $</b> · {wins / len(closed) * 100:.0f} % vunnet")
+    head = None
+    for g in groups[(page - 1) * TRADES_PER_PAGE:page * TRADES_PER_PAGE]:
+        m = g[0]
+        run = _run_for(runs, m)
+        acc = reg.account(m.account_id)
+        if run:
+            from app import lifecycle as lc
+            title = lc.kind_name(run.kind) + (f" {ords[run.id]}" if lc.is_ftmo(run.kind) else "")
+        else:
+            title = acc.name if acc else (m.account_id or "?")
+        login = m.login or (run.login if run else None)
+        h = f"🏦 <b>{html.escape(title)}</b>" + (f" · {html.escape(login)}" if login else "")
+        if h != head:
+            lines += ["", LINE, h]
+            head = h
+        strat = reg.strategy(m.strategy_id)
+        dot = "🟢" if (m.signal or "").upper() == "BUY" else "🔴"
+        lines += ["", f"<b>#{m.id}</b> · {dot} {html.escape((m.signal or '?').upper())} · "
+                      f"{html.escape(strat.name if strat else (m.strategy_id or '?'))}"]
+        lot = sum(r.exec_lot or 0 for r in g)
+        if any(r.closed_at is None for r in g):
+            lines += [f"🕒 {oslo(m.exec_at, '%d.%m.%y %H:%M')}", f"🟡 <b>Åpen</b> · {lot:g} lot"]
+            continue
+        p = sum(r.close_profit or 0 for r in g) if all(r.close_profit is not None for r in g) else None
+        code = guards.outcome_code(m.close_reason, m.close_profit if len(g) == 1 else p)
+        rm = f" · {p / m.exec_risk:+.2f} R" if p is not None and m.exec_risk else ""
+        res = f"<b>{_money(p, True)} $</b>{rm}" if p is not None else "<b>?</b>"
+        extra = (f" · ➕{len(g) - 1}" if len(g) > 1 else "") + (" · ✋" if any(r.manual_moves for r in g) else "")
+        lines += [f"🕒 {oslo(m.exec_at, '%d.%m.%y %H:%M')} → {oslo(g[-1].closed_at, '%H:%M')}",
+                  f"🎯 {code} · {res}{extra}"]
+    nav = []
+    if page < pages:
+        nav.append(f"/trades {(target + ' ') if target else ''}{page + 1} → eldre")
+    if page > 1:
+        nav.append(f"/trades {(target + ' ') if target else ''}{page - 1} → nyere")
+    lines += ["", LINE] + nav + ["<i>/handel &lt;nr&gt; for detaljer</i>"]
+    return "\n".join(lines)
+
+
+def _chunks(blocks: list[str], sep: str = f"\n\n{LINE}\n\n", limit: int = 3900) -> list[str]:
+    """Slå sammen blokker til så få meldinger som mulig under Telegram-grensen (4096 tegn)."""
+    out, cur = [], ""
+    for b in blocks:
+        b = b[:limit]
+        if cur and len(cur) + len(sep) + len(b) > limit:
+            out.append(cur)
+            cur = b
+        else:
+            cur = cur + sep + b if cur else b
+    if cur:
+        out.append(cur)
+    return out
 
 
 _FIX = {"mc": "MANUAL", "manuell": "MANUAL", "tp": "TP", "sl": "SL", "tsl": "SL", "ea": "EA", "so": "SO"}
@@ -893,8 +1038,12 @@ async def _handle_message(msg: dict) -> None:
     elif cmd == "/pnl":
         await _reply(chat_id, pnl_text(), True)
     elif cmd in ("/stats", "/statistikk"):
-        await _reply(chat_id, lifecycle.accounts_text(), True)
         await _reply(chat_id, stats_text(), True)
+    elif cmd in ("/accounts", "/alle_kontoer"):
+        for part in _chunks(lifecycle.all_accounts_blocks()):
+            await _reply(chat_id, part, True)
+    elif cmd in ("/trades", "/alle_handler"):
+        await _reply(chat_id, all_trades_text(parts[1:]), True)
     elif cmd in ("/konto", "/kontoer"):
         acc = registry.get().account(arg) if arg else None
         if acc:
