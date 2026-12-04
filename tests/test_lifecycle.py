@@ -91,7 +91,7 @@ def test_manual_close_all_with_add_gives_one_message_with_mc(setup):
     assert len(SENT) == 1
     m = SENT[0]
     assert "✋ TRADE LUKKET" in m and "<b>MC</b>" in m and "➕ Påfyll" in m and "+1 234.00 USD" in m
-    assert "🖥 MT5 1515466555" in m and "Hoved +900.00 · påfyll +334.00" in m
+    assert "🖥 MT5 · 1515466555" in m and "Hoved +900.00 · påfyll +334.00" in m
     assert "🏁 Siden start" in m
     txt = telegram_bot.trades_text()
     assert "<b>MC</b> · <b>+1 234 $</b>" in txt and "➕1" in txt
@@ -122,7 +122,7 @@ def test_add_event_and_notify_toggle(setup):
                                  "text": "+2.0R naadd: paafyll 2.50 lot, SL flyttet til entry 27307.0"})
     m = SENT[-1]
     assert "📈 RISIKOSTYRING" in m and "➕ Påfyll: 2.50 lot" in m and "SL flyttet til entry: 27307.0" in m
-    assert "🖥 MT5 62161676" in m
+    assert "🖥 MT5 · 62161676" in m
     assert telegram_bot.toggle_notify("handel") is False
     SENT.clear()
     c.post("/mt5/event", params={"key": "nyod-key", "strategy": "nyod",
@@ -172,3 +172,23 @@ def test_new_command_adopts_next_login(setup):
     assert run.kind == "ftmo_p1" and run.login == "1520012345" and run.status == "active"
     assert "FTMO Challenge · fase 1 1" in lifecycle.accounts_text()
     assert "FTMO-kontoer totalt: <b>2</b>" in lifecycle.accounts_text()
+    from app.db import set_setting
+    set_setting("login_override:ftmo1", "")   # ikke la neste test arve den nye kontoen
+
+
+def test_trade_before_start_date_counts_by_login_and_pnl_follows_mt5(setup):
+    c = setup
+    hb2(c, "x1r")
+    _opened(c, "E1", days_ago=6)          # åpnet før «start: 2026-12-01» i fila, men på samme MT5-konto
+    _closed(c, "E1", 750)
+    _opened(c, "E2")
+    _closed(c, "E2", 2054.6)
+    hb2(c, "x1r", balance=52804.6, equity=52804.6)
+    acc = registry.get().account("ftmo1")
+    run = lifecycle.current("ftmo1")
+    assert lifecycle._profit(acc, run)[1] == 2804.6
+    assert lifecycle.period_pnl(acc)[0] == 2804.6 and lifecycle.gap(acc, run) is None
+    with SessionLocal() as s:
+        assert {r.login for r in s.query(Signal).all()} == {"1515466555"}
+    hb2(c, "x1r", balance=52900, equity=52900)   # 95.40 $ i MT5 uten registrert handel
+    assert "⚠️ +95 $ i MT5 er ikke registrert" in lifecycle.summary_text(acc, lifecycle.current("ftmo1"))

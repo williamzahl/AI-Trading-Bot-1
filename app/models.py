@@ -53,6 +53,7 @@ class Signal(Base):
     mt5_symbol: Mapped[str | None] = mapped_column(String(32))
     magic: Mapped[int | None] = mapped_column(Integer)
     exec_risk: Mapped[float | None] = mapped_column(Float)  # risiko i USD (planlagt, saa faktisk)
+    login: Mapped[str | None] = mapped_column(String(32), index=True)  # MT5-kontoen handelen ble tatt paa
 
     def to_dict(self) -> dict:
         return {

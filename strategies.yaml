@@ -57,6 +57,7 @@ accounts:
     name: Pepperstone 1
     ea_key_env: EA_KEY_KONTO2        # lag en ny tilfeldig noekkel i Render, lim samme inn i NYSE-OD-EA-en
     login: "62161676"
+    initial_balance: 50000           # startbalanse (P/L per konto = balanse − dette)
     program: pepperstone
     day_tz: Europe/Oslo
     max_open_positions: 2            # NYSE-OD kan legge til en halv posisjon ved +2R
@@ -67,6 +68,7 @@ accounts:
     name: Pepperstone 2
     ea_key_env: EA_KEY_KONTO3        # ny tilfeldig noekkel i Render, lim samme inn i X1R-EA-en paa kontoen
     login: "62161681"                # PepperstoneUK-Demo
+    initial_balance: 50000           # startbalanse (P/L per konto = balanse − dette)
     program: pepperstone
     day_tz: Europe/Oslo
     max_open_positions: 1            # bare SMT-X1R paa denne kontoen
@@ -76,6 +78,7 @@ accounts:
     name: Pepperstone 3
     ea_key_env: EA_KEY_KONTO4        # ny tilfeldig noekkel i Render, lim samme inn i X1R-EA-en paa kontoen
     login: "62161682"                # PepperstoneUK-Demo («Strategi 4»)
+    initial_balance: 50000           # startbalanse (P/L per konto = balanse − dette)
     program: pepperstone
     day_tz: Europe/Oslo
     max_open_positions: 1            # bare SMT-X1R A/B/C paa denne kontoen

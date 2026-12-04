@@ -30,6 +30,7 @@ async def lifespan(_: FastAPI):
     init_db()
     from app import lifecycle
     lifecycle.apply_overrides()  # /new: ny konto satt fra Telegram
+    lifecycle.repair_runs()
     log.info("Database klar. IP-allowlist=%s", config.TV_IP_ALLOWLIST)
     try:
         await telegram_bot.setup_webhook()
