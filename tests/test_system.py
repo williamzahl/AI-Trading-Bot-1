@@ -1018,3 +1018,32 @@ def test_two_processes_one_offline_and_one_online_per_account(setup, monkeypatch
     on = [m for m in SENT if "ONLINE" in m]
     assert len(on) == 3, on
     assert sum("FTMO 50k" in m for m in on) == 1
+
+
+def test_no_false_offline_right_after_online_from_startup_message(setup, monkeypatch):
+    """Begge EA-ene fjernes fra chartet og legges på igjen. Mens samlet ONLINE sendes (Telegram-køen venter),
+    kjører EA-vakta en runde: den skal ikke melde OFFLINE med gammel «sist sett» for EA-en som nettopp startet."""
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    c = setup
+    hb2(c, "x1r", ver="3.54"); hb2(c, "nyod2", ver="4.32")
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "1"})
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "1"})
+    with SessionLocal() as s:  # fjernet for 2,5 min siden
+        for e in ("x1r", "nyod2"):
+            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(seconds=150)
+        s.commit()
+    hb2(c, "x1r", ver="3.54")  # SMT-EMA-1 tilbake først (venter på NY-OD-2 i samlet ONLINE)
+
+    async def watch_while_sending(method, **payload):
+        res = await fake_call(method, **payload)
+        if "ONLINE" in payload.get("text", ""):
+            await ea_bridge.check_eas()  # vakta slipper til mens ONLINE sendes
+        return res
+    monkeypatch.setattr(telegram_bot, "call", watch_while_sending)
+    SENT.clear()
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2",
+                                 "text": "NY-OD v4.32 startet paa konto 1515466555. Modus CHALLENGE, risiko 1.00 %."})
+    asyncio.run(ea_bridge.check_eas())
+    assert any("🟢 ONLINE" in m for m in SENT), SENT
+    assert not any("OFFLINE" in m for m in SENT), SENT
