@@ -164,6 +164,10 @@ def test_pause_resume_via_telegram(setup):
     tg("/resume x1r")
     c.post("/webhook/tradingview", json=x1r())
     assert poll(c).text.startswith("id=")
+    for cmd in ("/stats", "/accounts", "/trades", "/trades ftmo1 2"):
+        n = len(SENT)
+        tg(cmd)
+        assert len(SENT) == n + 1, cmd   # /stats: bare én melding
     for cmd in ("/status", "/status ftmo1", "/pnl", "/strategier", "/siste", "/siste x1r", "/hjelp"):
         n = len(SENT)
         tg(cmd)
@@ -638,14 +642,20 @@ def test_manual_sl_tp_move_and_manual_close_and_stats(setup):
     m = SENT[-1]
     assert "✋ TRADE LUKKET" in m and "Lukket manuelt ✋" in m and "flyttet manuelt: 2 ganger" in m
     txt = telegram_bot.stats_text()
-    assert "1 trade · 100 % vunnet" in txt and "1 MC" in txt and "✋ Grep inn: 1 handel" in txt
+    assert "1 trade · 100 % vunnet" in txt and "1 MC" in txt and "✋ Grep inn: 1 · +250 $" in txt
     assert "Ingen lukkede handler ennå" in txt   # NYSE-OD
-    assert "<b>1️⃣ SMT-EMA-1</b>\n<b>[FTMO 50k]</b>" in txt and "\n   📅 fra " in txt
+    assert "1️⃣ <b>SMT-EMA-1</b>\n<i>FTMO 50k</i>\n\n📈 " in txt and "\n📅 Fra " in txt
+    assert len(txt) < 4000 and "/accounts" in txt and "/trades" in txt
+    trades = telegram_bot.all_trades_text([])
+    assert "📜 <b>ALLE HANDLER</b>" in trades and "<b>#" in trades and "🎯 MC · <b>+250 $</b> · +1.00 R · ✋" in trades
+    assert "Fant ingen" in telegram_bot.all_trades_text(["finnesikke"])
+    assert "#" in telegram_bot.all_trades_text(["x1r", "9"])   # for høy side: siste side
     # /nullstill: handler foer reset telles ikke i /stats
     from app import guards, registry
     guards.reset_account(registry.get().account("ftmo1"))
     txt = telegram_bot.stats_text()
-    assert "<b>1️⃣ SMT-EMA-1</b>\n<b>[FTMO 50k]</b>\n   <i>Ingen lukkede handler ennå</i>" in txt
+    assert "⏳ <b>Ingen lukkede handler ennå</b>\n• SMT-EMA-1 · <i>FTMO 50k</i>" in txt
+    assert "ALLE HANDLER" in telegram_bot.all_trades_text([])   # /trades viser alt, også før reset
 
 
 def test_pnl_respects_reset_even_without_account_id(setup):
