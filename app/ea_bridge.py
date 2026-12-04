@@ -382,12 +382,15 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
     await _tell(_status_msg(acc, strat, False, lines), kind="ea")
 
 
+WATCHDOG_STARTUP_GRACE = 60  # sek etter oppstart av Render før EA-vakta starter
+
+
 async def ea_watchdog_loop() -> None:
     """Varsle hvis en EA slutter å sende i mer enn EA_DOWN_ALERT_SECONDS (hver EA for seg)."""
     import asyncio
     # Etter en deploy/omstart av Render: gi EA-ene 60 s til å melde seg før noe regnes som OFFLINE
     # (ellers ville hver deploy gitt falske OFFLINE-varsler med 30 s-grensen)
-    await asyncio.sleep(60)
+    await asyncio.sleep(WATCHDOG_STARTUP_GRACE)
     while True:
         try:
             await check_eas()
