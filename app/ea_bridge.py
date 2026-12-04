@@ -247,7 +247,11 @@ async def _check_login(acc: Account, strat, login: str) -> bool:
     eid = _eid(acc, strat)
     now = guards.now_utc().timestamp()
     prev = off_account(eid)
-    first = prev[1] if prev and prev[0] == login and now - prev[1] < 300 else now
+    try:
+        old_first = float(get_setting(f"offacct_first:{eid}") or 0)
+    except ValueError:
+        old_first = 0.0
+    first = (old_first or prev[1]) if prev and prev[0] == login and now - prev[1] < 300 else now
     set_setting(f"offacct:{eid}", f"{login[:32]}|{now:.3f}")
     set_setting(f"offacct_first:{eid}", str(int(first)))
     if login == "0" and now - first < NO_LOGIN_GRACE:
@@ -444,14 +448,14 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
     await _tell(_status_msg(acc, strat, False, lines), kind="ea")
 
 
-WATCHDOG_STARTUP_GRACE = 60  # sek etter oppstart av Render før EA-vakta starter
+WATCHDOG_STARTUP_GRACE = 15  # sek etter oppstart av Render før EA-vakta starter
 
 
 async def ea_watchdog_loop() -> None:
     """Varsle hvis en EA slutter å sende i mer enn EA_DOWN_ALERT_SECONDS (hver EA for seg)."""
     import asyncio
-    # Etter en deploy/omstart av Render: gi EA-ene 60 s til å melde seg før noe regnes som OFFLINE
-    # (ellers ville hver deploy gitt falske OFFLINE-varsler med 30 s-grensen)
+    # Etter en deploy/omstart av Render: gi EA-ene 15 s til å melde seg før noe regnes som OFFLINE.
+    # Den gamle instansen tar imot heartbeats helt til den nye er live, så kort pause holder.
     await asyncio.sleep(WATCHDOG_STARTUP_GRACE)
     while True:
         try:
@@ -496,8 +500,15 @@ async def check_eas() -> None:
         if True:
             _mark_down(st.id, guards.aware(st.last_seen).timestamp())
             off = off_account(st.id)
-            if off and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS:
+            try:
+                off_first = float(get_setting(f"offacct_first:{st.id}") or 0)
+            except ValueError:
+                off_first = 0.0
+            seen_ts = guards.aware(st.last_seen).timestamp()
+            if (off and guards.now_utc().timestamp() - off[1] < config.EA_DOWN_ALERT_SECONDS
+                    and off_first - seen_ts < config.EA_DOWN_ALERT_SECONDS):
                 continue  # EA-en lever, men paa feil/ingen konto: det er alt varslet
+            # (var EA-en stille foer den dukket opp uten konto, f.eks. MT5 som starter igjen: meld OFFLINE)
             down.setdefault(acc.id, []).append((strat, age))
     for acc_id, items in list(down.items()):
         # Ta med søsken-EA-er som også er stille (de faller ut i neste runde ellers: to meldinger)

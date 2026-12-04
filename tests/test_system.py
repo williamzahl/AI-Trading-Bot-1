@@ -555,6 +555,9 @@ def test_account_switch_gives_one_clear_message(setup):
         for e in ("x1r", "nyod2"):
             s.get(EAState, e).last_seen = guards.now_utc() - timedelta(minutes=10)
         s.commit()
+    from app.db import set_setting
+    for e in ("x1r", "nyod2"):  # byttet konto rett etter siste kontakt
+        set_setting(f"offacct_first:{e}", str(int((guards.now_utc() - timedelta(minutes=10)).timestamp())))
     hb2(c, "x1r", login="1515452918"); hb2(c, "nyod2", login="1515452918")
     asyncio.run(ea_bridge.check_eas())
     assert len(SENT) == 1
@@ -875,3 +878,23 @@ def test_mt5_closed_gives_one_offline_and_one_online_for_two_eas(setup):
     asyncio.run(ea_bridge.flush_online(force=True))
     on = [m for m in SENT if "ONLINE" in m]
     assert len(on) == 1 and "Ikke tilbake ennå: NY-OD-2" in on[0]
+
+
+def test_offline_sent_even_if_mt5_restarts_without_login_first(setup):
+    """MT5 krasjer, og starter igjen uten innlogget konto før vakta rekker en runde: OFFLINE skal likevel komme."""
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    from app.db import set_setting
+    c = setup
+    hb2(c, "x1r")
+    with SessionLocal() as s:
+        st = s.query(EAState).first()
+        st.last_seen = guards.now_utc() - timedelta(minutes=2)
+        eid = st.id
+        s.commit()
+    now = guards.now_utc().timestamp()
+    set_setting(f"offacct:{eid}", f"0|{now:.3f}")
+    set_setting(f"offacct_first:{eid}", str(int(now)))
+    SENT.clear()
+    asyncio.run(ea_bridge.check_eas())
+    assert any("🔴 OFFLINE" in m for m in SENT)
