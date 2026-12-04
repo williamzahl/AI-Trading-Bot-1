@@ -393,20 +393,23 @@ def overview_text(accounts: list) -> str:
     lines = ["📊 <b>OVERSIKT I DAG</b>", ""]
     total = 0.0
     for n, acc in enumerate(accounts, 1):
-        lines.append(f"{_num(n)} 🏦 <b>{html.escape(acc.name)}</b>")
+        lines.append(f"{_num(n)} 🏦 <b>{html.escape(acc.name)}{html.escape(lifecycle.short_name(acc))}</b>")
         st = guards.get_state(acc.id)
         login = (st.login if st and st.login else None) or acc.login
         if login:
-            lines.append(f"   🖥 MT5 · {html.escape(login)}")
+            lines.append(f"   MT5 · {html.escape(login)}")
         pp = lifecycle.period_pnl(acc)
         if pp:
-            lines.append(f"   💵 Totalt siden {pp[1]}: <b>{_money(pp[0], True)} $</b>")
+            lines.append(f"   💵 Siden {pp[1]}: <b>{_money(pp[0], True)} $</b>")
+        lines.append("")
         for strat in registry.get().strategies_for(acc.id):
             trades, losses, pnl = guards.strategy_counts(strat, acc)
             total += pnl or 0
             lines += [f"   {_light(strat, acc)} {html.escape(strat.name)}: {_trades(trades)}"
                       + _losses(strat, trades, losses),
-                      f"         I dag: <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
+                      f"      I dag: <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
+        if lines[-1] == "":
+            lines.pop()
         lines.append("")
     for num, name in _empty_slots(len(accounts) + 1):
         lines.append(f"{num} <i>{html.escape(name)} · ikke satt opp ennå</i>" if name

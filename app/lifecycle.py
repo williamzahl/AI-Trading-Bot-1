@@ -89,6 +89,15 @@ def run_name(run: AccountRun) -> str:
     return f"{name} {ordinal(run)}" if is_ftmo(run.kind) else name
 
 
+SHORT = {"ftmo_trial": "Free Trial", "ftmo_p1": "Challenge", "ftmo_p2": "Verification", "ftmo_funded": "Funded"}
+
+
+def short_name(acc: Account) -> str:
+    """« Free Trial 1» / « Challenge 2» bak kontonavnet i /status (tomt for Pepperstone)."""
+    run = current(acc.id)
+    return f" {SHORT[run.kind]} · {ordinal(run)}" if run and run.kind in SHORT else ""
+
+
 def current(acc_id: str) -> AccountRun | None:
     with SessionLocal() as s:
         return s.query(AccountRun).filter(AccountRun.account_id == acc_id).order_by(AccountRun.id.desc()).first()
@@ -412,8 +421,7 @@ def block_reason(acc: Account) -> str | None:
     if st and st.login and run.login and st.login != run.login:
         return None  # ny konto: ny periode starter ved neste kontakt
     word = {"passed": "bestått", "failed": "strøket", "ended": "avsluttet"}[run.status]
-    nxt = {"ftmo_trial": "p1", "ftmo_p1": "p2", "ftmo_p2": "funded"}.get(run.kind, "p1")
-    return f"{run_name(run)} er {word} (ny periode: /fase {acc.id} {nxt})"
+    return f"{run_name(run)} er {word} (ny konto: /new ftmoFT, ftmoCP1 eller ftmoCP2)"
 
 
 # ---------------- Telegram-tekst ----------------
@@ -465,8 +473,7 @@ def summary_text(acc: Account, run: AccountRun, headline: bool = False, disabled
         if n["unknown"]:
             lines.append(f"❔ {n['unknown']} handel{'er' if n['unknown'] != 1 else ''} uten meldt resultat (/rett)")
     if run.status != "active" and is_ftmo(run.kind):
-        nxt = {"ftmo_trial": "p1", "ftmo_p1": "p2", "ftmo_p2": "funded"}.get(run.kind, "p1")
-        lines += ["", f"👉 Ny konto: sett ny login i strategies.yaml, eller /fase {acc.id} {nxt}"]
+        lines += ["", "👉 Ny konto: /new ftmoFT, /new ftmoCP1 eller /new ftmoCP2, og logg MT5 inn på den"]
     return "\n".join(lines)
 
 
