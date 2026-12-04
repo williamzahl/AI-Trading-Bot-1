@@ -94,9 +94,36 @@ def current(acc_id: str) -> AccountRun | None:
         return s.query(AccountRun).filter(AccountRun.account_id == acc_id).order_by(AccountRun.id.desc()).first()
 
 
+def _first_start(s, acc: Account) -> datetime:
+    """Start for kontoens første periode: tidligste av start i fila, da login sist ble byttet, og første handel.
+    (En handel åpnet kvelden før «start»-datoen hører også til kontoen.)"""
+    cands = [d for d in (_start_of(acc), guards.count_from(acc)) if d]
+    first = s.query(Signal.exec_at).filter(Signal.account_id == acc.id, Signal.exec_status == "FILLED",
+                                           Signal.exec_at.isnot(None)).order_by(Signal.exec_at.asc()).first()
+    if not cands and first:
+        cands.append(guards.aware(first[0]))
+    return min(guards.aware(c) for c in cands) if cands else guards.now_utc()
+
+
+def repair_runs() -> None:
+    """Ved oppstart: rett første periode per konto (start og startbalanse fra fila)."""
+    reg = registry.get()
+    with SessionLocal() as s:
+        for acc in reg.accounts.values():
+            run = s.query(AccountRun).filter(AccountRun.account_id == acc.id).order_by(AccountRun.id.asc()).first()
+            if not run:
+                continue
+            start = _first_start(s, acc)
+            if start < guards.aware(run.started_at):
+                run.started_at = start
+            if acc.initial_balance and s.query(AccountRun).filter(AccountRun.account_id == acc.id).count() == 1:
+                run.initial_balance = acc.initial_balance
+        s.commit()
+
+
 def _new_run(s, acc: Account, login: str | None, kind: str | None = None, balance: float | None = None) -> AccountRun:
     first = s.query(AccountRun).filter(AccountRun.account_id == acc.id).count() == 0
-    start = (_start_of(acc) if first else None) or guards.now_utc()
+    start = _first_start(s, acc) if first else guards.now_utc()
     run = AccountRun(account_id=acc.id, login=login, kind=kind or default_kind(acc), status="active",
                      started_at=start, initial_balance=acc.initial_balance or balance, last_balance=balance)
     s.add(run)
@@ -122,11 +149,13 @@ def ensure(acc: Account) -> AccountRun | None:
 # ---------------- tall for perioden ----------------
 
 def _trades(acc: Account, run: AccountRun) -> list[Signal]:
+    """Handlene i perioden: merket med periodens MT5-login, ellers (eldre handler uten login) etter tid."""
+    from sqlalchemy import and_, or_
     with SessionLocal() as s:
-        q = s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_status == "FILLED",
-                                   Signal.exec_at >= run.started_at)
-        if run.ended_at:
-            q = q.filter(Signal.exec_at <= run.ended_at)
+        window = and_(Signal.login.is_(None), Signal.exec_at >= run.started_at,
+                      *([Signal.exec_at <= run.ended_at] if run.ended_at else []))
+        mine = or_(Signal.login == run.login, window) if run.login else window
+        q = s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_status == "FILLED", mine)
         rows = q.order_by(Signal.exec_at.asc()).all()
         s.expunge_all()
     return rows
@@ -234,12 +263,26 @@ def _profit(acc: Account, run: AccountRun) -> tuple[float | None, float | None]:
 
 
 def period_pnl(acc: Account) -> tuple[float, str] | None:
-    """(realisert P/L, startdato) for kontoens aktive periode (siden /new eller ny login)."""
+    """(P/L, startdato) for kontoens aktive periode. MT5-balansen er fasit: balanse − startbalanse."""
     run = current(acc.id)
     if not run:
         return None
-    _, p = _profit(acc, run)
+    st = guards.get_state(acc.id)
+    init, p = _profit(acc, run)
+    if init and st and st.balance is not None and run.status == "active" and (not run.login or st.login == run.login):
+        p = st.balance - init
     return (p, _date(run.started_at, acc)) if p is not None else None
+
+
+def gap(acc: Account, run: AccountRun) -> float | None:
+    """MT5-resultat minus summen av registrerte handler (når kontoen er flat). ≠ 0: en handel mangler."""
+    st = guards.get_state(acc.id)
+    init, p = _profit(acc, run)
+    if not init or p is None or not st or st.balance is None or (st.open_positions or 0) or \
+            (run.login and st.login != run.login):
+        return None
+    d = (st.balance - init) - p
+    return d if abs(d) >= 1 else None
 
 
 def progress_line(acc: Account) -> str:
@@ -411,6 +454,9 @@ def summary_text(acc: Account, run: AccountRun, headline: bool = False, disabled
             lines.append(f"Snitt tap: {_usd(n['avg_loss'], True)} $")
         if n["per_day"]:
             lines.append(f"Beste dag: {_usd(n['best_day'], True)} $ · verste: {_usd(min(n['per_day'].values()), True)} $")
+        g = gap(acc, run)
+        if g:
+            lines.append(f"⚠️ {_usd(g, True)} $ i MT5 er ikke registrert som handel (swap/gebyr eller manglende handel)")
         if n["unknown"]:
             lines.append(f"❔ {n['unknown']} handel{'er' if n['unknown'] != 1 else ''} uten meldt resultat (/rett)")
     if run.status != "active" and is_ftmo(run.kind):

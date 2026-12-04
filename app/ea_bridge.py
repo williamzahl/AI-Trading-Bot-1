@@ -626,6 +626,7 @@ async def record_result(acc: Account, sig_id: int, ok: bool, ticket: str, price:
         t = tag(strat, acc)
         if ok:
             sig.exec_status = "FILLED"
+            sig.login = _login_now(acc)
             sig.exec_order_id = ticket[:64] or None
             sig.exec_price, sig.exec_sl, sig.exec_tp = _f(price), _f(sl), _f(tp)
             sig.exec_lot = _f(lot)
@@ -656,11 +657,17 @@ REASONS = {"TP": "Take profit 🎯", "SL": "Stop loss 🛑", "MANUAL": "Lukket m
            "EA": "Lukket av EA", "SO": "Stop out (margin)", "OTHER": "Lukket"}
 
 
+def _login_now(acc: Account) -> str | None:
+    """MT5-kontoen EA-en er logget inn på nå (lagres på hver handel, så hver FTMO-konto får sine handler)."""
+    st = guards.get_state(acc.id)
+    return (st.login if st and st.login else None) or acc.login
+
+
 def mt5_line(acc: Account) -> str:
     """«🖥 MT5 1515466555» (kontonummeret i MT5), tomt hvis login mangler."""
     st = guards.get_state(acc.id)
     login = (st.login if st and st.login else None) or acc.login
-    return f"🖥 MT5 {_e(login)}" if login else ""
+    return f"🖥 MT5 · {_e(login)}" if login else ""
 
 
 def _is_add_sig(sig: Signal) -> bool:
@@ -989,7 +996,8 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
                      decided_at=now, raw=dict(extra, source="ea", strategy=strat.id, symbol=symbol),
                      exec_status="FILLED", exec_order_id=position[:64], exec_at=now, exec_price=_f(price),
                      exec_sl=_f(sl), exec_tp=_f(tp), exec_lot=_f(lot), exec_risk=_f(risk),
-                     strategy_id=strat.id, account_id=acc.id, event="entry", mt5_symbol=symbol, magic=strat.magic)
+                     strategy_id=strat.id, account_id=acc.id, event="entry", mt5_symbol=symbol, magic=strat.magic,
+                     login=_login_now(acc))
         s.add(sig)
         s.commit()
         sig_id = sig.id
