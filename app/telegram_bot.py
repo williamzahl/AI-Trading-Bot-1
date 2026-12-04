@@ -651,7 +651,7 @@ def trades_text(target: str | None = None, limit: int = 15) -> str:
     return "\n".join(lines)
 
 
-TRADES_PER_PAGE = 12
+TRADES_PER_PAGE = 3
 
 
 def _trade_groups(rows: list[Signal]) -> list[list[Signal]]:
@@ -723,13 +723,16 @@ def all_trades_text(args: list[str]) -> str:
         m = g[0]
         run = _run_for(runs, m)
         acc = reg.account(m.account_id)
-        if run:
-            from app import lifecycle as lc
-            title = lc.kind_name(run.kind) + (f" {ords[run.id]}" if lc.is_ftmo(run.kind) else "")
+        from app import lifecycle as lc
+        if run and lc.is_ftmo(run.kind):
+            title = lc.kind_name(run.kind) + f" {ords[run.id]}"
         else:
             title = acc.name if acc else (m.account_id or "?")
         login = m.login or (run.login if run else None)
-        h = f"🏦 <b>{html.escape(title)}</b>" + (f" · {html.escape(login)}" if login else "")
+        ids = list(reg.accounts)
+        n = ids.index(m.account_id) + 1 if m.account_id in ids else 0
+        num = f"{NUM[n - 1]} " if 0 < n <= len(NUM) else ""
+        h = f"{num}🏦 <b>{html.escape(title)}</b>" + (f" · {html.escape(login)}" if login else "")
         if h != head:
             lines += ["", LINE, h]
             head = h
