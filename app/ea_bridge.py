@@ -984,8 +984,8 @@ async def _send_close(acc: Account, strat, sig_id: int) -> None:
         trades, losses, pnl = guards.strategy_counts(strat, acc)
         outs = guards.strategy_outcomes(strat, acc)
         o = " / ".join(f"{n} {k}" for k, n in outs.items())
-        lines.append(f"📊 I dag: {trades} trade{'s' if trades != 1 else ''}{', ' + o if o else ''} | "
-                     f"<b>{telegram_bot._money(pnl, True)} $</b>")
+        lines += telegram_bot.fit_line(f"📊 I dag: {trades} trade{'s' if trades != 1 else ''} · "
+                                       f"<b>{telegram_bot._money(pnl, True)} $</b>", o, indent="      ")
         if strat.max_losses_per_day and p < 0 and losses >= strat.max_losses_per_day:
             lines += ["", f"🛑 Maks tap nådd: {losses} av {strat.max_losses_per_day} i dag",
                       f"⛔ {_e(strat.name)} tar ingen flere handler i dag"]

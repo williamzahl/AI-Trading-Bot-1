@@ -351,7 +351,7 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
         lines += [""] + risk + [""]
     trades, losses, pnl = guards.strategy_counts(strat, acc)
     lines += ["   I dag: " + _trades(trades) + _losses(strat, trades, losses, always=True),
-              f"   <b>{_money(pnl, True)} $</b>" + _outcomes(strat, acc)]
+              *fit_line(f"   <b>{_money(pnl, True)} $</b>", _outcome_text(strat, acc))]
     return lines
 
 
@@ -382,6 +382,30 @@ def _losses(strat: registry.Strategy, trades: int, losses: int, always: bool = F
     if trades or losses or (always and cap):
         return f" · {losses}/{cap} tap" if cap else f" · {losses} tap"
     return ""
+
+
+PHONE_WIDTH = 30  # omtrent så mange tegn som får plass på én linje i Telegram på mobil
+
+
+def _visible_len(text: str) -> int:
+    """Lengden slik den vises: uten HTML-tagger, emoji teller som to tegn."""
+    import re
+    plain = html.unescape(re.sub(r"<[^>]+>", "", text))
+    return sum(2 if ord(ch) > 0x2000 else 1 for ch in plain)
+
+
+def fit_line(head: str, tail: str, indent: str = "   ", sep: str = " · ") -> list[str]:
+    """«head · tail» på én linje hvis det får plass på mobil, ellers tail på egen linje under."""
+    if not tail:
+        return [head]
+    one = head + sep + tail
+    return [one] if _visible_len(one) <= PHONE_WIDTH else [head, indent + tail]
+
+
+def _outcome_text(strat: registry.Strategy, acc: registry.Account) -> str:
+    """«<i>1 SL / 1 TP / 1 tSL</i>», tomt hvis ingen handel er lukket i dag."""
+    out = guards.strategy_outcomes(strat, acc)
+    return f"<i>{' / '.join(f'{n} {k}' for k, n in out.items())}</i>" if out else ""
 
 
 def _outcomes(strat: registry.Strategy, acc: registry.Account) -> str:
