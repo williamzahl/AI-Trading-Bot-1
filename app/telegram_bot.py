@@ -405,8 +405,14 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
                   f"📂 Åpne posisjoner: {st.open_positions or 0}"]
     lines.append("")
     if lv.day_pnl is not None:
-        pct = f" ({lv.day_pnl / lv.initial * 100:+.2f} %)" if lv.initial else ""
-        lines.append(f"Konto i dag: <b>{_money(lv.day_pnl, True)} $</b>{pct}")
+        # Lukkede handler (balanse) og åpen posisjon (equity − balanse) hver for seg, så tallet
+        # stemmer med strategiens «I dag» under
+        real = st.balance - lv.day_start if st.balance is not None and lv.day_start is not None else lv.day_pnl
+        pct = f" ({real / lv.initial * 100:+.2f} %)" if lv.initial else ""
+        lines.append(f"Konto i dag: <b>{_money(real, True)} $</b>{pct}")
+        floating = lv.day_pnl - real
+        if (st.open_positions or 0) and abs(floating) >= 0.5:
+            lines.append(f"Åpen posisjon nå: {_money(floating, True)} $")
     g = acc.guards
     if g.daily_loss_pct is not None or g.max_loss_pct is not None:
         lines.append("")

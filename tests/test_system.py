@@ -1057,3 +1057,31 @@ def test_no_false_offline_right_after_online_from_startup_message(setup, monkeyp
     asyncio.run(ea_bridge.check_eas())
     assert any("🟢 ONLINE" in m for m in SENT), SENT
     assert not any("OFFLINE" in m for m in SENT), SENT
+
+
+def test_render_blocks_ea_after_max_losses_and_flags_trade(setup):
+    """3 tap i dag: heartbeat svarer block= (EA-en følger den), og en handel som likevel tas merkes."""
+    c = setup
+    kw = dict(key="x1r3-key", login="62161681")
+    assert hb2(c, "x1r3", **kw).text == "NONE"
+    for i in range(3):
+        c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "SELL",
+                                      "position": str(300 + i), "price": 27000, "sl": 27050, "tp": 26850,
+                                      "lot": 1, "risk": 250})
+        c.post("/mt5/closed", params={"key": "x1r3-key", "id": "", "position": str(300 + i), "price": 27050,
+                                      "profit": "-50", "reason": "MANUAL" if i == 2 else "SL"})
+    r = hb2(c, "x1r3", **kw)
+    assert r.text == "block=3 tap i dag (maks 3)"
+    c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "SELL",
+                                  "position": "399", "price": 27000, "sl": 27050, "tp": 26850, "lot": 1, "risk": 250})
+    assert "Tatt selv om grensen var nådd" in SENT[-1] and "3 tap i dag (maks 3)" in SENT[-1]
+
+
+def test_status_splits_closed_and_open_pnl(setup):
+    c = setup
+    from app import guards, registry
+    hb2(c, "x1r3", key="x1r3-key", login="62161681", balance=50000, equity=50000)
+    guards.reset_account(registry.get().account("konto3"))
+    hb2(c, "x1r3", key="x1r3-key", login="62161681", balance=50433, equity=50423, pos=1)
+    txt = telegram_bot.status_text("konto3")
+    assert "Konto i dag: <b>+433 $</b>" in txt and "Åpen posisjon nå: -10 $" in txt
