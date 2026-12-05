@@ -527,6 +527,16 @@ async def ea_watchdog_loop() -> None:
         await asyncio.sleep(5)
 
 
+def _nyod_quiet(strat, age: float) -> bool:
+    """NY-OD (NY_OD.mq5) sender ingenting kl. 09:29–09:33 NY-tid, så ordren ved åpningen ikke forsinkes
+    av nettverk. Det er ikke OFFLINE: vent til 09:35 NY (og maks 7 min stillhet) før vakta reagerer."""
+    if not strat or not strat.id.startswith("nyod"):
+        return False
+    ny = datetime.now(ZoneInfo("America/New_York"))
+    m = ny.hour * 60 + ny.minute
+    return 569 <= m < 575 and age < 420
+
+
 _ME = (f"{__import__('os').getenv('RENDER_SERVICE_NAME', '')}:" if __import__('os').getenv('RENDER_SERVICE_NAME') else "") + \
     f"{__import__('os').getpid()}-{__import__('uuid').uuid4().hex[:6]}"
 
@@ -576,6 +586,8 @@ async def check_eas() -> None:
         age = (guards.now_utc() - guards.aware(st.last_seen)).total_seconds() if st.last_seen else None
         if age is None or age < config.EA_DOWN_ALERT_SECONDS:
             continue
+        if _nyod_quiet(strat, age):
+            continue  # NY-OD er stille med vilje rundt NY-åpningen
         if get_setting(f"ea_down:{st.id}") == "1":
             # Fortsatt borte etter 10 min: én påminnelse (MT5 kan ha startet uten EA-en på chartet)
             if age >= 600 and get_setting(f"ea_remind:{st.id}") != "1":
