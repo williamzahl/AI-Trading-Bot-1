@@ -527,12 +527,15 @@ async def ea_watchdog_loop() -> None:
         await asyncio.sleep(5)
 
 
-_ME = f"{__import__('os').getpid()}-{__import__('uuid').uuid4().hex[:6]}"
+_ME = (f"{__import__('os').getenv('RENDER_SERVICE_NAME', '')}:" if __import__('os').getenv('RENDER_SERVICE_NAME') else "") + \
+    f"{__import__('os').getpid()}-{__import__('uuid').uuid4().hex[:6]}"
 
 
 def _hold_lease() -> bool:
     """Bare én EA-vakt om gangen. Kjører Render flere prosesser/instanser (f.eks. under deploy eller med
     flere workers), ville to vakter ellers sette «borte»-merker for hverandre og varsler forsvinne."""
+    if not (telegram_bot.enabled() and telegram_bot.owner_chat_id()):
+        return False  # denne prosessen/tjenesten kan ikke sende til Telegram: la en som kan, ta vakta
     now = guards.now_utc().timestamp()
     cur = get_setting("vakt_lease")
     owner, _, ts = (cur or "").partition("|")
@@ -647,7 +650,8 @@ async def check_eas() -> None:
             set_setting(f"offline_told:{acc_id}", "")
             continue
         vlog(f"{acc_id}: OFFLINE sendt ({', '.join(x.id if x else acc_id for x, _ in items)})"
-             + (" [varsler av i /varsler]" if res is None else ""))
+             + ((" [EA-varsler av i /varsler]" if not telegram_bot.wants("ea") else " [IKKE SENDT: mangler Telegram]")
+               if res is None else ""))
         # Først etter at meldingen er sendt: marker EA-ene som borte. Stopper Render midt i
         # (deploy), er ingenting markert, og den nye instansen sender OFFLINE i stedet.
         for x, a in items:
