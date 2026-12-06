@@ -189,6 +189,8 @@ def test_trade_before_start_date_counts_by_login_and_pnl_follows_mt5(setup):
     run = lifecycle.current("ftmo1")
     assert round(lifecycle._profit(acc, run)[1], 2) == 2804.6
     assert round(lifecycle.period_pnl(acc)[0], 2) == 2804.6 and lifecycle.gap(acc, run) is None
+    blk = "\n".join(lifecycle.all_accounts_blocks())
+    assert "🔝 Topp +2 805 $" in blk and "📉 Maks dagstap 0 $ · maks DD" in blk
     with SessionLocal() as s:
         assert {r.login for r in s.query(Signal).all()} == {"1515466555"}
     hb2(c, "x1r", balance=52900, equity=52900)   # 95.40 $ i MT5 uten registrert handel
