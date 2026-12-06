@@ -33,8 +33,6 @@ services:
         sync: false
       - key: EA_KEY_KONTO4
         sync: false
-      - key: EA_KEY_FTMO2
-        sync: false
       - key: DAILY_SUMMARY_TIME
         value: "23:00"
       # Fundamental Intelligence (/intel): nyheter, kalender og bias for NAS100/US500
