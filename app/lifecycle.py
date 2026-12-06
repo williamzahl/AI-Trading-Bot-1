@@ -177,6 +177,15 @@ def _day(dt: datetime, acc: Account) -> str:
     return guards.aware(dt).astimezone(acc.tz).strftime("%Y-%m-%d")
 
 
+def _peak(profits) -> float:
+    """Høyeste gevinst underveis (sum av lukkede handler), minst 0."""
+    t = best = 0.0
+    for x in profits:
+        t += x
+        best = max(best, t)
+    return best
+
+
 def numbers(acc: Account, run: AccountRun) -> dict:
     """Alt /stats og målene trenger, regnet fra handlene i perioden og siste tall fra EA-en."""
     rows = _trades(acc, run)
@@ -207,6 +216,7 @@ def numbers(acc: Account, run: AccountRun) -> dict:
         "pf": (sum(wins) / -sum(losses)) if losses else None, "avg_win": sum(wins) / len(wins) if wins else None,
         "avg_loss": sum(losses) / len(losses) if losses else None, "worst_day": worst_day, "max_loss": max_loss,
         "best_day": max(per_day.values()) if per_day else None,
+        "peak_profit": _peak(r.close_profit for r in sorted(closed, key=lambda x: guards.aware(x.closed_at))),
         "wins": sum(1 for r in mains if r.close_profit > 0),
         "unknown": sum(1 for r in rows if (r.close_reason or "").upper() == "UKJENT" and r.close_profit is None),
         "lots": sum((r.exec_lot or 0) for r in rows),
@@ -566,6 +576,8 @@ def run_block(run: AccountRun, nr: int, ordinals: dict[int, int], status: str | 
         wr = f" · {n['win_rate']:.0f} % vunnet" if n["win_rate"] is not None else ""
         lines.append(f"📈 {n['trades']} trade{'s' if n['trades'] != 1 else ''}{wr}")
         lines.append(f"     {n['days']} handelsdag{'er' if n['days'] != 1 else ''}")
+        lines.append(f"🔝 Topp {_usd(n['peak_profit'], True)} $")
+        lines.append(f"📉 Maks dagstap {_neg(n['worst_day'])} $ · maks DD {_neg(n['max_loss'])} $")
     else:
         lines.append("📈 Ingen handler")
     reason = run.end_reason or ("byttet til ny MT5-konto" if status != run.status else "")

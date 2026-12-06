@@ -8,9 +8,9 @@
 # miljoevariabelen i Render som holder dem (ea_key_env).
 #
 # Oppsett: flere strategier (EA-er) kan dele én konto.
-#   1. x1r   -> ftmo1   (SMT-EMA-1, FTMO 50k 1515466555)        AKTIV
+#   1. x1r   -> ftmo1   (SMT-EMA-4, FTMO 50k, ny challenge fra 07.12.2026)  AKTIV
 #   2. nyod  -> konto2  (NY-OD-1, Pepperstone 62161676)       AKTIV, alene paa kontoen
-#   3. nyod2 -> ftmo1   (NY-OD-2, samme EA som nyod, paa FTMO) AKTIV
+#   3. nyod2 -> ftmo1   (NY-OD-3, samme EA som nyod + InpBias, paa FTMO) AKTIV
 #   4. x1r3  -> konto3  (SMT-EMA-1, Pepperstone 62161681)    alene paa kontoen
 #   5. x1r4  -> konto4  (SMT-EMA-2, Pepperstone 62161682)    A/B/C-risiko, test
 #
@@ -99,7 +99,9 @@ planned: []                          # f.eks. [Strategi 4]
 strategies:
 
   x1r:
-    name: SMT-EMA-1
+    name: SMT-EMA-4                  # fra 07.12.2026 (ny FTMO-challenge): SMT-EMA-2 (A/B/C) + ATR-risiko
+    abc: true                        # EA-en: InpABC = true
+    atr_risk: true                   # EA-en: InpATRRisk = true. Vises som «× ATR» i /status og /strategier
     account: ftmo1
     match: [SMT-X1R]
     enabled: true
@@ -107,7 +109,7 @@ strategies:
     magic: 26113001
     symbols: [NAS100]
     entry_events: [entry]            # bare "entry"-varsler blir ordre; exit/flytt-SL er info
-    risk_pct: 0.5                    # % av balansen per trade
+    risk_pct: 0.5                    # grunnrisiko; x A/B/C (1,5/1/0,5) x ATR (0,5/1,25) = 0,125-0,94 %
     rr: 3                            # TP/BE/trailing velges i EA-en (InpMgmt) og vises i /strategier
     sl_mode: level                   # SL noeyaktig paa smt_level fra varselet (buffer er alt med)
     report_every: 100                # milepæl i Telegram etter hver 100. trade
@@ -134,8 +136,8 @@ strategies:
     mgmt: "Kun 1 handel per dag (NY-åpningen), TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing SL fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
 
   nyod2:
-    name: NY-OD-2
-    account: ftmo1                   # samme EA som nyod, men paa FTMO sammen med X1R
+    name: NY-OD-3                    # fra 07.12.2026: NY-OD-2 + bias-filter (InpBias = true) + ingen CPI/FOMC
+    account: ftmo1                   # samme EA som nyod, men paa FTMO sammen med SMT-EMA
     enabled: true
     mode: auto
     magic: 260930                    # samme magic som paa Pepperstone er greit: det er en annen konto
@@ -145,9 +147,9 @@ strategies:
     rr: 10
     sl_mode: level
     report_every: 30                 # milepæl i Telegram etter hver 30. trade
-    backtest: {win: 30, avg_r: 0.52, p10: -5, p50: 17, p90: 30.5, r10: -15.5, r50: 6.5, r90: 20}   # des. 2021-nov. 2026, TP 10R + trail 5R/3R; p = sum R per 30 trades; r = realistisk (live = 1/3 av backtest), skrevet ned 02.12.2026
-    mgmt: "Kun 1 handel per dag (NY-åpningen), TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing SL fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
-    # EA-en paa FTMO: InpKey = verdien av EA_KEY_FTMO1, InpStrategyId = nyod2
+    backtest: {win: 34, avg_r: 0.75, p10: 6, p50: 20, p90: 40, r10: -9, r50: 5, r90: 25}   # des. 2021-nov. 2026, v4.31-regler + bias + ingen CPI/FOMC (438 handler); p = sum R i alle løpende 30-trades-vinduer (10/50/90 %), r = samme med snitt 1/3; skrevet ned 06.12.2026
+    mgmt: "Kun 1 handel per dag (NY-åpningen), bare med uke- eller 08:00-09:29-bias, ingen CPI/FOMC-dager, TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
+    # EA-en paa FTMO: InpKey = verdien av EA_KEY_FTMO1, InpStrategyId = nyod2, InpBias = true
 
   x1r3:
     name: SMT-EMA-1                  # samme strategi og risiko som x1r paa FTMO

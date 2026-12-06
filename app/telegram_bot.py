@@ -374,7 +374,10 @@ def _risk_lines(strat: registry.Strategy) -> list[str]:
     rp = strat.risk_pct or 0.5
     if not on:
         return ["   ⚠️ Risiko: lik (A/B/C er AV i EA-en, sett InpABC = true)"]
-    return ["   ⚖️ Risiko: A/B/C", f"   A {_pct(rp * a)} % · B {_pct(rp * b)} % · C {_pct(rp * c)} %"]
+    out = ["   ⚖️ Risiko: A/B/C", f"   A {_pct(rp * a)} % · B {_pct(rp * b)} % · C {_pct(rp * c)} %"]
+    if strat.atr_risk:
+        out.append("   📈 × ATR: 0,5 i rolig marked, 1,25 ellers")
+    return out
 
 
 def _trades(n: int) -> str:
@@ -893,6 +896,9 @@ def _abc_lines(strat: registry.Strategy) -> list[str]:
     out = ["", "⚖️ <b>A/B/C-risiko</b> (etter oppsett)"]
     for (cat, why), icon, m in zip(_ABC_WHY.items(), ("🟢", "🟡", "🟠"), mults):
         out += ["", f"{icon} <b>{cat}</b> · {_pct(rp * m)} % ({m:g}x)", f"<i>{why}</i>"]
+    if strat.atr_risk:
+        out += ["", "📈 <b>× ATR</b> (SMT-EMA-4)",
+                "<i>H1-ATR over 1,1 × medianen siste 20 dager, eller 15–18 norsk tid: × 1,25. Ellers × 0,5.</i>"]
     return out
 
 

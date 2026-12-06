@@ -189,6 +189,8 @@ def test_trade_before_start_date_counts_by_login_and_pnl_follows_mt5(setup):
     run = lifecycle.current("ftmo1")
     assert round(lifecycle._profit(acc, run)[1], 2) == 2804.6
     assert round(lifecycle.period_pnl(acc)[0], 2) == 2804.6 and lifecycle.gap(acc, run) is None
+    blk = "\n".join(lifecycle.all_accounts_blocks())
+    assert "🔝 Topp +2 805 $" in blk and "📉 Maks dagstap 0 $ · maks DD" in blk
     with SessionLocal() as s:
         assert {r.login for r in s.query(Signal).all()} == {"1515466555"}
     hb2(c, "x1r", balance=52900, equity=52900)   # 95.40 $ i MT5 uten registrert handel
@@ -234,6 +236,6 @@ def test_new_works_after_mt5_already_logged_in(setup):
     assert all(len(p) < 3900 for p in telegram_bot._chunks(blocks))
     assert "1️⃣ 🏦 <b>FTMO 50k Free Trial · 2</b>" in telegram_bot.status_text()
     txt = telegram_bot.status_text()
-    assert "   MT5 · 1530000001\n   💵 Siden " in txt and " $</b>\n\n   🟢 SMT-EMA-1" in txt
+    assert "   MT5 · 1530000001\n   💵 Siden " in txt and " $</b>\n\n   🟢 SMT-EMA-4" in txt
     from app.db import set_setting
     set_setting("login_override:ftmo1", "")
