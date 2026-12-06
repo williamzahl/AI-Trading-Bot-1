@@ -787,7 +787,7 @@ def test_status_shows_abc_and_mgmt(setup):
                                     "mgmt": "trail2", "abc": "0:1.5:1:0.5"})
     txt = telegram_bot.status_text()
     assert "\n\n   ⚖️ Risiko: A/B/C\n   A 0.75 % · B 0.5 % · C 0.25 %\n\n   I dag:" in txt
-    assert txt.count("Risiko: A/B/C") == 1 and "🎯" not in txt
+    assert txt.count("Risiko: A/B/C") == 2 and "🎯" not in txt   # x1r4 (SMT-EMA-2) og x1r5 (SMT-EMA-4)
 
 
 def test_no_trade_today_message_is_clean(setup):

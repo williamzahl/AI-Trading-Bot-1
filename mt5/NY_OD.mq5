@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| NY_OD.mq5  (v4.32)                                               |
+//| NY_OD.mq5  (v4.40)                                               |
 //| NAS100 premarket-range breakout ved NY cash open, med US500-filter|
 //|                                                                  |
 //| Regler (NY-tid, Pepperstone servertid = NY + 7 t):               |
@@ -18,6 +18,11 @@
 //|    +273R / 15R for TP 8R uten trailing (siste 12 mnd +92 mot +82)|
 //|    Melder SL/TP som er flyttet manuelt til Telegram.             |
 //| 8. Alt lukkes 16:00 NY (22:00 Oslo). Maks én handel per dag.     |
+//| 9. v4.40 (NY-OD-3, InpBias = true): bruddet tas bare hvis ukens   |
+//|    candle saa langt (09:29-close mot ukens aapning, W1) ELLER     |
+//|    08:00->09:29 NY (07:59-close til 09:29-close) gaar samme vei.  |
+//|    Ingen handel paa CPI- og FOMC-dager (NY-dato, liste i koden +  |
+//|    InpExtraSkip). Backtest 2021-26: 0,51R -> 0,73R per handel.    |
 //| Risiko (v4.20): InpChallenge = true -> 1,0 % (fase 1 og 2),       |
 //| false -> 0,6 % (funded). Halveres når balansen er mer enn         |
 //| InpDDHalvePct under toppen.                                       |
@@ -29,8 +34,8 @@
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NY-OD"
-#property description "NY-OD v4.32 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
-#property version   "4.32"
+#property description "NY-OD v4.40 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
+#property version   "4.40"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -60,6 +65,10 @@ input int    InpSlippagePts   = 300;       // Maks slippage (i points, 300 = 3,0
 input string InpBaseUrl       = "https://smt-webhook-4dgq.onrender.com"; // Render-adresse (Telegram)
 input string InpKey           = "";        // EA-nøkkel (EA_KEY_KONTO2 i Render). Tom = ingen melding
 input string InpStrategyId    = "nyod";    // Strategi-id i strategies.yaml
+input group "NY-OD-3: bias-filter"
+input bool   InpBias          = false;     // NY-OD-3: krev uke ELLER 08:00-09:29 i bruddretning + hopp over CPI/FOMC
+input bool   InpSkipCPIFOMC   = true;      // (naar InpBias) ingen handel paa CPI- og FOMC-dager
+input string InpExtraSkip     = "";        // Ekstra NY-datoer uten handel, f.eks. "2028-01-12,2028-01-26"
 input group "Felles kontovakt (deles med SMT-X1R paa samme konto)"
 input double InpInitialBalance  = 50000;   // Startbalanse (FTMO 50k)
 input double InpStopDailyPct    = 4.0;     // Ingen nye handler ved dagstap % (0 = av)
@@ -106,7 +115,7 @@ int OnInit()
    if(!GlobalVariableCheck(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NY-OD v4.32 startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", login,
+   Say(StringFormat("NY-OD v4.40%s startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", InpBias ? " (NY-OD-3: bias + CPI/FOMC)" : "", login,
                     InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY));
    return(INIT_SUCCEEDED);
   }
@@ -207,6 +216,54 @@ void OnClosedBar(datetime bt)
   }
 
 //+------------------------------------------------------------------+
+// v4.40: CPI-dager (BLS) og FOMC-beslutningsdager (federalreserve.gov), NY-dato yyyymmdd.
+// Kilde hentet 06.12.2026. Datoene for 2028 maa legges inn (InpExtraSkip eller her) foer de trengs.
+const int NEWS_SKIP[] = {
+   20261209, 20261210,                                     // FOMC 8.-9. des., CPI nov.
+   20270113, 20270211, 20270310, 20270413, 20270512, 20270610, // CPI
+   20270714, 20270811, 20270914, 20271014, 20271110, 20271210, // CPI
+   20270127, 20270317, 20270428, 20270609, 20270728, 20270915, // FOMC
+   20271027, 20271117                                      // FOMC
+};
+bool IsNewsSkipDay(int day)
+  {
+   for(int i = 0; i < ArraySize(NEWS_SKIP); i++) if(NEWS_SKIP[i] == day) return true;
+   string parts[];
+   int n = StringSplit(InpExtraSkip, ',', parts);
+   for(int i = 0; i < n; i++)
+     {
+      string x = parts[i]; StringTrimLeft(x); StringTrimRight(x); StringReplace(x, "-", "");
+      if(StringLen(x) == 8 && (int)StringToInteger(x) == day) return true;
+     }
+   return false;
+  }
+
+// NY-OD-3 bias som i backtest/nyod_plus/build.py: px = close av 09:29-candlen,
+// uke = px mot ukens aapning (W1-bar), pre = px mot close av 07:59-candlen (pris kl. 08:00).
+// Returnerer "" hvis handelen er OK, ellers grunnen til at den hoppes over.
+string BiasBlock(datetime bt, int d)
+  {
+   if(!InpBias) return "";
+   if(InpSkipCPIFOMC && IsNewsSkipDay(NYDate(bt))) return "CPI- eller FOMC-dag";
+   MqlRates p929, p759;
+   if(!BarAt(InpSymNas, SrvAtNYMin(bt, 569), p929)) return "mangler 09:29-candlen";
+   int sh = iBarShift(InpSymNas, PERIOD_M1, SrvAtNYMin(bt, 479), false);
+   MqlRates a[];
+   if(sh < 0 || CopyRates(InpSymNas, PERIOD_M1, sh, 1, a) != 1) return "mangler 07:59-candlen";
+   p759 = a[0];
+   int wsh = iBarShift(InpSymNas, PERIOD_W1, SrvAtNYMin(bt, 569), false);
+   double wOpen = wsh >= 0 ? iOpen(InpSymNas, PERIOD_W1, wsh) : 0;
+   if(wOpen <= 0) return "mangler ukens aapning";
+   double px = p929.close;
+   bool wk = (px - wOpen) * d > 0;
+   bool pre = (px - p759.close) * d > 0;
+   Log(StringFormat("Bias: uke %s (%.1f mot aapning %.1f), 08:00-09:29 %s (%.1f mot %.1f).", wk ? "MED" : "mot", px, wOpen,
+                    pre ? "MED" : "mot", px, p759.close));
+   if(!wk && !pre) return "baade uka og 08:00-09:29 gaar mot bruddet";
+   return "";
+  }
+
+//+------------------------------------------------------------------+
 void TryEnter(datetime bt, double nasClose)
   {
    int d = g_side;
@@ -224,6 +281,9 @@ void TryEnter(datetime bt, double nasClose)
    if(!BarAt(InpSymSpx, bt, s)) { Say("Ingen NY-OD-trade i dag: mangler US500-bar"); return; }
    double rs = d * ((nasClose / g_n0 - 1.0) - (s.close / g_s0 - 1.0)) * 1e4;
    if(rs <= InpMinRS_bp) { Say(StringFormat("Ingen NY-OD-trade i dag: NAS ikke sterk nok mot US500 (%.1f bp)", rs)); return; }
+   // regel 3 (v4.40, NY-OD-3): bias-filter og CPI/FOMC
+   string bb = BiasBlock(bt, d);
+   if(bb != "") { Say("Ingen NY-OD-trade i dag (NY-OD-3): " + bb); return; }
 
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double peak = MathMax(GlobalVariableGet(GV_PEAK), bal); GlobalVariableSet(GV_PEAK, peak);
@@ -635,7 +695,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.32";
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.40" + (InpBias ? "&bias=1" : "&bias=0");
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;

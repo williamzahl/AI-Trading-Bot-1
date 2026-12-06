@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_EMA.mq5  (v3.54)                                             |
+//| SMT_EMA.mq5  (v3.55)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -31,6 +31,12 @@
 //|  - v3.52: nytt navn SMT-EMA (tidligere SMT-X1R), samme regler.    |
 //|  - v3.53: melder A/B/C av/på til Render (vises i /status).        |
 //|  - v3.54: melder også lukking gjort for hånd i MT5 (MC) til Render. |
+//|  - v3.55: SMT-EMA-4 = SMT-EMA-2 + ATR-risiko (InpATRRisk = true). |
+//|    Forhold = ATR(14) paa H1 (snitt av true range, siste hele time |
+//|    foer signal-candlen) / median av ATR siste 480 H1-barer.       |
+//|    Forhold <= 1,1: risiko x 0,5. Ellers x 1,25. Entry 15:00-17:59 |
+//|    norsk tid: alltid x 1,25. Ganges med A/B/C. Backtest 2021-26:  |
+//|    +199 % mot +154 % (SMT-EMA-2), samme handler, samme snittrisiko.|
 //|  - én handel om gangen, maks 3 tapende handler per dag            |
 //|    (dag = 23:00-23:00 norsk vintertid, 22:00 UTC som i Pine)      |
 //| Risiko (v3.10): InpChallenge = true  -> 0,5 % (fase 1 og 2)       |
@@ -46,8 +52,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-EMA"
-#property description "SMT-EMA v3.54 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
-#property version   "3.54"
+#property description "SMT-EMA v3.55 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
+#property version   "3.55"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -128,6 +134,15 @@ input int    InpBiasHours     = 4;      // SMT-bias: SMT i samme retning siste N
 input int    InpZoneDays      = 5;      // 1H-sone: swinger fra siste N dager (wick til body)
 input string InpLondonC       = "0200-0800"; // London-oekta (New York-tid) som teller som C. Tom = av
 
+input group "ATR-risiko (SMT-EMA-4)"
+input bool   InpATRRisk       = false;  // SMT-EMA-4: juster risiko etter H1-ATR (false = som SMT-EMA-2)
+input int    InpAtrLen        = 14;     // ATR-lengde (H1-barer, enkelt snitt av true range)
+input int    InpAtrMedBars    = 480;    // Median av ATR over siste N H1-barer (ca. 20 dager)
+input double InpAtrThresh     = 1.1;    // Grense: ATR / median. Over = urolig marked
+input double InpAtrLowMult    = 0.5;    // Risiko x naar forholdet er <= grensen
+input double InpAtrHighMult   = 1.25;   // Risiko x naar forholdet er over grensen
+input string InpAtrFullOslo   = "1500-1800"; // Norsk tid (entry) der faktoren alltid er "over". Tom = av
+
 input group "Diverse"
 input int    InpWarmupBars    = 6000;   // Historikk som leses inn ved start (1M bars)
 input int    InpCloseGraceSec = 2;      // Sek etter minuttskiftet foer baren regnes som lukket
@@ -135,7 +150,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.54";
+const string VER = "3.55";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -658,6 +673,15 @@ int OnInit()
    PrintFormat("SMT-EMA v%s startet. %s mot %s, %s: risiko %.2f %%, risikokontroll %s (TP %.1fR, BE %.1fR, trail %.1fR/%.1fR), magic %I64d.",
                VER, InpSymNas, InpSymSpx, InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), g_mgmt, g_rr, g_be,
                g_trStart, g_trDist, InpMagic);
+   if(InpATRRisk)
+     {
+      MqlRates warm[];   // be MT5 laste ned H1-historikken med en gang
+      int got = CopyRates(InpSymNas, PERIOD_H1, 0, InpAtrLen + InpAtrMedBars + 5, warm);
+      PrintFormat("SMT-EMA-4: %d H1-barer lest inn til ATR-forholdet (trenger %d).", got, InpAtrLen + InpAtrMedBars);
+     }
+   if(InpATRRisk)
+      PrintFormat("SMT-EMA-4: ATR-risiko PAA. ATR(%d) H1 / median %d barer, grense %.2f: x%.2f under, x%.2f over, alltid over %s norsk tid.",
+                  InpAtrLen, InpAtrMedBars, InpAtrThresh, InpAtrLowMult, InpAtrHighMult, InpAtrFullOslo);
    if(StringLen(InpKey) == 0) Print("SMT-EMA: InpKey er tom. EA-en handler, men melder ingenting til Render/Telegram.");
    return(INIT_SUCCEEDED);
   }
@@ -834,6 +858,71 @@ bool InLondonC(datetime srv)
    return a <= b ? (m >= a && m < b) : (m >= a || m < b);
   }
 
+// v3.55 (SMT-EMA-4): ATR-forhold paa H1 som i backtesten (backtest/smt_tap/seq4.py):
+// H1-barene til og med siste hele time FOER signal-candlen (bar med aapning <= s.t - 1 t),
+// TR = max(H-L, |H-forrige C|, |L-forrige C|), ATR = enkelt snitt av siste InpAtrLen TR,
+// median av de siste InpAtrMedBars ATR-verdiene (snitt av de to midterste ved partall).
+// Returnerer -1 hvis historikken mangler.
+double AtrRatio(datetime sigT, double &atrNow, double &atrMed)
+  {
+   atrNow = 0; atrMed = 0;
+   int L = MathMax(InpAtrLen, 1), M = MathMax(InpAtrMedBars, 1);
+   int need = L + M;                 // L + M - 1 TR-verdier + 1 forrige close
+   MqlRates r[];
+   ArraySetAsSeries(r, false);
+   int n = CopyRates(InpSymNas, PERIOD_H1, sigT - 3600, need, r);
+   if(n < need) return -1;
+   if(r[n - 1].time > sigT - 3600) return -1;
+   double tr[]; ArrayResize(tr, n);
+   tr[0] = 0;
+   for(int i = 1; i < n; i++)
+      tr[i] = MathMax(r[i].high - r[i].low, MathMax(MathAbs(r[i].high - r[i - 1].close), MathAbs(r[i].low - r[i - 1].close)));
+   double atr[]; ArrayResize(atr, M);
+   double sum = 0;
+   for(int i = 1; i <= L; i++) sum += tr[i];
+   // ATR ved bar L (første med L TR-verdier), deretter rullende
+   int k = 0;
+   for(int j = L; j < n; j++)
+     {
+      if(j > L) sum += tr[j] - tr[j - L];
+      if(j >= n - M) atr[k++] = sum / L;
+     }
+   if(k != M) return -1;
+   atrNow = atr[M - 1];
+   ArraySort(atr);
+   atrMed = M % 2 == 1 ? atr[M / 2] : 0.5 * (atr[M / 2 - 1] + atr[M / 2]);
+   if(atrMed <= 0) return -1;
+   return atrNow / atrMed;
+  }
+
+bool InOsloWindow(datetime srv, const string w)
+  {
+   if(StringLen(w) < 9) return false;
+   int a = (int)StringToInteger(StringSubstr(w, 0, 2)) * 60 + (int)StringToInteger(StringSubstr(w, 2, 2));
+   int b = (int)StringToInteger(StringSubstr(w, 5, 2)) * 60 + (int)StringToInteger(StringSubstr(w, 7, 2));
+   datetime utc = SrvToUTC(srv);
+   MqlDateTime t; TimeToStruct(utc + (EUDst(utc) ? 2 : 1) * 3600, t);
+   int m = t.hour * 60 + t.min;
+   return a <= b ? (m >= a && m < b) : (m >= a || m < b);
+  }
+
+// Faktor fra ATR (1,0 naar InpATRRisk er av). ratio/full fylles for logg og Render.
+double AtrMult(const Sig &s, double &ratio, bool &full)
+  {
+   ratio = 0; full = false;
+   if(!InpATRRisk) return 1.0;
+   full = InOsloWindow(s.t + 60, InpAtrFullOslo);
+   double an = 0, am = 0;
+   ratio = AtrRatio(s.t, an, am);
+   if(full) return InpAtrHighMult;
+   if(ratio < 0)
+     {
+      Print("SMT-EMA: mangler H1-historikk til ATR-forholdet, bruker faktor 1,0 denne gangen.");
+      return 1.0;
+     }
+   return ratio > InpAtrThresh ? InpAtrHighMult : InpAtrLowMult;
+  }
+
 // v3.51 (SMT-EMA-2.0): C = i 1H-sone eller London-oekta, A = SMT-bias (og ikke C), B = resten
 string SetupClass(const Sig &s, bool &bias, bool &zone, bool &lon)
   {
@@ -891,9 +980,15 @@ void OnSignal(const Sig &s)
    double lossPerLot = risk / tickSize * tickValue;
    bool sBias = false, sZone = false, sLon = false;
    string setup = SetupClass(s, sBias, sZone, sLon);
-   double mult = !InpABC ? 1.0 : setup == "A" ? InpMultA : setup == "C" ? InpMultC : InpMultB;
+   double abcMult = !InpABC ? 1.0 : setup == "A" ? InpMultA : setup == "C" ? InpMultC : InpMultB;
+   double atrRatio = 0; bool atrFull = false;
+   double atrMult = AtrMult(s, atrRatio, atrFull);
+   double mult = abcMult * atrMult;
    double riskUsd = AccountInfoDouble(ACCOUNT_BALANCE) * RiskPct() * mult / 100.0;
    PrintFormat("SMT-EMA: oppsett %s (bias %s, 1H-sone %s, London %s), risiko %.2f %%", setup, sBias ? "ja" : "nei", sZone ? "ja" : "nei", sLon ? "ja" : "nei", RiskPct() * mult);
+   if(InpATRRisk)
+      PrintFormat("SMT-EMA: ATR-forhold %.3f (grense %.2f)%s -> faktor %.2f (A/B/C %.2f)", atrRatio, InpAtrThresh,
+                  atrFull ? ", US-aapning (alltid hoey)" : "", atrMult, abcMult);
    double lot = MathMin(riskUsd / lossPerLot, InpMaxLot);
    double marginPerLot = 0;
    if(OrderCalcMargin(b ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, InpSymNas, 1.0, entry, marginPerLot) && marginPerLot > 0)
@@ -938,7 +1033,8 @@ void OnSignal(const Sig &s)
                    "&strength=" + DoubleToString(s.strength, 0) + "&level=" + DoubleToString(s.level, dg) +
                    "&sweeper=" + (s.nasSw ? "NAS100" : "US500") + "&bar_time=" + UrlEncode(TimeToString(s.t, TIME_DATE | TIME_MINUTES)) +
                    "&setup=" + setup + "&bias=" + (sBias ? "1" : "0") + "&zone=" + (sZone ? "1" : "0") + "&lon=" + (sLon ? "1" : "0") +
-                   "&risk_pct=" + DoubleToString(RiskPct() * mult, 2) + "&abc=" + (InpABC ? "1" : "0");
+                   "&risk_pct=" + DoubleToString(RiskPct() * mult, 2) + "&abc=" + (InpABC ? "1" : "0") +
+                   "&atr_risk=" + (InpATRRisk ? "1" : "0") + "&atr_ratio=" + DoubleToString(atrRatio, 3) + "&atr_mult=" + DoubleToString(atrMult, 2);
       Enqueue(url);
      }
   }
@@ -1170,7 +1266,8 @@ void NetPump()
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
                 "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=" + VER + "&mgmt=" + g_mgmt +
-                "&abc=" + (InpABC ? "1" : "0") + ":" + DoubleToString(InpMultA, 2) + ":" + DoubleToString(InpMultB, 2) + ":" + DoubleToString(InpMultC, 2);
+                "&abc=" + (InpABC ? "1" : "0") + ":" + DoubleToString(InpMultA, 2) + ":" + DoubleToString(InpMultB, 2) + ":" + DoubleToString(InpMultC, 2) +
+                "&atr_risk=" + (InpATRRisk ? "1" : "0");
    int code = Http("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;

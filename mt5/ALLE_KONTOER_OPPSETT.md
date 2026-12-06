@@ -1,11 +1,13 @@
-# Alle kontoer: nyeste EA og innstillinger (02.12.2026)
+# Alle kontoer: nyeste EA og innstillinger (06.12.2026)
 
 ## Filer
 
 | Fil | Versjon | Brukes på |
 |---|---|---|
-| `mt5/SMT_EMA.mq5` | **v3.53** | konto 1, 3 og 4 (SMT-EMA-1, SMT-EMA-1 og SMT-EMA-2) |
-| `mt5/NY_OD.mq5` | **v4.31** | konto 1 og 2 (NY-OD-2 og NY-OD-1) |
+| `mt5/SMT_EMA.mq5` | **v3.55** | konto 1, 3, 4 og 5 (SMT-EMA-1, SMT-EMA-1, SMT-EMA-2 og SMT-EMA-4) |
+| `mt5/NY_OD.mq5` | **v4.40** | konto 1, 2 og 5 (NY-OD-2, NY-OD-1 og NY-OD-3) |
+
+v3.55 og v4.40 endrer ingenting på kontoene som går nå: det nye (InpATRRisk og InpBias) er av som standard.
 | `pine/SMT-EMA-1.pine` | | TradingView, konto 1 og 3 (bare visning) |
 | `pine/SMT-EMA-2.pine` | | TradingView, konto 4 (bare visning, A/B/C på) |
 | `pine/NY-OD.pine` | v4.31 | TradingView, NY-OD (bare visning) |
@@ -91,6 +93,38 @@ To EA-er på samme konto, hver på sitt eget chart.
 | InpChallenge | `true` (B = 0,5 %) |
 | **InpABC** | **`true`** (A 0,75 %, B 0,5 %, C 0,25 %) |
 | InpInitialBalance | startbalansen på kontoen |
+
+## Konto 5: FTMO 50k (2), ny challenge (fra 07.12.2026)
+To EA-er på samme konto, hver på sitt eget US100.cash-chart. Nøkkel: `EA_KEY_FTMO2` (lag den i Render under *Environment* først, en lang tilfeldig tekst).
+
+**A) SMT_EMA v3.55 (SMT-EMA-4)**
+
+| Input | Verdi |
+|---|---|
+| InpSymNas / InpSymSpx | `US100.cash` / `US500.cash` (standard) |
+| InpKey | verdien av `EA_KEY_FTMO2` |
+| InpStrategyId | **`x1r5`** |
+| InpChallenge | `true` (grunnrisiko 0,5 %) |
+| InpMgmt | 2) Trail 2R/1,5R (standard) |
+| **InpABC** | **`true`** |
+| **InpATRRisk** | **`true`** (resten av ATR-gruppen: standard 14 / 480 / 1.1 / 0.5 / 1.25 / 1500-1800) |
+| InpInitialBalance | `50000` |
+
+Risiko per handel blir 0,5 % × A/B/C (1,5 / 1 / 0,5) × ATR (0,5 eller 1,25), altså 0,125–0,94 %.
+
+**B) NY_OD v4.40 (NY-OD-3)**
+
+| Input | Verdi |
+|---|---|
+| InpSymNas / InpSymSpx | `US100.cash` / `US500.cash` (standard) |
+| InpKey | verdien av `EA_KEY_FTMO2` (samme nøkkel) |
+| InpStrategyId | **`nyod3`** |
+| InpChallenge | `true` (1,0 %) |
+| **InpBias** | **`true`** (InpSkipCPIFOMC `true`, InpExtraSkip tom) |
+| InpInitialBalance | `50000` |
+
+Ikke bruk /new for denne kontoen. /new bytter ut konto 1. Konto 5 er en egen konto i `strategies.yaml` (`ftmo2`, Challenge fase 1).
+CPI- og FOMC-datoene ligger i koden til og med desember 2027. Datoer for 2028 legges i InpExtraSkip eller i koden.
 
 ---
 

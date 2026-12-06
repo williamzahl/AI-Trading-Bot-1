@@ -172,7 +172,7 @@ def test_new_command_adopts_next_login(setup):
     run = lifecycle.current("ftmo1")
     assert run.kind == "ftmo_p1" and run.login == "1520012345" and run.status == "active"
     assert "FTMO Challenge · fase 1 1" in lifecycle.accounts_text()
-    assert "FTMO-kontoer totalt: <b>2</b>" in lifecycle.accounts_text()
+    assert "FTMO-kontoer totalt: <b>3</b>" in lifecycle.accounts_text()   # ftmo1 (ny + gammel) og ftmo2
     from app.db import set_setting
     set_setting("login_override:ftmo1", "")   # ikke la neste test arve den nye kontoen
 
