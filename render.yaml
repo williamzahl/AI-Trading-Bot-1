@@ -40,8 +40,12 @@ services:
         value: "on"
       - key: INTEL_ALERTS
         value: "on"
-      - key: INTEL_BRIEF_TIME
-        value: "15:00"
+      # Handels-BIAS låses 09:00 New York-tid (15:00 norsk tid, 14:00 i ukene med ulik sommertid)
+      - key: INTEL_LOCK_NY
+        value: "09:00"
+      # shadow = BIAS blokkerer ingenting, men logges og måles i /biasstats. filter = bare klar motsatt bias blokkerer.
+      - key: INTEL_BIAS_MODE
+        value: "shadow"
       # Maks antall varsler med lyd per dag (bare superviktige hendelser)
       - key: INTEL_MAX_ALERTS_PER_DAY
         value: "6"

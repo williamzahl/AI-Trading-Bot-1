@@ -125,7 +125,9 @@ def test_stale_and_never_raises(score, monkeypatch):
     monkeypatch.setattr(service, "get_blob", boom)
     r = service.trade_bias("NAS100", now=t)
     assert r["stale"] and r["live"]["label"] == "NEUTRAL" and r["day"] == "2026-12-08"
-    assert set(r) == {"day", "symbol", "live", "locked", "pending", "risk_now", "next_event", "reasons", "updated_at", "stale"}
+    assert set(r) == {"day", "symbol", "live", "locked", "pending", "risk_now", "next_event", "reasons", "updated_at", "stale",
+                      "mode", "allow", "would_block"}
+    assert r["allow"] == {"long": True, "short": True}  # feil gir aldri stans
 
 
 def test_api_trade_bias(score, setup, monkeypatch):  # noqa: F811
