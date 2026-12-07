@@ -7,7 +7,7 @@ Tre spørsmål, så BIAS-en kan forbedres med tall i stedet for magefølelse:
    (|verdi| >= 0,10), går NAS100 samme vei neste 60 minutter og frem til dagens slutt (22:15 norsk tid)?
    Én måling per halvtime, så samme time ikke telles 15 ganger.
 2. Kildene: for hver nyhetskilde, går NAS100 samme vei som nyhetens score de neste 60 minuttene?
-   (Nyheter lagres i 30 dager, så dette er alltid de siste 30 dagene eller mindre.)
+   (Nyheter med tydelig score lagres i 120 dager, INTEL_SCORED_NEWS_DAYS.)
 3. Kontoene: konto 3 (med BIAS-filter) mot konto 1 og 2 (uten), i R.
 
 Prisene er Yahoo-futures som oppdateres ca. hvert 5. minutt, så tallene er grove for korte vinduer.

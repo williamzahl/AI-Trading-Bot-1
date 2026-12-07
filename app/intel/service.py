@@ -32,7 +32,8 @@ LOCK_NY = os.getenv("INTEL_LOCK_NY", "09:00").strip()  # låsing i New York-tid 
 POLL_SECONDS = int(os.getenv("INTEL_POLL_SECONDS", "30"))  # hver kilde har eget intervall i feeds.py
 MAX_ALERTS_PER_DAY = int(os.getenv("INTEL_MAX_ALERTS_PER_DAY", "6"))  # bare superviktige varsler, med lyd
 RESET_HM = (22, 15)
-SNAPSHOT_DAYS = int(os.getenv("INTEL_SNAPSHOT_DAYS", "400"))  # hvor lenge BIAS-loggen (bias_snapshot) beholdes
+SNAPSHOT_DAYS = int(os.getenv("INTEL_SNAPSHOT_DAYS", "400"))
+SCORED_NEWS_DAYS = int(os.getenv("INTEL_SCORED_NEWS_DAYS", "120"))  # nyheter med tydelig score (/biastreff per kilde)  # hvor lenge BIAS-loggen (bias_snapshot) beholdes
 SYMBOLS = {"NAS100": "NQ", "US500": "ES"}
 HORIZONS = {"intraday": "1 dag", "swing": "1 uke", "long": "Lang sikt (uker)"}
 THRESHOLD = 0.2
@@ -1170,7 +1171,13 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
 def prune(now: datetime | None = None) -> None:
     now = now or datetime.now(UTC)
     with SessionLocal() as s:
-        s.execute(delete(IntelItem).where(IntelItem.published_at < now - timedelta(days=30)))
+        # Vanlige nyheter i 30 dager. Nyheter med tydelig score (|NQ| >= 0,20) beholdes lenger, så
+        # /biastreff kan måle hver kilde over hele testperioden; oppsummeringen fjernes for å spare plass.
+        old = IntelItem.published_at < now - timedelta(days=30)
+        clear = (IntelItem.score_nq >= 0.2) | (IntelItem.score_nq <= -0.2)
+        s.execute(delete(IntelItem).where(old, ~clear))
+        s.execute(IntelItem.__table__.update().where(old, clear, IntelItem.summary.is_not(None)).values(summary=None))
+        s.execute(delete(IntelItem).where(IntelItem.published_at < now - timedelta(days=SCORED_NEWS_DAYS)))
         s.execute(delete(BiasSnapshot).where(BiasSnapshot.at < now - timedelta(days=SNAPSHOT_DAYS)))
         s.commit()
 
