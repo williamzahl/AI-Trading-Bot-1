@@ -34,8 +34,8 @@
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NY-OD"
-#property description "NY-OD v4.40 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
-#property version   "4.40"
+#property description "NY-OD v4.41 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
+#property version   "4.41"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -97,10 +97,27 @@ double   g_dayLossPct = 0, g_totLossPct = 0;
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 //+------------------------------------------------------------------+
+// Felles sjekk (v4.41/v3.56): US500-symbolet maa vaere et annet marked enn NAS.
+// Samme symbol (eller to NASDAQ-symboler) gir relativ styrke 0 og ingen SMT.
+bool SymbolsDiffer(const string nas, const string spx, string &why)
+  {
+   why = "";
+   if(nas == spx) { why = "InpSymNas og InpSymSpx er samme symbol (" + nas + "). InpSymSpx skal vaere US500-symbolet."; return false; }
+   double pn = SymbolInfoDouble(nas, SYMBOL_BID), ps = SymbolInfoDouble(spx, SYMBOL_BID);
+   if(pn <= 0 || ps <= 0) { MqlRates a[]; if(CopyRates(nas, PERIOD_D1, 0, 1, a) == 1) pn = a[0].close;
+                            if(CopyRates(spx, PERIOD_D1, 0, 1, a) == 1) ps = a[0].close; }
+   if(pn > 0 && ps > 0 && MathAbs(ps / pn - 1.0) < 0.15)
+     { why = StringFormat("%s (%.1f) og %s (%.1f) har nesten samme pris: InpSymSpx skal vaere US500, ikke NASDAQ.", nas, pn, spx, ps); return false; }
+   return true;
+  }
+
 int OnInit()
   {
    if(!SymbolSelect(InpSymNas, true) || !SymbolSelect(InpSymSpx, true))
      { Print("NY-OD: finner ikke ", InpSymNas, " eller ", InpSymSpx); return(INIT_PARAMETERS_INCORRECT); }
+   string symWhy;
+   if(!SymbolsDiffer(InpSymNas, InpSymSpx, symWhy))
+     { Print("NY-OD: ", symWhy); Alert("NY-OD: ", symWhy); return(INIT_PARAMETERS_INCORRECT); }
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(InpSlippagePts);
    long login = AccountInfoInteger(ACCOUNT_LOGIN);
@@ -115,8 +132,8 @@ int OnInit()
    if(!GlobalVariableCheck(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NY-OD v4.40%s startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t.", InpBias ? " (NY-OD-3: bias + CPI/FOMC)" : "", login,
-                    InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY));
+   Say(StringFormat("NY-OD v4.41%s startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t. Symboler: %s mot %s.", InpBias ? " (NY-OD-3: bias + CPI/FOMC)" : "", login,
+                    InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY, InpSymNas, InpSymSpx));
    return(INIT_SUCCEEDED);
   }
 
@@ -695,7 +712,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.40" + (InpBias ? "&bias=1" : "&bias=0");
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.41" + (InpBias ? "&bias=1" : "&bias=0");
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
