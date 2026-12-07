@@ -386,18 +386,16 @@ def gap(acc: Account, run: AccountRun) -> float | None:
 
 
 def progress_line(acc: Account) -> str:
-    """«🏁 Periode: +2 805 $ · 5 % ✅ · 10 % 56 %» til lukkemeldingen."""
+    """Til lukkemeldingen: «🏁 Siden start: −278 $» og «   (−0.54 %) · Mål: 10 %» (mål bare for FTMO-faser)."""
     run = current(acc.id)
     if not run:
         return ""
     init, p = _profit(acc, run)
-    if p is None:
+    if p is None or not init:
         return ""
-    parts = []
-    for pct, _ in PROP_TARGETS:
-        goal = init * pct / 100
-        parts.append(f"{pct:g} %-mål ✅" if p >= goal else f"{pct:g} %-mål {max(0.0, p / goal * 100):.0f} %")
-    return f"🏁 Siden start: <b>{_usd(p, True)} $</b> ({p / init * 100:+.2f} %) · " + " · ".join(parts)
+    target = KINDS.get(run.kind, (None, None, None))[2] if is_ftmo(run.kind) else None
+    goal = f" · Mål: {target:g} %" if target else ""
+    return f"🏁 Siden start: <b>{_usd(p, True)} $</b>\n   ({p / init * 100:+.2f} %){goal}"
 
 
 def _target_alerts(acc: Account, run: AccountRun) -> list[str]:
