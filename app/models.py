@@ -151,6 +151,21 @@ class IntelItem(Base):
     alerted: Mapped[bool] = mapped_column(Boolean, default=False)
     ai_note: Mapped[str | None] = mapped_column(String(300))  # kort begrunnelse fra Claude
     topic: Mapped[str | None] = mapped_column(String(64), index=True)  # sak/tema fra Claude (samme sak = samme tema)
+    move_pct: Mapped[float | None] = mapped_column(Float)  # Haiku: forventet kortsiktig bevegelse i NQ/ES (%, absolutt)
+
+
+class TradeBiasLog(Base):
+    """Hver endring av handels-BIAS (live eller låst), for etterkontroll mot NAS100."""
+    __tablename__ = "trade_bias_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    day: Mapped[str] = mapped_column(String(10), index=True)
+    symbol: Mapped[str] = mapped_column(String(16), index=True)
+    kind: Mapped[str] = mapped_column(String(8))  # live | locked
+    label: Mapped[str] = mapped_column(String(8))
+    score: Mapped[float] = mapped_column(Float)
+    reasons: Mapped[str | None] = mapped_column(String(512))
 
 
 class IntelBlob(Base):

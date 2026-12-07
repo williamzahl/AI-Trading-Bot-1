@@ -39,6 +39,9 @@ For hver nyhet: hvilken retning trekker den sannsynligvis indeksene de neste tim
 - topic: kort nøkkel på engelsk for den underliggende saken, små bokstaver med bindestrek, 2-5 ord
   (f.eks. "nvidia-china-export-controls", "trump-tariffs-eu", "fed-powell-speech", "us-cpi-november").
   Samme sak fra ulike medier og vinkler skal få SAMME topic. Gjenbruk en eksisterende topic fra listen når den passer.
+- move: hvor mye (i prosent, absolutt verdi) nyheten alene sannsynligvis flytter NQ/ES de neste 1-2 timene.
+  De aller fleste er 0-0.2. 0.5 eller mer BARE for konkrete, nye beslutninger eller uttalelser som markedet ikke har priset
+  (ny toll, rentesignal fra Powell, eksportforbud, uventet avtale). Gjentakelser, intervjuer og meninger er under 0.3.
 - Ukjente eller små nettsteder (blogger, kjendis-, krypto- og innholdsfarmer) som bare gjengir eller kommenterer: lav score."""
 
 SCHEMA = {
@@ -56,8 +59,9 @@ SCHEMA = {
                     "breaking": {"type": "boolean"},
                     "note": {"type": "string"},
                     "topic": {"type": "string"},
+                    "move": {"type": "number"},
                 },
-                "required": ["id", "nq", "es", "category", "breaking", "note", "topic"],
+                "required": ["id", "nq", "es", "category", "breaking", "note", "topic", "move"],
                 "additionalProperties": False,
             },
         }
@@ -99,6 +103,13 @@ def _topic(x) -> str:
     return re.sub(r"-+", "-", t)[:60] or "misc"
 
 
+def _move(x) -> float | None:
+    try:
+        return max(0.0, min(10.0, round(abs(float(x)), 2)))
+    except (TypeError, ValueError):
+        return None
+
+
 async def classify(batch: list[dict], topics: list[str] | None = None) -> dict[int, dict]:
     """batch: [{id, source, title, summary}] -> {id: {nq, es, category, label, breaking, note, topic}}"""
     global _client
@@ -124,7 +135,8 @@ async def classify(batch: list[dict], topics: list[str] | None = None) -> dict[i
         cat = r.get("category") if r.get("category") in LABELS else "other"
         out[int(r["id"])] = {"nq": _clip(r.get("nq")), "es": _clip(r.get("es")), "category": cat,
                              "label": LABELS[cat], "breaking": bool(r.get("breaking")),
-                             "note": str(r.get("note") or "")[:280], "topic": _topic(r.get("topic"))}
+                             "note": str(r.get("note") or "")[:280], "topic": _topic(r.get("topic")),
+                             "move": _move(r.get("move"))}
     return out
 
 
@@ -163,12 +175,14 @@ async def rescore(items: list, weight_of, topics: list[str] | None = None) -> in
                 it.breaking = r["breaking"] and max(abs(it.score_nq), abs(it.score_es)) >= 0.35
                 it.ai_note = r["note"] or None
                 it.topic = r.get("topic") or "misc"
+                it.move_pct = r.get("move")
                 if topics is not None and it.topic not in topics:
                     topics.append(it.topic)
                 row = s.get(IntelItem, it.id)
                 if row:
                     row.score_nq, row.score_es, row.category = it.score_nq, it.score_es, it.category
                     row.tags, row.breaking, row.ai_note, row.topic = it.tags, it.breaking, it.ai_note, it.topic
+                    row.move_pct = it.move_pct
                 done += 1
             s.commit()
     return done
