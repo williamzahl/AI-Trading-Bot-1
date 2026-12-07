@@ -42,7 +42,8 @@ HELP = ("Kommandoer:\n"
         "/resume <strategi|konto|alle> – start igjen (opphever også kontostopp)\n"
         "/lukk <konto> ja – lukk alle posisjoner på kontoen\n"
         "/nullstill <konto> – start dagens tall og stopp på nytt (ny konto eller endret strategi)\n"
-        "/nystart <konto> – start kontoen helt på nytt fra i dag (resultat, mål og /stats fra nå)")
+        "/nystart <konto> – start kontoen helt på nytt fra i dag (resultat, mål og /stats fra nå)\n"
+        "/innskudd <konto> <beløp> – innskudd (minus = uttak), teller ikke som gevinst")
 
 
 # Kommandomenyen i Telegram («/»-knappen)
@@ -470,7 +471,10 @@ def overview_text(accounts: list) -> str:
     lines = ["📊 <b>OVERSIKT I DAG</b>", ""]
     total = 0.0
     for n, acc in enumerate(accounts, 1):
-        lines.append(f"{_num(n)} 🏦 <b>{html.escape(acc.name)}{html.escape(lifecycle.short_name(acc))}</b>")
+        name, kind = lifecycle.head_lines(acc)
+        lines.append(f"{_num(n)} 🏦 <b>{html.escape(name)}</b>")
+        if kind:
+            lines.append(f"   {html.escape(kind)}")
         st = guards.get_state(acc.id)
         login = (st.login if st and st.login else None) or acc.login
         if login:
@@ -1128,6 +1132,16 @@ async def _handle_message(msg: dict) -> None:
             await _reply(chat_id, "Skriv /resume <strategi|konto|alle>, f.eks. /resume x1r")
             return
         await _reply(chat_id, _set_pause(arg if cmd == "/resume" else "alle", False))
+    elif cmd in ("/innskudd", "/uttak"):
+        acc = registry.get().account(arg)
+        try:
+            amt = float(parts[2].replace(",", ".")) if acc and len(parts) > 2 else None
+        except ValueError:
+            amt = None
+        if amt is None:
+            await _reply(chat_id, "Skriv /innskudd <konto> <beløp>, f.eks. /innskudd konto2 200 (uttak: /uttak konto2 200)")
+        else:
+            await _reply(chat_id, lifecycle.deposit(acc, -abs(amt) if cmd == "/uttak" else amt), True)
     elif cmd == "/nystart":
         acc = registry.get().account(arg)
         if not acc:
