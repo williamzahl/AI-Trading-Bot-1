@@ -1,0 +1,436 @@
+//@version=6
+indicator("NY-OD-3", shorttitle="NY-OD-3", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=200, max_polylines_count=100)
+// NAS100 premarket-range breakout ved NY cash open, med US500-filter. Samme regler som MT5-EA-en NYSE_OpeningDrive.mq5.
+// Bruk på PEPPERSTONE:NAS100, 1-minutt chart.
+// 1. Range = high/low 09:00-09:29 NY (15:00-15:29 Oslo).
+// 2. Første candle som tar range-high/low må komme 09:30 eller 09:31. Begge sider i samme candle = ingen handel.
+// 3. Entry på close av første candle (innen 5 min etter sweep) som lukker utenfor rangen på samme side.
+// 4. Hopp over hvis US500 brøt sin range på samme side før NAS. 5. NAS >= 6 bp sterkere enn US500 siden 09:00.
+// 6. SL motsatt side av range. TP 10R. Ved +2R: +1/2 posisjon og SL på alt til entry.
+//    Fra +5R følger SL 3R bak beste pris (v4.30). Lukk 16:00 NY.
+//    Kun 1 handel per dag (NY-åpningen).
+//    v4.31 (kun visning): navn NY-OD-1/NY-OD-2, tabell som SMT-EMA (PC og mobil), simulert P/L,
+//    SL-spor (BE/trail-trapp), kryss ved utgang og prikket linje entry -> utgang.
+//    Backtest des. 2021-nov. 2026: +296R / maks DD 15R (siste 12 mnd +92R) mot +273R / 15R (+82R) for TP 8R uten trailing.
+// NY-OD-3 (MT5 NY_OD v4.40, InpBias = true):
+// 7. Bias: bruddet tas bare hvis ukens candle så langt (09:29-close mot ukens åpning) ELLER
+//    08:00-09:29 NY (07:59-close til 09:29-close, 14:00-15:29 norsk) går samme vei. Begge mot = ingen handel.
+// 8. Ingen handel på CPI- og FOMC-dager (NY-dato). Datoene des. 2020 - des. 2027 ligger i koden,
+//    flere kan legges inn under "Ekstra datoer uten handel". 2028 må legges inn før det trengs.
+// 9. Risiko 1,0 % i challenge / 0,6 % funded, halveres når den simulerte balansen er > 5 % under toppen.
+// På chartet: oransje boks = 09:00-09:29 NY (15:00-15:29 norsk), blått felt = bruddvinduet 09:30-09:31,
+// grå linje = ukens åpning, lilla linje = prisen kl. 08:00 NY, bias-merke ved boksen (uke ▲/▼ · morgen ▲/▼),
+// rød bakgrunn = CPI/FOMC-dag. Grå merker = brudd som ble hoppet over, med grunnen.
+
+//==================== Inputs
+string spxSym     = input.symbol("PEPPERSTONE:US500", "US500-symbol")
+int    rangeMin   = input.int(30, "Range-lengde før open (min)", minval=5, maxval=120)
+int    breakWin   = input.int(2, "Sweep innen (min etter 09:30)", minval=1, maxval=15)
+int    confirmW   = input.int(5, "Maks min fra sweep til close utenfor", minval=0, maxval=15)
+bool   skipUS     = input.bool(true, "Hopp over hvis US500 bryter først")
+float  minRS      = input.float(6.0, "Min relativ styrke NAS vs US500 (bp)", step=0.5)
+float  tpR        = input.float(10.0, "TP (R)", step=0.5)
+float  addR       = input.float(2.0, "Påfyll ved +R (0 = av)", step=0.5)
+float  addSize    = input.float(0.5, "Påfyll-størrelse", step=0.25)
+float  trStart    = input.float(5.0, "Trailing SL: start ved +R (0 = av)", step=0.5)
+float  trDist     = input.float(3.0, "Trailing SL: avstand bak beste pris (R)", step=0.5)
+int    exitMin    = input.int(960, "Tidsstopp (min etter midnatt NY)")
+float  minSLPct   = input.float(0.025, "Min SL (% av pris)", step=0.005)
+
+string GROUP_LOOK = "Navn, risiko og utseende"
+string odName     = input.string("Challenge (1,0 %)", "Risiko", options=["Challenge (1,0 %)", "Funded (0,6 %)"], group=GROUP_LOOK,
+     tooltip="Som InpChallenge i EA-en: true = 1,0 % (fase 1 og 2), false = 0,6 % (funded).")
+float  ddHalvePct = input.float(5.0, "Halver risiko når balansen er så mange % under toppen (0 = av)", minval=0.0, step=0.5, group=GROUP_LOOK)
+float  accountSize = input.float(50000.0, "Kontostørrelse ($)", minval=1000.0, group=GROUP_LOOK)
+float  riskOverride = input.float(0.0, "Risiko % (0 = etter strategi over)", minval=0.0, maxval=5.0, step=0.05, group=GROUP_LOOK)
+int    pnlFrom    = input.time(timestamp("01 Sep 2026 00:00 +0000"), "Tell P/L fra", group=GROUP_LOOK)
+bool   showPath   = input.bool(true, "Vis SL-spor og utgangskryss på lukkede handler", group=GROUP_LOOK,
+     tooltip="Trapp fra første SL gjennom BE (+2R) og trailing (fra +5R) til utgangen, og et kryss der handelen lukket. Hold musa over krysset for detaljer.")
+string tableMode  = input.string("Kompakt (mobil)", "Tabell", options=["Full", "Kompakt (mobil)", "Av"], group=GROUP_LOOK)
+string tablePos   = input.string("Oppe til høyre", "Tabellplassering", options=["Oppe til høyre", "Oppe til venstre", "Midt til høyre", "Nede til høyre", "Nede til venstre"], group=GROUP_LOOK)
+string tableSizeI = input.string("Auto", "Tekststørrelse", options=["Auto", "Tiny", "Small", "Normal", "Large"], group=GROUP_LOOK)
+int    tableGap   = input.int(2, "Tomme rader over tabellen", minval=0, maxval=5, group=GROUP_LOOK)
+bool   autoTheme  = input.bool(true, "Farger følger chart-tema (lys/mørk)", group=GROUP_LOOK)
+bool   showTable  = tableMode != "Av"
+string stratName  = "NY-OD-3"
+float  riskPct    = riskOverride > 0 ? riskOverride : str.startswith(odName, "Funded") ? 0.6 : 1.0
+float  riskUsd    = accountSize * riskPct / 100.0
+color  uiText     = autoTheme ? chart.fg_color : color.white
+color  uiBg       = autoTheme ? color.new(chart.bg_color, 15) : color.new(#131722, 15)
+color  cWin       = #00E676
+color  cLoss      = #FF1744
+
+string GROUP_BIAS = "NY-OD-3: bias-filter og nyhetsdager"
+bool   biasOn     = input.bool(true, "Bias-filter: uke ELLER 08:00-09:29 i bruddretning", group=GROUP_BIAS,
+     tooltip="Som InpBias = true i NY_OD v4.40. Av = NY-OD-2 (ingen bias og ingen CPI/FOMC-sjekk).")
+bool   skipNews   = input.bool(true, "Ingen handel på CPI- og FOMC-dager", group=GROUP_BIAS)
+string extraSkip  = input.string("", "Ekstra datoer uten handel (NY-dato)", group=GROUP_BIAS,
+     tooltip="Kommaseparert, f.eks. 2028-01-12,2028-01-26. Samme som InpExtraSkip i EA-en.")
+bool   showBiasLines = input.bool(true, "Vis ukens åpning og 08:00-pris", group=GROUP_BIAS)
+bool   shadeNews  = input.bool(true, "Rød bakgrunn på CPI/FOMC-dager", group=GROUP_BIAS)
+
+string TZ = "America/New_York"
+var array<int> newsDays = array.new<int>()
+if barstate.isfirst
+    array.concat(newsDays, array.from(20201210, 20201216, 20210113, 20210127, 20210210, 20210310, 20210317, 20210413, 20210428, 20210512, 20210610, 20210616, 20210713, 20210728, 20210811, 20210914, 20210922, 20211013, 20211103, 20211110))
+    array.concat(newsDays, array.from(20211210, 20211215, 20220112, 20220126, 20220210, 20220310, 20220316, 20220412, 20220504, 20220511, 20220610, 20220615, 20220713, 20220727, 20220810, 20220913, 20220921, 20221013, 20221102, 20221110))
+    array.concat(newsDays, array.from(20221213, 20221214, 20230112, 20230201, 20230214, 20230314, 20230322, 20230412, 20230503, 20230510, 20230613, 20230614, 20230712, 20230726, 20230810, 20230913, 20230920, 20231012, 20231101, 20231114))
+    array.concat(newsDays, array.from(20231212, 20231213, 20240111, 20240131, 20240213, 20240312, 20240320, 20240410, 20240501, 20240515, 20240612, 20240711, 20240731, 20240814, 20240911, 20240918, 20241010, 20241107, 20241113, 20241211))
+    array.concat(newsDays, array.from(20241218, 20250115, 20250129, 20250212, 20250312, 20250319, 20250410, 20250507, 20250513, 20250611, 20250618, 20250715, 20250730, 20250812, 20250911, 20250917, 20251024, 20251029, 20251210, 20251218))
+    array.concat(newsDays, array.from(20260113, 20260128, 20260213, 20260311, 20260318, 20260410, 20260429, 20260512, 20260610, 20260617, 20260714, 20260729, 20260812, 20260911, 20260916, 20261014, 20261028, 20261110, 20261209, 20261210))
+    array.concat(newsDays, array.from(20270113, 20270127, 20270211, 20270310, 20270317, 20270413, 20270428, 20270512, 20270609, 20270610, 20270714, 20270728, 20270811, 20270914, 20270915, 20271014, 20271027, 20271110, 20271117, 20271210))
+if barstate.isfirst and str.length(extraSkip) > 0
+    for p in str.split(extraSkip, ",")
+        string x = str.replace_all(str.trim(p), "-", "")
+        if str.length(x) == 8
+            array.push(newsDays, int(str.tonumber(x)))
+int nyDate = year(time, TZ) * 10000 + month(time, TZ) * 100 + dayofmonth(time, TZ)
+bool isNewsDay = array.includes(newsDays, nyDate)
+bgcolor(biasOn and skipNews and shadeNews and isNewsDay and timeframe.in_seconds() <= 900 ? color.new(color.red, 94) : na, title="CPI/FOMC-dag")
+int openMin = 570
+
+[sH_, sL_, sC_] = request.security(spxSym, timeframe.period, [high, low, close], lookahead=barmerge.lookahead_off)
+
+int m = hour(time, TZ) * 60 + minute(time, TZ)
+int idx = m - openMin
+
+//==================== State
+var float rH = na
+var float rL = na
+var float sH = na
+var float sL = na
+var float n0 = na
+var float s0 = na
+var int   rStart = na
+var int   state = 0          // 0 range, 1 sweep, 2 confirm, 3 ferdig, 4 i handel
+var int   side = 0
+var int   kIdx = -1
+var int   usUp = -1
+var int   usDn = -1
+var string status = "Venter"
+var float wkOpen = na
+var float pre0 = na
+var int   pre0T = na
+var float px929 = na
+var int   biasW = 0          // +1 uka opp, -1 ned (09:29 mot ukens åpning)
+var int   biasP = 0          // +1 08:00-09:29 opp, -1 ned
+var label biasLbl = na
+var int   nSkipBias = 0
+var int   nSkipNews = 0
+var box   rBox = na
+// trade
+var float eP = na
+var float slP = na
+var float tpP = na
+var float riskP = na
+var bool  added = false
+var int   tDir = 0
+var float stopNow = na
+var float bestR = 0.0
+var bool  trailed = false
+var line  lE = na
+var line  lS = na
+var line  lT = na
+var line  lA = na
+var int   tradeTime = na
+var float slStart = na
+var bool  beDone = false
+var array<int> pathT = array.new<int>()
+var array<float> pathP = array.new<float>()
+var array<float> closedR = array.new<float>()
+var array<int> closedT = array.new<int>()
+var float simBal = 0.0
+var float simPeak = 0.0
+var array<float> closedUsd = array.new<float>()
+var float lastR = na
+var string lastWhy = ""
+
+bool sigLong = false
+bool sigShort = false
+
+// NY-OD-3: ukens åpning (første candle i ny uke) og pris kl. 08:00 NY (close av 07:59-candlen)
+// Ukens åpning som W1-baren i MT5 (lookahead_on på open er trygt: åpningen er kjent fra første candle).
+wkOpen := request.security(syminfo.tickerid, "W", open, lookahead=barmerge.lookahead_on)
+if m == 479
+    pre0 := close
+    pre0T := time
+if m == openMin - 1
+    px929 := close
+    biasW := na(wkOpen) ? 0 : px929 > wkOpen ? 1 : px929 < wkOpen ? -1 : 0
+    biasP := na(pre0) ? 0 : px929 > pre0 ? 1 : px929 < pre0 ? -1 : 0
+    if showBiasLines and not na(pre0) and not na(pre0T) and time - pre0T < 3 * 3600000
+        line.new(pre0T, pre0, time + 60000 * (1 + breakWin + confirmW), pre0, xloc=xloc.bar_time, color=color.new(color.purple, 20), style=line.style_dashed, width=1)
+        label.new(pre0T, pre0, "08:00", xloc=xloc.bar_time, style=label.style_label_right, color=color.new(color.purple, 30), textcolor=color.white, size=size.tiny)
+    if showBiasLines and not na(wkOpen)
+        line.new(time - 60000 * 150, wkOpen, time + 60000 * (1 + breakWin + confirmW), wkOpen, xloc=xloc.bar_time, color=color.new(color.gray, 20), style=line.style_dashed, width=1)
+        label.new(time - 60000 * 150, wkOpen, "uke-åpn.", xloc=xloc.bar_time, style=label.style_label_right, color=color.new(color.gray, 30), textcolor=color.white, size=size.tiny)
+f_arrow(int d) =>
+    d > 0 ? "▲" : d < 0 ? "▼" : "–"
+// "" = OK, ellers grunnen til at bruddet hoppes over (samme rekkefølge som BiasBlock i EA-en)
+f_biasBlock(int d) =>
+    string r = ""
+    if biasOn
+        if skipNews and isNewsDay
+            r := "CPI/FOMC-dag"
+        else if biasW * d <= 0 and biasP * d <= 0
+            r := "bias mot (uke " + f_arrow(biasW) + " · 08-09:29 " + f_arrow(biasP) + ")"
+    r
+
+// ny range
+if m == openMin - rangeMin
+    rH := high
+    rL := low
+    sH := sH_
+    sL := sL_
+    n0 := close
+    s0 := sC_
+    rStart := time
+    state := 0
+    side := 0
+    kIdx := -1
+    usUp := -1
+    usDn := -1
+    status := "Måler range"
+else if m > openMin - rangeMin and m < openMin and not na(rH) and state == 0
+    rH := math.max(rH, high)
+    rL := math.min(rL, low)
+    sH := math.max(sH, sH_)
+    sL := math.min(sL, sL_)
+
+if m == openMin - 1 and not na(rH)
+    // Boksen = selve rangen 09:00-09:29 NY (15:00-15:29 norsk tid). Prikkede linjer = vinduet for sweep og close utenfor.
+    bool newsBox = biasOn and skipNews and isNewsDay
+    rBox := box.new(rStart, rH, time + 60000, rL, xloc=xloc.bar_time, border_color=color.new(newsBox ? color.red : color.orange, 20), bgcolor=color.new(newsBox ? color.red : color.orange, 85))
+    box.new(time + 60000, rH, time + 60000 * (1 + breakWin), rL, xloc=xloc.bar_time, border_color=color.new(color.blue, 60), bgcolor=color.new(color.blue, 80))
+    if biasOn
+        string bTxt = newsBox ? "CPI/FOMC: ingen handel" : "uke " + f_arrow(biasW) + " · 08-09:29 " + f_arrow(biasP) + (biasW == biasP and biasW != 0 ? " → kun " + (biasW > 0 ? "long" : "short") : biasW != biasP and biasW != 0 and biasP != 0 ? " → begge veier" : "")
+        biasLbl := label.new(rStart, rH, bTxt, xloc=xloc.bar_time, style=label.style_label_lower_left, color=color.new(newsBox ? color.red : color.orange, 25), textcolor=color.white, size=size.tiny,
+             tooltip="NY-OD-3 bias kl. 09:29 NY: pris " + str.tostring(px929, format.mintick) + " mot ukens åpning " + (na(wkOpen) ? "-" : str.tostring(wkOpen, format.mintick)) + " og mot 08:00 " + (na(pre0) ? "-" : str.tostring(pre0, format.mintick)) + ". Bruddet tas bare hvis minst én av dem går samme vei.")
+    line.new(time + 60000, rH, time + 60000 * (1 + breakWin + confirmW), rH, xloc=xloc.bar_time, color=color.new(color.blue, 40), style=line.style_dotted)
+    line.new(time + 60000, rL, time + 60000 * (1 + breakWin + confirmW), rL, xloc=xloc.bar_time, color=color.new(color.blue, 40), style=line.style_dotted)
+
+if m == openMin and state == 0 and not na(rH)
+    state := 1
+
+if state == 1 or state == 2
+    // US500-brudd (registrer første minutt)
+    if usUp < 0 and sH_ > sH
+        usUp := idx
+    if usDn < 0 and sL_ < sL
+        usDn := idx
+
+if state == 1
+    if idx >= breakWin
+        state := 3
+        status := "Ingen sweep innen " + str.tostring(breakWin) + " min"
+    else
+        bool up = high > rH
+        bool dn = low < rL
+        if up and dn
+            state := 3
+            status := "Begge sider tatt, ingen handel"
+        else if up or dn
+            side := up ? 1 : -1
+            kIdx := idx
+            state := 2
+
+if state == 2
+    if idx > kIdx + confirmW
+        state := 3
+        status := "Ingen close utenfor"
+    else
+        bool ok = side > 0 ? close > rH : close < rL
+        if ok
+            state := 3
+            int usI = side > 0 ? usUp : usDn
+            bool usFirst = usI >= 0 and usI < kIdx
+            float rs = side * ((close / n0 - 1.0) - (sC_ / s0 - 1.0)) * 1e4
+            if skipUS and usFirst
+                status := "Hoppet over: US500 brøt først"
+                label.new(bar_index, side > 0 ? high : low, "US500 først", style=side > 0 ? label.style_label_down : label.style_label_up, color=color.new(color.gray, 20), textcolor=color.white, size=size.tiny)
+            else if rs <= minRS
+                status := "Hoppet over: RS " + str.tostring(rs, "#.0") + " bp"
+                label.new(bar_index, side > 0 ? high : low, "RS " + str.tostring(rs, "#.0"), style=side > 0 ? label.style_label_down : label.style_label_up, color=color.new(color.gray, 20), textcolor=color.white, size=size.tiny)
+            else if f_biasBlock(side) != ""
+                string why0 = f_biasBlock(side)
+                status := "Hoppet over: " + why0
+                if str.startswith(why0, "CPI")
+                    nSkipNews += 1
+                else
+                    nSkipBias += 1
+                label.new(bar_index, side > 0 ? high : low, (side > 0 ? "▲ " : "▼ ") + why0, style=side > 0 ? label.style_label_down : label.style_label_up, color=color.new(str.startswith(why0, "CPI") ? color.red : color.gray, 20), textcolor=color.white, size=size.tiny)
+            else
+                tDir := side
+                eP := close
+                float sl0 = side > 0 ? rL : rH
+                float minD = close * minSLPct / 100.0
+                slP := side > 0 ? math.min(sl0, close - minD) : math.max(sl0, close + minD)
+                riskP := math.abs(eP - slP)
+                tpP := eP + tDir * tpR * riskP
+                stopNow := slP
+                slStart := slP
+                beDone := false
+                array.clear(pathT)
+                array.clear(pathP)
+                bestR := 0.0
+                trailed := false
+                added := false
+                tradeTime := time
+                state := 4
+                sigLong := side > 0
+                sigShort := side < 0
+                status := (side > 0 ? "LONG" : "SHORT") + " @ " + str.tostring(eP, format.mintick) + "  RS " + str.tostring(rs, "#.0") + " bp"
+                int tEnd = time + (exitMin - m) * 60000
+                lE := line.new(time, eP, tEnd, eP, xloc=xloc.bar_time, color=color.gray, width=1)
+                lS := line.new(time, slP, tEnd, slP, xloc=xloc.bar_time, color=color.red, width=2)
+                lT := line.new(time, tpP, tEnd, tpP, xloc=xloc.bar_time, color=color.green, width=2)
+                if addR > 0
+                    float aP = eP + tDir * addR * riskP
+                    lA := line.new(time, aP, tEnd, aP, xloc=xloc.bar_time, color=color.orange, style=line.style_dashed)
+                label.new(bar_index, side > 0 ? low : high, stratName + (side > 0 ? " LONG" : " SHORT") + (biasOn ? "\nuke " + f_arrow(biasW) + " · 08-09:29 " + f_arrow(biasP) : "") + "\nSL " + str.tostring(slP, format.mintick) + "\nTP " + str.tostring(tpP, format.mintick), style=side > 0 ? label.style_label_up : label.style_label_down, color=side > 0 ? color.green : color.red, textcolor=color.white, size=size.small)
+                alert("NY-OD-3 " + (side > 0 ? "LONG" : "SHORT") + " NAS100 @ " + str.tostring(eP, format.mintick) + " SL " + str.tostring(slP, format.mintick) + " TP " + str.tostring(tpP, format.mintick) + " | påfyll ved " + str.tostring(eP + tDir * addR * riskP, format.mintick), alert.freq_once_per_bar_close)
+
+// handelsoppfølging (estimat på chartdata, uten spread)
+if state == 4 and time > tradeTime
+    float res = na
+    string why = ""
+    float exitPx = na
+    bool hitS = tDir > 0 ? low <= stopNow : high >= stopNow
+    bool hitT = tDir > 0 ? high >= tpP : low <= tpP
+    float addPx = eP + tDir * addR * riskP
+    if hitS
+        float r1 = tDir * (stopNow - eP) / riskP
+        res := r1 + (added ? addSize * tDir * (stopNow - addPx) / riskP : 0.0)
+        why := trailed ? "TRAIL" : beDone ? "BE" : "SL"
+        exitPx := stopNow
+    else if hitT
+        res := tpR + (added ? addSize * (tpR - addR) : 0.0)
+        why := "TP"
+        exitPx := tpP
+    else if m >= exitMin
+        res := tDir * (close - eP) / riskP + (added ? addSize * tDir * (close - addPx) / riskP : 0.0)
+        why := "16:00"
+        exitPx := close
+    if na(res) and addR > 0 and not added and (tDir > 0 ? high >= addPx : low <= addPx)
+        added := true
+        stopNow := eP
+        beDone := true
+        array.push(pathT, time)
+        array.push(pathP, eP)
+        line.set_y1(lS, eP)
+        line.set_y2(lS, eP)
+        label.new(bar_index, addPx, "+½ / SL→BE", style=label.style_label_left, color=color.new(color.orange, 10), textcolor=color.white, size=size.tiny)
+        alert("NYSE-OD: +" + str.tostring(addR) + "R nådd. Legg til ½ og flytt SL til " + str.tostring(eP, format.mintick), alert.freq_once_per_bar_close)
+    if na(res)
+        bestR := math.max(bestR, tDir > 0 ? (high - eP) / riskP : (eP - low) / riskP)
+        if trStart > 0 and bestR >= trStart
+            float tsl = eP + tDir * (bestR - trDist) * riskP
+            if tDir > 0 ? tsl > stopNow : tsl < stopNow
+                if not trailed
+                    label.new(bar_index, tsl, "tSL", style=label.style_label_left, color=color.new(color.purple, 10), textcolor=color.white, size=size.tiny)
+                    alert("NYSE-OD: +" + str.tostring(trStart) + "R nådd. Trailing SL starter på " + str.tostring(tsl, format.mintick), alert.freq_once_per_bar_close)
+                trailed := true
+                stopNow := tsl
+                array.push(pathT, time)
+                array.push(pathP, tsl)
+                line.set_y1(lS, tsl)
+                line.set_y2(lS, tsl)
+    if not na(res)
+        state := 3
+        status := "Ferdig: " + str.tostring(res, "+#.0;-#.0") + "R"
+        label.new(bar_index, exitPx, stratName + " " + str.tostring(res, "+#.0;-#.0") + "R (" + why + ")", style=label.style_label_left, color=res > 0.01 ? color.new(cWin, 10) : res < -0.01 ? color.new(cLoss, 10) : color.gray, textcolor=color.black, size=size.small)
+        array.push(closedR, res)
+        array.push(closedT, tradeTime)
+        if tradeTime >= pnlFrom
+            float rUsd = (accountSize + simBal) * riskPct / 100.0 * (ddHalvePct > 0 and accountSize + simBal < (accountSize + simPeak) * (1 - ddHalvePct / 100.0) ? 0.5 : 1.0)
+            simBal += res * rUsd
+            simPeak := math.max(simPeak, simBal)
+            array.push(closedUsd, res * rUsd)
+        else
+            array.push(closedUsd, 0.0)
+        lastR := res
+        lastWhy := why
+        if showPath
+            if array.size(pathT) > 0
+                array<chart.point> pts = array.new<chart.point>()
+                array.push(pts, chart.point.from_time(tradeTime, slStart))
+                float lastP = slStart
+                for k = 0 to array.size(pathT) - 1
+                    array.push(pts, chart.point.from_time(array.get(pathT, k), lastP))
+                    lastP := array.get(pathP, k)
+                    array.push(pts, chart.point.from_time(array.get(pathT, k), lastP))
+                array.push(pts, chart.point.from_time(time, lastP))
+                polyline.new(pts, xloc=xloc.bar_time, line_color=res > 0.01 ? cWin : color.orange, line_width=2)
+            line.new(tradeTime, eP, time, exitPx, xloc=xloc.bar_time, color=color.new(uiText, 50), width=1, style=line.style_dotted)
+            label.new(time, exitPx, "", xloc=xloc.bar_time, style=label.style_xcross, size=size.tiny,
+                 color=res > 0.01 ? cWin : res < -0.01 ? cLoss : color.gray,
+                 tooltip=why + " " + str.tostring(exitPx, format.mintick) + " = " + str.tostring(res, "+0.00;-0.00") + "R · " + str.format_time(time, "dd.MM HH:mm", "Europe/Oslo"))
+        line.set_x2(lE, time)
+        line.set_x2(lS, time)
+        line.set_x2(lT, time)
+        if not na(lA)
+            line.set_x2(lA, time)
+
+alertcondition(sigLong, "NY-OD-3 Long", "NY-OD-3 LONG NAS100")
+alertcondition(sigShort, "NY-OD-3 Short", "NY-OD-3 SHORT NAS100")
+
+//==================== Tabell (samme oppsett som SMT-EMA: kompakt for mobil, farger etter chart-tema)
+f_pos(string p) =>
+    p == "Oppe til venstre" ? position.top_left : p == "Midt til høyre" ? position.middle_right : p == "Nede til høyre" ? position.bottom_right : p == "Nede til venstre" ? position.bottom_left : position.top_right
+f_sz(string x) =>
+    x == "Tiny" ? size.tiny : x == "Small" ? size.small : x == "Large" ? size.large : size.normal
+f_money(float v) =>
+    (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
+var table tb = table.new(f_pos(tablePos), 2, 22, border_width=1)
+f_row(int r, string k, string v, color c, string sz) =>
+    table.cell(tb, 0, r + tableGap, k, text_color=color.new(uiText, 25), bgcolor=uiBg, text_size=sz, text_halign=text.align_left)
+    table.cell(tb, 1, r + tableGap, v, text_color=c, bgcolor=uiBg, text_size=sz, text_halign=text.align_right)
+if showTable and barstate.islast
+    string sz = f_sz(tableSizeI)
+    bool compact = tableMode == "Kompakt (mobil)"
+    table.clear(tb, 0, 0, 1, 21)
+    if tableGap > 0
+        for g = 0 to tableGap - 1
+            table.cell(tb, 0, g, " ", text_size=sz)
+    // Simulert P/L fra datoen (bare handler som ligger på chartet)
+    float bal = 0.0
+    float peak = 0.0
+    float dd = 0.0
+    int nW = 0
+    int nN = 0
+    int firstT = na
+    int nC = array.size(closedR)
+    if nC > 0
+        for k = 0 to nC - 1
+            if array.get(closedT, k) >= pnlFrom
+                float r = array.get(closedR, k)
+                bal += array.get(closedUsd, k)
+                peak := math.max(peak, bal)
+                dd := math.max(dd, peak - bal)
+                nN += 1
+                nW += r > 0.01 ? 1 : 0
+                firstT := na(firstT) ? array.get(closedT, k) : firstT
+    float liveR = state == 4 ? tDir * (close - eP) / riskP + (added ? addSize * tDir * (close - (eP + tDir * addR * riskP)) / riskP : 0.0) : na
+    bool halvedNow = ddHalvePct > 0 and accountSize + bal < (accountSize + peak) * (1 - ddHalvePct / 100.0)
+    float riskNowUsd = (accountSize + bal) * riskPct / 100.0 * (halvedNow ? 0.5 : 1.0)
+    float liveUsd = state == 4 ? liveR * riskNowUsd : 0.0
+    float liveBal = accountSize + bal + liveUsd
+    float rsNow = na(n0) or na(s0) ? na : ((close / n0 - 1.0) - (sC_ / s0 - 1.0)) * 1e4
+    color hdr = state == 4 ? color.new(cWin, 35) : color.new(color.blue, 45)
+    table.cell(tb, 0, tableGap, stratName + " · TP " + str.tostring(tpR, "#") + "R · tSL " + str.tostring(trStart, "#") + "R/" + str.tostring(trDist, "#") + "R", text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
+    table.cell(tb, 1, tableGap, state == 4 ? "I handel" : compact ? "1/dag" : "Kun 1 handel per dag", text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
+    f_row(1, "I dag", status, uiText, sz)
+    f_row(2, "Range", na(rH) ? "-" : str.tostring(rL, format.mintick) + " – " + str.tostring(rH, format.mintick) + (compact ? "" : " (" + str.tostring(rH - rL, "#.0") + " pt)"), uiText, sz)
+    bool todayNews = biasOn and skipNews and isNewsDay
+    f_row(10, "Bias (09:29)", not biasOn ? "av (NY-OD-2)" : todayNews ? "CPI/FOMC-dag: ingen handel" : "uke " + f_arrow(biasW) + " · 08-09:29 " + f_arrow(biasP), todayNews ? cLoss : uiText, sz)
+    f_row(3, "NAS vs US500", na(rsNow) ? "-" : str.tostring(rsNow, "+0.0;-0.0") + " bp (min " + str.tostring(minRS, "#.0") + ")", na(rsNow) ? uiText : math.abs(rsNow) > minRS ? cWin : uiText, sz)
+    f_row(4, "Periode", (na(firstT) ? "-" : "fra " + str.format_time(firstT, "dd.MM.yy", "Europe/Oslo")) + " · " + str.tostring(nN) + " tr", uiText, sz)
+    f_row(5, "P/L", f_money(bal) + " · " + (nN > 0 ? str.tostring(100.0 * nW / nN, "0") : "0") + "% vunnet", bal >= 0 ? cWin : cLoss, sz)
+    f_row(6, "Siste", na(lastR) ? "-" : str.tostring(lastR, "+0.0;-0.0") + "R (" + lastWhy + ")", na(lastR) ? uiText : lastR > 0.01 ? cWin : lastR < -0.01 ? cLoss : uiText, sz)
+    f_row(7, "SL / TP", state == 4 ? (trailed ? "tSL " : added ? "BE " : "SL ") + str.tostring(stopNow, format.mintick) + " / " + str.tostring(tpP, format.mintick) : "-", uiText, sz)
+    f_row(8, "Live", state == 4 ? f_money(liveUsd) + " · " + str.tostring(liveR, "+0.00;-0.00") + "R" + (added ? " · +½" : "") : "ingen åpen handel", state == 4 ? (liveR >= 0 ? cWin : cLoss) : uiText, sz)
+    f_row(9, "Balanse", "$" + str.tostring(liveBal, "#,##0") + " (" + str.tostring((liveBal / accountSize - 1) * 100, "+0.0;-0.0") + "%)", liveBal >= accountSize ? cWin : cLoss, sz)
+    if not compact
+        f_row(13, "Hoppet over (bias / CPI-FOMC)", str.tostring(nSkipBias) + " / " + str.tostring(nSkipNews), uiText, sz)
+        f_row(12, "Risiko", str.tostring(riskPct * (halvedNow ? 0.5 : 1.0), "0.0#") + " %" + (halvedNow ? " (halvert)" : "") + " = $" + str.tostring(riskNowUsd, "#,##0") + (na(riskP) ? "" : " · " + str.tostring(riskP, "#.0") + " pt"), uiText, sz)
+        f_row(11, "Maks DD", "$" + str.tostring(dd, "#,##0"), uiText, sz)
