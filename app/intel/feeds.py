@@ -48,6 +48,16 @@ SOURCES: list[Source] = [
     Source("trump", "Trump (Truth Social)", "https://trumpstruth.org/feed", 1.5, True, every=FAST),
     Source("trump_news", "Trump i media", gnews('Trump "Truth Social" (tariff OR stocks OR China OR Fed OR chips)'), 1.0, True),
     Source("whitehouse", "Det hvite hus", "https://www.whitehouse.gov/presidential-actions/feed/", 1.3, True, every=FAST),
+    # Elon Musk (X): X sitt API koster penger og Nitter/xcancel blir stengt jevnlig, så hovedkilden er
+    # Google News-søk på det mediene skriver om postene hans (typisk 5-20 min forsinkelse).
+    # Sett INTEL_MUSK_RSS til en RSS-bro (f.eks. https://xcancel.com/elonmusk/rss) for direkte poster.
+    Source("musk_news", "Elon Musk (X) i media",
+           gnews('"Elon Musk" (posted OR wrote OR tweet OR "on X") (Tesla OR tariffs OR Trump OR AI OR stocks OR DOGE OR Fed)'),
+           1.0, True),
+    # Øvrige VIP-er: finansminister, handelsminister, Dimon, Jensen Huang
+    Source("vip_news", "VIP-uttalelser",
+           gnews('("Treasury Secretary" OR Bessent OR "Commerce Secretary" OR Lutnick OR "Jamie Dimon" OR "Jensen Huang") '
+                 '(says OR said OR warns OR announces)'), 1.0, True),
     # Regulering / eksportkontroll mot amerikansk teknologi
     Source("bis", "Federal Register (BIS)",
            "https://www.federalregister.gov/api/v1/documents.json?conditions[agencies][]=industry-and-security-bureau"
@@ -70,9 +80,14 @@ SOURCES: list[Source] = [
     Source("megacaps", "Megacaps", gnews('(Nvidia OR Apple OR Microsoft OR Alphabet OR Amazon OR Meta OR Tesla OR Broadcom) shares'), 0.8),
 ]
 
+MUSK_RSS = os.getenv("INTEL_MUSK_RSS", "").strip()
+if MUSK_RSS:
+    SOURCES.insert(0, Source("musk", "Elon Musk (X)", MUSK_RSS, 1.2, True, every=60))
+
+FAST_GNEWS = ("trump_news", "musk_news")  # VIP-er: Google-søket kjøres dobbelt så ofte
 
 for _i, _s in enumerate(s for s in SOURCES if "news.google.com" in s.url):
-    _s.every = GNEWS_EVERY // 2 if _s.priority and _s.id == "trump_news" else GNEWS_EVERY
+    _s.every = GNEWS_EVERY // 2 if _s.id in FAST_GNEWS else GNEWS_EVERY
     _s.offset = _i * 67  # spre Google-kallene utover (ca. ett kall i minuttet)
 
 

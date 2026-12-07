@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.intel import calendar, feeds, market, score, service, stories
-from app.models import IntelBlob, IntelItem
+from app.models import IntelBlob, IntelItem, TradeBiasLog
 from app.db import SessionLocal
 from tests.test_system import SENT, setup  # noqa: F401  (gjenbruker fixture og falsk Telegram)
 
@@ -73,8 +73,8 @@ def fakes(monkeypatch):
     with SessionLocal() as s:
         s.query(IntelItem).delete()
         s.query(IntelBlob).delete()
+        s.query(TradeBiasLog).delete()
         s.commit()
-    service._alert_times.clear()
     service.OUTBOX.clear()
     service.PUSHES.clear()
     state = {"rss": rss(now - timedelta(minutes=5))}
@@ -111,7 +111,6 @@ def fakes(monkeypatch):
 
 
 def test_cycle_bias_alerts(fakes, monkeypatch):
-    monkeypatch.setattr(service, "NEWS_ALERTS", True)
     st = asyncio.run(service.cycle(first=True))
     assert not service.OUTBOX  # oppstart: ingen varsler på gammel backlog
     b = st["bias"]["NAS100"]["intraday"]
@@ -121,7 +120,7 @@ def test_cycle_bias_alerts(fakes, monkeypatch):
     fakes["rss"] = fakes["rss"].replace(b"Trump pauses", b"China retaliates with rare earth ban after Trump pauses")
     fakes["rss"] = fakes["rss"].replace(b"US expands chip", b"Commerce adds AI chip makers to entity list; US expands chip")
     asyncio.run(service.cycle(first=False))
-    assert any("BREAKING" in m for m in service.OUTBOX)
+    assert not service.OUTBOX  # vanlige nyheter (også «breaking» fra medier) varsles ikke lenger
     assert not SENT  # aldri til trading-boten
 
 
@@ -131,10 +130,9 @@ def test_brief_locks_once(fakes, monkeypatch):
     monkeypatch.setattr(service, "items_since", lambda since, limit=500: [])
     asyncio.run(service.cycle(first=True, now=t))
     asyncio.run(service.cycle(first=False, now=t + timedelta(minutes=2)))
-    briefs = [m for m in service.OUTBOX if m.startswith("🧭")]
-    assert not SENT
-    assert len(briefs) == 1 and "Låst 15:00" in briefs[0]
+    assert not SENT and not service.OUTBOX  # 15:00-meldingen sendes ikke lenger, den ligger på /bias
     assert service.get_blob("brief:2026-12-02")["bias"]["US500"]
+    assert "Låst 15:00" in service.get_blob("last_bias")["text"]
 
 
 def test_api(fakes, setup):  # noqa: F811
@@ -169,7 +167,6 @@ def test_ai_rescore(fakes, monkeypatch):
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setattr(llm, "classify", classify)
-    monkeypatch.setattr(service, "NEWS_ALERTS", True)
     fakes["rss"] = fakes["rss"].replace(b"Weather is nice", b"Commerce bars Nvidia H20 sales to China")
     st = asyncio.run(service.cycle(first=False))
     titles = [b["title"] for b in calls[0]]
@@ -177,7 +174,7 @@ def test_ai_rescore(fakes, monkeypatch):
     asyncio.run(service.cycle(first=False))
     assert len(calls) == 1 or not calls[-1]  # alle er vurdert: ingenting sendes på nytt
     assert st["sources"]["AI (Claude)"].startswith("ok (")
-    assert any("Nye chip-restriksjoner" in m for m in service.OUTBOX)
+    assert not service.PUSHES  # ikke VIP (og ingen move fra Haiku): stille
     items = service.items_since(datetime.now(UTC) - timedelta(hours=1))
     it = next(i for i in items if "H20" in i.title)
     assert it.ai_note and it.score_nq <= -0.9 and it.breaking
@@ -191,7 +188,6 @@ def test_ai_off_without_key(fakes, monkeypatch):
 
 def test_newsbot(fakes, setup, monkeypatch):  # noqa: F811
     from app.intel import newsbot
-    monkeypatch.setattr(service, "NEWS_ALERTS", True)
     sent = []
 
     async def call(method, **p):
@@ -217,10 +213,11 @@ def test_newsbot(fakes, setup, monkeypatch):  # noqa: F811
     n = len(sent)
     msg("/bias", chat=99)  # fremmed chat får ingenting
     assert len(sent) == n
-    # breaking går til nyhetsboten, ikke trading-boten
+    # vanlige nyheter gir ingen melding, og ingenting går til trading-boten
+    n = len(sent)
     fakes["rss"] = fakes["rss"].replace(b"Weather is nice", b"Commerce adds Nvidia to entity list, export ban on AI chips")
     asyncio.run(service.cycle(first=False))
-    assert any("BREAKING" in x[1] for x in sent) and not SENT
+    assert len(sent) == n and not SENT
 
 
 # ---------------- v2: normalisering, Haiku-analyse, varsler, kilder ----------------
@@ -308,34 +305,19 @@ def test_ai_failure_backs_off(fakes, monkeypatch):
     assert "feilet" in st["sources"]["AI-analyse"] and "ai" in st["bias"]["NAS100"]["intraday"]
 
 
-def test_pre_event_alert_once(fakes, monkeypatch):
+def test_no_pre_event_alerts(fakes, monkeypatch):
     now = datetime.now(UTC)
 
     async def fetch_ff():
         t = (now + timedelta(minutes=8)).isoformat()
         return [{"title": "Non-Farm Employment Change", "time": t, "impact": "High", "forecast": "150K", "previous": "120K",
-                 "actual": None},
-                {"title": "ISM Services PMI", "time": t, "impact": "High", "forecast": "54.6", "previous": "52", "actual": None}]
+                 "actual": None}]
     monkeypatch.setattr(calendar, "fetch_ff", fetch_ff)
     asyncio.run(service.cycle(first=True))
     asyncio.run(service.cycle(first=False))
-    asyncio.run(service.cycle(first=False))
-    pre = [m for m in service.OUTBOX if m.startswith("⏰")]
-    assert len(pre) == 1 and "Non-Farm" in pre[0] and "forv. 150K" in pre[0] and "ISM" not in pre[0]
-
-
-def test_alert_same_story_once(fakes, monkeypatch):
-    monkeypatch.setattr(service, "NEWS_ALERTS", True)
-    asyncio.run(service.cycle(first=True))
-    fakes["rss"] = fakes["rss"].replace(b"Weather is nice", b"Commerce adds Nvidia to entity list, export ban on AI chips")
-    asyncio.run(service.cycle(first=False))
-    n = len([m for m in service.OUTBOX if "BREAKING" in m])
-    assert n == 1
-    # samme sak fra et annet medie: ingen nytt varsel
-    fakes["rss"] = fakes["rss"].replace(b"Commerce adds Nvidia to entity list, export ban on AI chips",
-                                        b"Commerce adds Nvidia to the entity list with export ban on AI chips - Bloomberg")
-    asyncio.run(service.cycle(first=False))
-    assert len([m for m in service.OUTBOX if "BREAKING" in m]) == 1
+    assert not service.OUTBOX  # ingen før-tall-varsler
+    tb = service.trade_bias("NAS100")
+    assert tb["risk_now"] and tb["next_event"]["title"] == "Non-Farm Employment Change"
 
 
 def test_feed_schedule_and_429_backoff(monkeypatch):
@@ -414,13 +396,14 @@ def test_only_red_releases_push(fakes, monkeypatch):
     fakes["rss"] = fakes["rss"].replace(b"Weather is nice", b"Commerce adds Nvidia to entity list, export ban on AI chips")
     asyncio.run(service.cycle(first=False))
     assert not service.PUSHES  # breaking-nyheter gir ikke lenger lyd
-    st["actual"] = "50K"
+    st["actual"] = "20K"
     monkeypatch.setattr(service, "_needs_calendar", lambda state, now: True)
     asyncio.run(service.cycle(first=False))
     assert len(service.PUSHES) == 1
     p = service.PUSHES[0]
-    assert "Non-Farm Employment Change + Unemployment Rate" in p and "faktisk <b>50K</b>" in p and "under forventet" in p
-    assert "bullish" in p and "rentelette" in p and "ISM" not in p and "Bias nå" in p
+    assert "Non-Farm Employment Change" in p and "Unemployment Rate" in p and "faktisk <b>20K</b>" in p
+    assert "under forventet" in p and "NQ ↑ opp" in p and "rentelette" in p and "ISM" not in p
+    assert "BIAS NAS100" in p and "→" in p and "lenke" in p
     asyncio.run(service.cycle(first=False))
     assert len(service.PUSHES) == 1  # én gang
 
@@ -470,4 +453,4 @@ def test_no_lock_on_first_cycle_after_restart(fakes, monkeypatch):
     asyncio.run(service.cycle(first=True, now=t))
     assert not service.get_blob("brief:2026-12-02")
     asyncio.run(service.cycle(first=False, now=t + timedelta(seconds=30)))
-    assert service.get_blob("brief:2026-12-02") and not service.PUSHES  # 15:00-meldingen er stille
+    assert service.get_blob("brief:2026-12-02") and not service.OUTBOX  # 15:00-meldingen sendes ikke

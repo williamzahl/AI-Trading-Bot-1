@@ -42,6 +42,12 @@ services:
         value: "on"
       - key: INTEL_BRIEF_TIME
         value: "15:00"
+      # Maks antall varsler med lyd per dag (bare superviktige hendelser)
+      - key: INTEL_MAX_ALERTS_PER_DAY
+        value: "6"
+      # Valgfritt: RSS-bro for Elon Musk sine X-poster (f.eks. https://xcancel.com/elonmusk/rss). Tom = Google News.
+      - key: INTEL_MUSK_RSS
+        sync: false
       # Valgfritt: krev ?key=... for /intel-sidene
       # Egen Telegram-bot kun for nyheter (lag hos @BotFather). Første /start blir eier.
       - key: NEWS_TELEGRAM_BOT_TOKEN

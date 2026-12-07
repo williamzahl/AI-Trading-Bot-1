@@ -4,15 +4,19 @@
 /intel/bias.json   all bias, kalender og risikovinduer (maskinlesbart)
 /intel/bias.txt    én linje for EA-er: LABEL;score;LOCKED|LIVE;dag;risiko_nå (symbol NAS100, US500 eller COMBINED)
 /intel/news.json   siste vurderte nyheter
+/intel/trade_bias.json?symbol=NAS100   handels-BIAS for EA-ene (samme som service.trade_bias())
+/intel/trade_bias_history.csv?days=90  hver endring av handels-BIAS, for etterkontroll
 Sett INTEL_PAGE_KEY i Render for å kreve ?key=... (valgfritt).
 """
+import csv
 import html
+import io
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 from app.intel import service
 from app.intel.service import HORIZONS, OSLO, SYMBOLS
@@ -46,6 +50,27 @@ def news_json(key: str | None = Query(None), hours: int = Query(24, ge=1, le=336
     _check(key)
     items = service.items_since(datetime.now(UTC) - timedelta(hours=hours))
     return [_item(i) for i in items if not only_scored or i.score_nq or i.score_es]
+
+
+@router.get("/intel/trade_bias.json")
+def trade_bias_json(symbol: str = Query("NAS100"), key: str | None = Query(None)):
+    _check(key)
+    if service.ALIASES.get(symbol.upper().strip()) not in SYMBOLS:
+        raise HTTPException(status_code=400, detail=f"symbol {list(SYMBOLS)}")
+    return service.trade_bias(symbol)
+
+
+@router.get("/intel/trade_bias_history.csv")
+def trade_bias_history_csv(days: int = Query(90, ge=1, le=3650), key: str | None = Query(None)):
+    _check(key)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["time_utc", "day", "symbol", "kind", "label", "score", "reasons"])
+    for r in service.trade_history(days):
+        at = r.at if r.at.tzinfo else r.at.replace(tzinfo=UTC)
+        w.writerow([at.astimezone(UTC).isoformat(), r.day, r.symbol, r.kind, r.label, f"{r.score:.3f}", r.reasons or ""])
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=trade_bias_history.csv"})
 
 
 def _in_window(windows: list[dict], now: datetime | None = None) -> bool:

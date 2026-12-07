@@ -21,8 +21,11 @@ HELP = ("📰 Nyhetsbot for NAS100 og US500\n\n"
         "/bias – bias for 1 dag og 1 uke, viktigste nyheter og hva som kommer i dag\n"
         "/confirm – Haiku dobbeltsjekker siste /bias mot ferske data\n"
         "/nyheter – siste nyheter med middels/høy viktighet\n\n"
-        "Varsel med lyd: KUN røde ForexFactory-tall (faktisk mot forventet og hva det betyr).\n"
-        "Stille (uten lyd): ⏰ 10 min før CPI/NFP/FOMC, 📰 nyhetslogg for middels/høy viktighet og bias kl. 15:00.")
+        "Varsel med lyd KUN for superviktige hendelser (maks 6 per dag):\n"
+        "• ny uttalelse fra Trump, Musk, Powell/Fed, Dimon, finans-/handelsminister eller Jensen Huang som kan flytte NQ/ES ≈0,5 %\n"
+        "• CPI, NFP eller FOMC klart over/under forventet\n"
+        "• handels-BIAS snur på grunn av en slik nyhet\n"
+        "Alt annet er stille. Låst bias 15:00 ser du med /bias.")
 
 
 def token() -> str:
