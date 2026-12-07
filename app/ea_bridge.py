@@ -1319,16 +1319,16 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
     return sig_id
 
 
-async def _config_change(acc: Account, strat, eid: str, text: str, version: str, login: str) -> None:
+async def _config_change(acc: Account, strat, eid: str, text: str, version: str, login: str) -> bool:
     """EA-en startet med annen modus/risiko enn sist: «Endring i EA» med fra/til."""
     cfg = re.search(r"Modus (\w+), risiko ([\d.]+) %", text)
     if not cfg:
-        return
+        return False
     now_cfg = f"{cfg.group(1)}, risiko {float(cfg.group(2)):g} %"
     old = get_setting(f"ea_cfg:{eid}")
     set_setting(f"ea_cfg:{eid}", now_cfg)
     if not old or old == now_cfg:
-        return
+        return False
     ea = re.match(r"\s*([A-Za-z-]+) v", text)
     label = re.search(r"v[\d.]+ \(([^)]*)\) startet", text)
     num = acc_num(acc)
@@ -1340,6 +1340,7 @@ async def _config_change(acc: Account, strat, eid: str, text: str, version: str,
     lines += [f"startet på konto {_e(login or acc.login or '?')}.", "",
               "Fra:", _e(old), "", "Til:", f"<b>{_e(now_cfg)}</b>"]
     await _tell("\n".join(lines), html_mode=True, kind="ea")
+    return True
 
 
 async def record_event(acc: Account, *, strategy: str, text: str) -> None:
@@ -1355,7 +1356,20 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
         extra = [f"📊 Leste {bars.group(1)}/{bars.group(2)} 1M-bars"] if bars else []
         strat = _strat_for(acc, strategy)
         eid = _eid(acc, strat)
-        await _config_change(acc, strat, eid, text, m.group(1), k.group(1) if k else "")
+        if await _config_change(acc, strat, eid, text, m.group(1), k.group(1) if k else ""):
+            # Ny innstilling: «Endring i EA» erstatter ONLINE/«Startet på nytt». Marker EA-en som oppe
+            # (CAS, så heartbeaten ikke melder ONLINE etterpå) og oppdater «sist sett».
+            cas_setting(f"ea_down:{eid}", "1", "0")
+            set_setting(f"ea_remind:{eid}", "0")
+            set_setting(f"ea_gap:{eid}", "")
+            set_setting(f"ea_online_at:{eid}", str(int(guards.now_utc().timestamp())))
+            with SessionLocal() as s:
+                st = s.get(EAState, eid)
+                if st:
+                    st.last_seen = guards.now_utc()
+                    s.commit()
+            vlog(f"{eid}: ny innstilling -> «Endring i EA», ingen ONLINE")
+            return
         online_at = get_setting(f"ea_online_at:{eid}") or "0"
         if get_setting(f"ea_down:{eid}") != "1" and guards.now_utc().timestamp() - float(online_at) < 120:
             return  # ONLINE er nettopp meldt fra heartbeat

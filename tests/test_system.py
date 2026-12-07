@@ -1108,3 +1108,14 @@ def test_ea_config_change_message(setup):
     assert len(m) == 1 and "NY-OD v4.40" in m[0] and "(NY-OD-3: bias + CPI/FOMC)" in m[0]
     assert "Fra:\nCHALLENGE, risiko 1 %" in m[0] and "Til:\n<b>CHALLENGE, risiko 0.75 %</b>" in m[0]
     assert not any("startet paa konto" in x for x in SENT)
+    assert not any("ONLINE" in x for x in SENT)
+    # også når siste ONLINE er over 2 min gammel: fortsatt bare «Endring i EA»
+    from app.db import SessionLocal
+    from app.models import Setting
+    with SessionLocal() as s:
+        for row in s.query(Setting).filter(Setting.key.like("ea_online_at:%")):
+            row.value = "0"
+        s.commit()
+    SENT.clear()
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("1.00")})
+    assert any("Endring i EA" in x for x in SENT) and not any("ONLINE" in x for x in SENT)
