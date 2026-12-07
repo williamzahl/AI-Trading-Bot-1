@@ -100,21 +100,21 @@ def status_lines(acc) -> list[str]:
         return []
     out = ["🧭 Nyhets-BIAS: "]
     if d["stale"]:
-        out += ["⚠️ utdatert", "   SMT-EMA: begge veier"]
+        out += ["⚠️ utdatert", "      SMT-EMA: begge veier"]
     else:
         sc = f" ({d['score']:+.2f})".replace(".", ",") if isinstance(d["score"], (int, float)) else ""
         since = _hm(d["since"])
         out += [f"{ICON.get(d['label'], '')} <b>{d['label']}</b>{sc}" + (f" siden {since}" if since else ""),
-                f"   SMT-EMA: {_dir(only(d))}"]
+                f"      SMT-EMA: {_dir(only(d))}"]
     out.append("")
     lk = d.get("locked")
     if lk:
         from app.intel import service
         ll = str(lk.get("label") or "NEUTRAL").upper()
         lo = only({"allow": service.allow_for(ll, False, mode="filter")[0]})
-        out += [f"   NY-OD (låst {_hm(lk.get('locked_at'))}): ", f"{ICON.get(ll, '')} {ll} · {_dir(lo)}"]
+        out += [f"      NY-OD (låst {_hm(lk.get('locked_at'))}): ", f"{ICON.get(ll, '')} {ll} · {_dir(lo)}"]
     else:
-        out += ["   NY-OD: ", "låses 09:00 NY (15:00 norsk tid)"]
+        out += ["      NY-OD: ", "låses 09:00 NY (15:00 norsk tid)"]
     return out
 
 
