@@ -52,6 +52,7 @@ Exit-, flytt-SL- og ukjente varsler lagres som info og blir aldri nye ordre.
 | `/pause <strategi\|konto\|alle>` | Stopp nye ordre (`/stopp` = alle) |
 | `/resume <strategi\|konto\|alle>` | Start igjen, opphever også kontostopp (`/handel_paa` = alle) |
 | `/lukk <konto> ja` | Lukk alle posisjoner på kontoen |
+| `/nyod [dager]` | NY-OD-monitor: åpningsrange, brudd og NY-OD-3-resultat før og etter 23/5-handelen (7.12.2026). Sendes også fredag 22:35 |
 
 Dagsrapport sendes kl. `DAILY_SUMMARY_TIME` (norsk tid, standard 23:00).
 

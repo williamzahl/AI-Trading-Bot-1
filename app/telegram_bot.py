@@ -44,7 +44,8 @@ HELP = ("Kommandoer:\n"
         "/lukk <konto> ja – lukk alle posisjoner på kontoen\n"
         "/nullstill <konto> – start dagens tall og stopp på nytt (ny konto eller endret strategi)\n"
         "/nystart <konto> – start kontoen helt på nytt fra i dag (resultat, mål og /stats fra nå)\n"
-        "/innskudd <konto> <beløp> – innskudd (minus = uttak), teller ikke som gevinst")
+        "/innskudd <konto> <beløp> – innskudd (minus = uttak), teller ikke som gevinst\n"
+        "/nyod [dager] – NY-OD-monitor: åpningsrange og brudd før og etter 23/5-handelen (7.12.2026)")
 
 
 # Kommandomenyen i Telegram («/»-knappen)
@@ -57,6 +58,7 @@ COMMANDS = [
     {"command": "handler", "description": "Siste lukkede handler"},
     {"command": "konto", "description": "Aktive kontoer: type, status og mål"},
     {"command": "strategier", "description": "Strategier og risikokontroll"},
+    {"command": "nyod", "description": "NY-OD: åpningsrange og brudd før/etter 7.12"},
     {"command": "varsler", "description": "Velg hvilke varsler du får"},
     {"command": "hjelp", "description": "Alle kommandoer"},
 ]
@@ -1103,6 +1105,10 @@ async def _handle_message(msg: dict) -> None:
         await _reply(chat_id, status_text(arg or None), True)
     elif cmd == "/pnl":
         await _reply(chat_id, pnl_text(), True)
+    elif cmd == "/nyod":
+        from app import nyodmon
+        days = int(arg) if arg.isdigit() else None
+        await _reply(chat_id, nyodmon.report_text(days=days), True)
     elif cmd in ("/stats", "/statistikk"):
         await _reply(chat_id, stats_text(), True)
     elif cmd in ("/accounts", "/alle_kontoer"):
