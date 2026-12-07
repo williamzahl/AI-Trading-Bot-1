@@ -441,11 +441,18 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
     if g.max_loss_pct is not None:
         stop = f" ({g.stop_max_pct:g} %)" if g.stop_max_pct is not None else ""
         lines.append(f"🛡 Totalt: {lv.total_loss_pct:.2f} % av {g.max_loss_pct:g} %{stop}")
+    from app import newsbias  # lokal import: holder telegram_bot fri for intel ved oppstart
+    nb = newsbias.status_lines(acc)
+    if nb:
+        lines += [""] + nb
     strats = registry.get().strategies_for(acc.id)
     if not strats:
         lines += ["", NO_EA]
     for strat in strats:
         lines += [""] + _strategy_lines(strat, acc)
+        warn = newsbias.ea_warning(acc, strat)
+        if warn:
+            lines.append(warn)
     return "\n".join(lines).replace("\n\n\n", "\n\n")
 
 
@@ -488,6 +495,10 @@ def overview_text(accounts: list) -> str:
         login = (st.login if st and st.login else None) or acc.login
         if login:
             lines.append(f"   MT5 · {html.escape(login)}")
+        from app import newsbias  # lokal import
+        bl = newsbias.overview_line(acc)
+        if bl:
+            lines.append(bl)
         pp = lifecycle.period_pnl(acc)
         if pp:
             lines.append(f"   💵 Siden {pp[1]}: <b>{_money(pp[0], True)} $</b>")

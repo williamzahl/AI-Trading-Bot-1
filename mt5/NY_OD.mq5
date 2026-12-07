@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| NY_OD.mq5  (v4.40)                                               |
+//| NY_OD.mq5  (v4.42)                                               |
 //| NAS100 premarket-range breakout ved NY cash open, med US500-filter|
 //|                                                                  |
 //| Regler (NY-tid, Pepperstone servertid = NY + 7 t):               |
@@ -18,6 +18,9 @@
 //|    +273R / 15R for TP 8R uten trailing (siste 12 mnd +92 mot +82)|
 //|    Melder SL/TP som er flyttet manuelt til Telegram.             |
 //| 8. Alt lukkes 16:00 NY (22:00 Oslo). Maks én handel per dag.     |
+//| 10. v4.42 (InpNewsBias = true, konto 3): ingen handel mot nyhets- |
+//|    BIAS laast 09:00 NY (Render: only=long/short i heartbeat).     |
+//|    NEUTRAL, utdatert (>10 min) eller ingen svar = begge veier.    |
 //| 9. v4.40 (NY-OD-3, InpBias = true): bruddet tas bare hvis ukens   |
 //|    candle saa langt (09:29-close mot ukens aapning, W1) ELLER     |
 //|    08:00->09:29 NY (07:59-close til 09:29-close) gaar samme vei.  |
@@ -34,8 +37,8 @@
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NY-OD"
-#property description "NY-OD v4.41 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
-#property version   "4.41"
+#property description "NY-OD v4.42 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
+#property version   "4.42"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -69,6 +72,7 @@ input group "NY-OD-3: bias-filter"
 input bool   InpBias          = false;     // NY-OD-3: krev uke ELLER 08:00-09:29 i bruddretning + hopp over CPI/FOMC
 input bool   InpSkipCPIFOMC   = true;      // (naar InpBias) ingen handel paa CPI- og FOMC-dager
 input string InpExtraSkip     = "";        // Ekstra NY-datoer uten handel, f.eks. "2028-01-12,2028-01-26"
+input bool   InpNewsBias      = false;     // Ingen handel mot nyhets-BIAS fra Render (laast 09:00 NY, konto 3)
 input group "Felles kontovakt (deles med SMT-X1R paa samme konto)"
 input double InpInitialBalance  = 50000;   // Startbalanse (FTMO 50k)
 input double InpStopDailyPct    = 4.0;     // Ingen nye handler ved dagstap % (0 = av)
@@ -76,6 +80,10 @@ input double InpStopMaxPct      = 9.0;     // Ingen nye handler ved totaltap % (
 input double InpFlattenDailyPct = 4.5;     // Lukk ALT ved dagstap % (0 = av)
 input double InpFlattenMaxPct   = 9.5;     // Lukk ALT ved totaltap % (0 = av)
 input bool   InpClearMaxHalt    = false;   // Sett til true én gang for aa oppheve kontostopp (totaltap)
+
+// v4.42: nyhets-BIAS fra siste heartbeat ("long", "short" eller "" = begge)
+string   g_newsOnly = "";   // "long", "short" eller "" (begge) fra siste heartbeat
+datetime g_newsAt = 0;
 
 CTrade trade;
 
@@ -132,7 +140,7 @@ int OnInit()
    if(!GlobalVariableCheck(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NY-OD v4.41%s startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t. Symboler: %s mot %s.", InpBias ? " (NY-OD-3: bias + CPI/FOMC)" : "", login,
+   Say(StringFormat("NY-OD v4.42%s startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t. Symboler: %s mot %s.", InpBias ? " (NY-OD-3: bias + CPI/FOMC)" : "", login,
                     InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY, InpSymNas, InpSymSpx));
    return(INIT_SUCCEEDED);
   }
@@ -301,6 +309,12 @@ void TryEnter(datetime bt, double nasClose)
    // regel 3 (v4.40, NY-OD-3): bias-filter og CPI/FOMC
    string bb = BiasBlock(bt, d);
    if(bb != "") { Say("Ingen NY-OD-trade i dag (NY-OD-3): " + bb); return; }
+   // regel 4 (v4.42): nyhets-BIAS (bare en klar motsatt BIAS stopper)
+   if(InpNewsBias && g_newsOnly != "" && TimeLocal() - g_newsAt < 600)
+     {
+      if(d > 0 && g_newsOnly == "short") { Say("Ingen NY-OD-trade i dag: nyhets-BIAS er SHORT (bruddet var opp)"); return; }
+      if(d < 0 && g_newsOnly == "long")  { Say("Ingen NY-OD-trade i dag: nyhets-BIAS er LONG (bruddet var ned)"); return; }
+     }
 
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double peak = MathMax(GlobalVariableGet(GV_PEAK), bal); GlobalVariableSet(GV_PEAK, peak);
@@ -712,11 +726,19 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.41" + (InpBias ? "&bias=1" : "&bias=0");
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.42" + (InpBias ? "&bias=1" : "&bias=0") + (InpNewsBias ? "&nb=1" : "&nb=0");
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
    if(code == 200 && StringFind(body, "cmd=close_all") == 0) CloseAll("Render: lukk alt");
+   if(code == 200 && InpNewsBias)
+     {
+      string o = "";
+      int k = StringFind(body, "only=");
+      if(k >= 0) { o = StringSubstr(body, k + 5); int e = StringFind(o, ";"); if(e >= 0) o = StringSubstr(o, 0, e); }
+      if(o != g_newsOnly) Print("NY-OD: nyhets-BIAS -> ", o == "" ? "begge veier" : "bare " + o);
+      g_newsOnly = o; g_newsAt = TimeLocal();
+     }
   }
 
 // Meld lukkede NYSE-OD-handler (TP/SL/tidsstopp/manuelt) til Render.

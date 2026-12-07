@@ -49,6 +49,7 @@ class Account:
     guards: Guards = field(default_factory=Guards)
     enabled: bool = True
     program: dict = field(default_factory=dict)  # konto-type og mål (FTMO-fase), se app/lifecycle.py
+    news_bias: str = ""  # "filter" = EA-ene paa kontoen faar bare handle med nyhets-BIAS (app/newsbias.py)
 
     def ea_key(self) -> str:
         return os.getenv(self.ea_key_env, "").strip()
@@ -90,6 +91,7 @@ class Strategy:
     notify_info: bool = False
     abc: bool = False  # A/B/C-risiko (SMT-EMA-2): vises som «Risiko: A/B/C» i /status
     atr_risk: bool = False  # ATR-risiko (SMT-EMA-4): x0,5 i rolig marked, x1,25 ellers, vises i /status
+    bias_locked: bool = False  # nyhets-BIAS: bruk BIAS laast 09:00 NY (NY-OD) i stedet for loepende
     mgmt: str = ""  # risikokontroll i EA-en, vises i /strategier (X1R melder sitt eget valg)
     report_every: int = 0  # milepæl-melding i Telegram etter hver N. lukkede trade (0 = av)
     backtest: dict = field(default_factory=dict)  # forventning fra backtesten: win, avg_r, p10, p50, p90 (R per N trades)
@@ -195,7 +197,20 @@ def _parse_account(aid: str, d: dict) -> Account:
         day_tz=tz, max_open_positions=int(d.get("max_open_positions", 1)),
         symbols=syms, guards=guards, enabled=bool(d.get("enabled", True)),
         program=_parse_program(d.get("program"), where),
+        news_bias=_parse_news_bias(d.get("news_bias"), where),
     )
+
+
+NEWS_BIAS = ("off", "filter")
+
+
+def _parse_news_bias(v, where: str) -> str:
+    if v in (None, "", False):
+        return ""
+    v = str(v).strip().lower()
+    if v not in NEWS_BIAS:
+        raise RegistryError(f"{where}.news_bias: '{v}' (bruk {' eller '.join(NEWS_BIAS)})")
+    return "" if v == "off" else v
 
 
 PROGRAM_TYPES = ("ftmo_trial", "ftmo_p1", "ftmo_p2", "ftmo_funded", "pepperstone", "demo")
@@ -259,6 +274,8 @@ def _parse_strategy(sid: str, d: dict, accounts: dict) -> Strategy:
         kw["abc"] = bool(d["abc"])
     if d.get("atr_risk"):
         kw["atr_risk"] = bool(d["atr_risk"])
+    if d.get("bias_locked"):
+        kw["bias_locked"] = bool(d["bias_locked"])
     if d.get("report_every"):
         kw["report_every"] = int(d["report_every"])
     if d.get("backtest"):
