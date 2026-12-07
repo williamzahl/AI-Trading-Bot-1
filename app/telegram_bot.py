@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import html
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -329,7 +330,11 @@ def _account_head(acc: registry.Account) -> str:
     tag = lifecycle.tag(acc)
     st = guards.get_state(acc.id)
     login = (st.login if st and st.login else None) or acc.login
-    head = f"🏦 <b>{html.escape(acc.name)}</b>" + (f" · {html.escape(tag)}" if tag else "")
+    name = acc.name
+    if lifecycle.is_ftmo(lifecycle.default_kind(acc)) or "ftmo" in name.lower():
+        # «FTMO 50k» -> «FTMO 50 000$»
+        name = re.sub(r"(\d+)k\b", lambda m: f"{int(m[1]) * 1000:,}".replace(",", " ") + "$", name)
+    head = f"🏦 <b>{html.escape(name)}</b>" + (f" · {html.escape(tag)}" if tag else "")
     return head + (f"\n   · {html.escape(login)}" if login else "")
 
 
@@ -1084,8 +1089,7 @@ async def _handle_message(msg: dict) -> None:
     if cmd in ("/hjelp", "/help"):
         await _reply(chat_id, HELP)
     elif cmd == "/status":
-        for part in status_parts(arg or None):
-            await _reply(chat_id, part, True)
+        await _reply(chat_id, status_text(arg or None), True)
     elif cmd == "/pnl":
         await _reply(chat_id, pnl_text(), True)
     elif cmd in ("/stats", "/statistikk"):
