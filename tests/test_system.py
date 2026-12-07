@@ -1105,8 +1105,8 @@ def test_ea_config_change_message(setup):
     SENT.clear()
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("0.75")})
     m = [x for x in SENT if "Endring i EA" in x]
-    assert len(m) == 1 and "NY-OD v4.40" in m[0] and "(NY-OD-3: bias + CPI/FOMC)" in m[0]
-    assert "Fra:\nCHALLENGE, risiko 1 %" in m[0] and "Til:\n<b>CHALLENGE, risiko 0.75 %</b>" in m[0]
+    assert len(m) == 1 and "]\n\nNY-OD v4.40\nstartet på konto 1515466555." in m[0] and "CPI/FOMC" not in m[0]
+    assert "Fra:\nCHALLENGE, risiko 1 %" in m[0] and m[0].endswith("Til:\nCHALLENGE, risiko 0.75 %")
     assert not any("startet paa konto" in x for x in SENT)
     assert not any("ONLINE" in x for x in SENT)
     # også når siste ONLINE er over 2 min gammel: fortsatt bare «Endring i EA»
