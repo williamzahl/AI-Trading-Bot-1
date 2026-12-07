@@ -110,6 +110,56 @@ def head_lines(acc: Account) -> tuple[str, str]:
     return acc.name, ""
 
 
+TAG = {"ftmo_trial": "Free Trial", "ftmo_p1": "Phase 1", "ftmo_p2": "Phase 2", "ftmo_funded": "Funded",
+       "pepperstone": "[Demo]", "demo": "[Demo]"}
+
+
+def tag(acc: Account) -> str:
+    """Kort type bak kontonavnet i kontoblokken: «Phase 1», «[Demo]»."""
+    run = current(acc.id)
+    return TAG.get(run.kind if run else default_kind(acc), "")
+
+
+def ea_live(acc: Account, seconds: int = 300) -> bool:
+    """Har kontoen en EA som har meldt seg nylig (balansen er fersk)?"""
+    from app.models import EAState
+    with SessionLocal() as s:
+        rows = s.query(EAState.last_seen).filter(EAState.account_id == acc.id).all()
+    now = guards.now_utc()
+    return any(r[0] and (now - guards.aware(r[0])).total_seconds() <= seconds for r in rows)
+
+
+def _shift_balance(s, acc: Account, run: AccountRun | None, amount: float) -> None:
+    """Uten EA er balansen gammel: legg innskuddet til den også, så det ikke ser ut som tap."""
+    row = s.get(AccountState, acc.id)
+    if row:
+        for f in ("balance", "equity"):
+            if getattr(row, f) is not None:
+                setattr(row, f, getattr(row, f) + amount)
+    if run and run.last_balance is not None:
+        s.get(AccountRun, run.id).last_balance = run.last_balance + amount
+
+
+def repair_deposits() -> None:
+    """Engangs (07.12.2026): /innskudd på konto uten EA ble vist som tap. Flytt balansen opp med innskuddet."""
+    if get_setting("dep_fix_0712") == "1":
+        return
+    reg, raw = registry.get(), registry.load()
+    with SessionLocal() as s:
+        for aid, acc in reg.accounts.items():
+            over, base = get_setting(f"initial_override:{aid}"), raw.accounts.get(aid)
+            if not over or not base or base.initial_balance is None or reg.strategies_for(aid) or ea_live(acc):
+                continue
+            if s.query(AccountRun).filter(AccountRun.account_id == aid,
+                                          AccountRun.end_reason == "nullstilt med /nystart").first():
+                continue  # /nystart er brukt: startbalansen kom fra balansen, ikke et innskudd
+            amt = float(over) - base.initial_balance
+            if amt:
+                _shift_balance(s, acc, current(aid), amt)
+        s.commit()
+    set_setting("dep_fix_0712", "1")
+
+
 def current(acc_id: str) -> AccountRun | None:
     with SessionLocal() as s:
         return s.query(AccountRun).filter(AccountRun.account_id == acc_id).order_by(AccountRun.id.desc()).first()
@@ -767,9 +817,12 @@ def deposit(acc: Account, amount: float) -> str:
     new = base + amount
     set_setting(f"initial_override:{acc.id}", f"{new:.2f}")
     apply_overrides()
+    live = ea_live(acc)
     with SessionLocal() as s:
         if run:
             s.get(AccountRun, run.id).initial_balance = new
+        if not live:
+            _shift_balance(s, acc, run, amount)
         row = s.get(AccountState, acc.id)
         if row:
             row.initial_balance = new

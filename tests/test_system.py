@@ -168,11 +168,15 @@ def test_pause_resume_via_telegram(setup):
         n = len(SENT)
         tg(cmd)
         assert len(SENT) == n + 1, cmd   # /stats: bare én melding
-    for cmd in ("/status", "/status ftmo1", "/pnl", "/strategier", "/siste", "/siste x1r", "/hjelp"):
+    n = len(SENT)
+    tg("/status")
+    assert len(SENT) == n + 1 + len(registry.get().accounts)   # oversikt + én melding per konto
+    assert "OVERSIKT" in SENT[n] and SENT[n + 1].startswith("1️⃣")
+    for cmd in ("/status ftmo1", "/pnl", "/strategier", "/siste", "/siste x1r", "/hjelp"):
         n = len(SENT)
         tg(cmd)
         assert len(SENT) == n + 1, cmd
-    assert "FTMO 50k" in SENT[-7] and "SMT-EMA-4" in SENT[-7]
+    assert "FTMO 50k" in SENT[-6] and "SMT-EMA-4" in SENT[-6]
     tg("/lukk ftmo1 ja")
     assert poll(c, pos=1).text.startswith("cmd=close_all")
     assert poll(c, pos=0).text == "NONE"
@@ -368,7 +372,7 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
         assert rows["nyod2"].close_profit == -250 and rows["x1r"].closed_at is None
     # /status: én blokk for FTMO med begge EA-ene, egen blokk for Pepperstone
     txt = telegram_bot.status_text()
-    assert txt.count("FTMO 50k</b> · 1515466555") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "NY-OD-3" in txt and "Pepperstone 1" in txt
+    assert txt.count("FTMO 50k</b> · Free Trial\n   · 1515466555") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "NY-OD-3" in txt and "Pepperstone 1" in txt
     assert "v3.10" in txt and "v4.20" in txt
     # Bare NY-OD-3 forsvinner: OFFLINE gjelder bare den
     with SessionLocal() as s:
@@ -434,7 +438,7 @@ def test_x1r_alone_on_konto3(setup):
     assert r.text.startswith("id=")
     assert any("3️⃣ SMT-EMA-1 · [Pepperstone 2]" in m for m in SENT)
     txt = telegram_bot.status_text()
-    assert "3️⃣\n🏦 <b>Pepperstone 2</b> · 62161681" in txt and "4️⃣\n🏦 <b>Pepperstone 3</b> · 62161682" in txt
+    assert "3️⃣\n🏦 <b>Pepperstone 2</b> · [Demo]\n   · 62161681" in txt and "4️⃣\n🏦 <b>Pepperstone 3</b> · [Demo]\n   · 62161682" in txt
     assert "🟢 SMT-EMA-1: 1 trade\n      I dag: <b>+0 $</b> · 0/3 tap" in txt and "SMT-EMA-2: 0 trades" in txt
 
 

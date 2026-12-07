@@ -325,8 +325,12 @@ def _ea_for(strat: registry.Strategy, acc: registry.Account):
 
 
 def _account_head(acc: registry.Account) -> str:
-    login = f" · {acc.login}" if acc.login else ""
-    return f"🏦 <b>{html.escape(acc.name)}</b>{html.escape(login)}"
+    """«🏦 FTMO 50k · Phase 1» og MT5-nummeret på egen linje under."""
+    tag = lifecycle.tag(acc)
+    st = guards.get_state(acc.id)
+    login = (st.login if st and st.login else None) or acc.login
+    head = f"🏦 <b>{html.escape(acc.name)}</b>" + (f" · {html.escape(tag)}" if tag else "")
+    return head + (f"\n   · {html.escape(login)}" if login else "")
 
 
 def _num(n: int) -> str:
@@ -511,14 +515,19 @@ def overview_text(accounts: list) -> str:
 
 
 def status_text(target: str | None = None) -> str:
+    return f"\n\n{LINE}\n\n".join(status_parts(target))
+
+
+def status_parts(target: str | None = None) -> list[str]:
+    """/status som egne meldinger: oversikten først, så én melding per konto."""
     reg = registry.get()
     accounts = list(reg.accounts.values())
     if target:
         strat = reg.strategy(target)
         acc = reg.account(strat.account_id) if strat else reg.account(target)
         if not acc:
-            return f"Fant ingen konto eller strategi «{html.escape(target)}». Se /strategier."
-        return account_block(acc, accounts.index(acc) + 1)
+            return [f"Fant ingen konto eller strategi «{html.escape(target)}». Se /strategier."]
+        return [account_block(acc, accounts.index(acc) + 1)]
     head = [f"📋 <b>STATUS</b> · {datetime.now(OSLO).strftime('%d.%m.%Y - %H:%M')}"]
     if not config.EXECUTION_ENABLED:
         head.append("⛔ EXECUTION_ENABLED er AV i Render: ingen ordre sendes")
@@ -528,7 +537,7 @@ def status_text(target: str | None = None) -> str:
     parts = [top] + [account_block(a, n) for n, a in enumerate(accounts, 1)]
     for num, name in _empty_slots(len(accounts) + 1):
         parts.append(f"{num}\n<b>{html.escape(name) if name else 'Ledig plass'}</b>\n<i>Ikke satt opp ennå.</i>")
-    return f"\n\n{LINE}\n\n".join(parts)
+    return parts
 
 
 def pnl_rows(start: datetime, end: datetime) -> dict[str, tuple[int, int, int, float]]:
@@ -1075,7 +1084,8 @@ async def _handle_message(msg: dict) -> None:
     if cmd in ("/hjelp", "/help"):
         await _reply(chat_id, HELP)
     elif cmd == "/status":
-        await _reply(chat_id, status_text(arg or None), True)
+        for part in status_parts(arg or None):
+            await _reply(chat_id, part, True)
     elif cmd == "/pnl":
         await _reply(chat_id, pnl_text(), True)
     elif cmd in ("/stats", "/statistikk"):
