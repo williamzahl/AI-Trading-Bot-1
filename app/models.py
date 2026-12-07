@@ -168,6 +168,28 @@ class TradeBiasLog(Base):
     reasons: Mapped[str | None] = mapped_column(String(512))
 
 
+class BiasSnapshot(Base):
+    """Handels-BIAS hvert 2. minutt per symbol, med alle delene (marked, nyheter, kalender, Haiku).
+    Brukes av /biasstats: hver trade kobles til biasen den hadde da den åpnet, og andre
+    terskler og vekter kan regnes ut i ettertid uten å vente på nye data."""
+    __tablename__ = "bias_snapshot"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    day: Mapped[str] = mapped_column(String(10))
+    symbol: Mapped[str] = mapped_column(String(16))
+    label: Mapped[str] = mapped_column(String(8))          # live-merkelapp (med 10 min hysterese)
+    locked: Mapped[str | None] = mapped_column(String(8))  # låst 09:00 NY, ellers tom
+    score: Mapped[float] = mapped_column(Float)            # samlet intraday-score (det merkelappen bygger på)
+    quant: Mapped[float | None] = mapped_column(Float)     # regler uten Haiku
+    market: Mapped[float | None] = mapped_column(Float)
+    news: Mapped[float | None] = mapped_column(Float)
+    calendar: Mapped[float | None] = mapped_column(Float)
+    ai: Mapped[float | None] = mapped_column(Float)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    override: Mapped[bool] = mapped_column(Boolean, default=False)  # superviktig nyhet aktiv
+
+
 class IntelBlob(Base):
     """JSON-tilstand for intel (bias, kalender, markedsdata, 15:00-snapshot)."""
     __tablename__ = "intel_blob"

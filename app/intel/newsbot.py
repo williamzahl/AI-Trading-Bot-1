@@ -2,7 +2,7 @@
 
 Lag boten hos @BotFather og sett NEWS_TELEGRAM_BOT_TOKEN i Render.
 Første som sender /start blir eier (eller sett NEWS_TELEGRAM_CHAT_ID).
-Kommandoer: /bias, /nyheter, /hjelp.
+Kommandoer: /bias, /biasstats, /nyheter, /hjelp.
 """
 import hashlib
 import logging
@@ -20,12 +20,14 @@ OWNER_KEY = "news_owner_chat_id"
 HELP = ("📰 Nyhetsbot for NAS100 og US500\n\n"
         "/bias – bias for 1 dag og 1 uke, viktigste nyheter og hva som kommer i dag\n"
         "/confirm – Haiku dobbeltsjekker siste /bias mot ferske data\n"
-        "/nyheter – siste nyheter med middels/høy viktighet\n\n"
+        "/nyheter – siste nyheter med middels/høy viktighet\n"
+        "/biasstats – hjelper BIAS-filteret? R med/mot/nøytral, terskler og vekter\n\n"
         "Varsel med lyd KUN for superviktige hendelser (maks 6 per dag):\n"
         "• ny uttalelse fra Trump, Musk, Powell/Fed, Dimon, finans-/handelsminister eller Jensen Huang som kan flytte NQ/ES ≈0,5 %\n"
         "• CPI, NFP eller FOMC klart over/under forventet\n"
         "• handels-BIAS snur på grunn av en slik nyhet\n"
-        "Alt annet er stille. Låst bias 15:00 ser du med /bias.")
+        "Alt annet er stille. Låst bias (09:00 NY) ser du med /bias.\n"
+        "/biasstats kommer også av seg selv fredag kveld, uten lyd.")
 
 
 def token() -> str:
@@ -94,6 +96,7 @@ async def setup_webhook() -> None:
     await call("setMyCommands", commands=[
         {"command": "bias", "description": "Bias 1 dag og 1 uke + viktigste nyheter"},
         {"command": "confirm", "description": "Haiku dobbeltsjekker siste /bias"},
+        {"command": "biasstats", "description": "Hjelper BIAS-filteret? (R med/mot)"},
         {"command": "nyheter", "description": "Siste nyheter (middels/høy)"},
         {"command": "hjelp", "description": "Hjelp"}])
 
@@ -125,6 +128,10 @@ async def handle_update(update: dict) -> None:
     elif cmd == "/confirm":
         await send("🔎 Haiku dobbeltsjekker siste /bias …", chat_id, silent=True)
         await send(await service.confirm_text(), chat_id)
+    elif cmd == "/biasstats":
+        from app.intel import biasstats
+        days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+        await send(biasstats.report_text(days=days), chat_id)
     elif cmd in ("/nyheter", "/news"):
         await send(service.news_text(), chat_id)
     else:

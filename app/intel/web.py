@@ -6,6 +6,7 @@
 /intel/news.json   siste vurderte nyheter
 /intel/trade_bias.json?symbol=NAS100   handels-BIAS for EA-ene (samme som service.trade_bias())
 /intel/trade_bias_history.csv?days=90  hver endring av handels-BIAS, for etterkontroll
+/intel/bias_snapshots.csv?days=30      BIAS hvert 2. minutt med alle delene (skyggemodus, for analyse)
 Sett INTEL_PAGE_KEY i Render for å kreve ?key=... (valgfritt).
 """
 import csv
@@ -71,6 +72,25 @@ def trade_bias_history_csv(days: int = Query(90, ge=1, le=3650), key: str | None
         w.writerow([at.astimezone(UTC).isoformat(), r.day, r.symbol, r.kind, r.label, f"{r.score:.3f}", r.reasons or ""])
     return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": "attachment; filename=trade_bias_history.csv"})
+
+
+@router.get("/intel/bias_snapshots.csv")
+def bias_snapshots_csv(days: int = Query(30, ge=1, le=3650), key: str | None = Query(None)):
+    _check(key)
+    from sqlalchemy import select
+    from app.db import SessionLocal
+    from app.models import BiasSnapshot
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    cols = ["day", "symbol", "label", "locked", "score", "quant", "market", "news", "calendar", "ai", "confidence", "override"]
+    w.writerow(["time_utc"] + cols)
+    with SessionLocal() as s:
+        for r in s.scalars(select(BiasSnapshot).where(BiasSnapshot.at >= datetime.now(UTC) - timedelta(days=days))
+                           .order_by(BiasSnapshot.at, BiasSnapshot.id)):
+            at = r.at if r.at.tzinfo else r.at.replace(tzinfo=UTC)
+            w.writerow([at.astimezone(UTC).isoformat()] + ["" if getattr(r, c) is None else getattr(r, c) for c in cols])
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=bias_snapshots.csv"})
 
 
 def _in_window(windows: list[dict], now: datetime | None = None) -> bool:

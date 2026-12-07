@@ -1,6 +1,6 @@
 """Fundamental Intelligence: samler nyheter, kalender og markedsdata, regner ut
-bias for NAS100 og US500 (intraday / swing / lang sikt), og låser dagens bias kl. 15:00
-norsk tid (før NY-åpning 15:30). trade_bias() er handels-BIAS-en EA-ene på konto 3 følger.
+bias for NAS100 og US500 (intraday / swing / lang sikt), og låser dagens bias kl. 09:00
+New York-tid (15:00 norsk tid det meste av året, 14:00 i ukene da USA og Europa bytter sommertid ulikt). trade_bias() er handels-BIAS-en EA-ene på konto 3 følger.
 Telegram-varsler (med lyd) kun for superviktige hendelser, maks INTEL_MAX_ALERTS_PER_DAY per dag.
 
 Handelsdagen nullstilles 22:15 norsk tid (etter US-stengning). Mandag tar med
@@ -19,18 +19,20 @@ from sqlalchemy import delete, select
 
 from app.db import SessionLocal
 from app.intel import calendar, feeds, llm, market, score, stories
-from app.models import IntelBlob, IntelItem, TradeBiasLog
+from app.models import BiasSnapshot, IntelBlob, IntelItem, TradeBiasLog
 
 log = logging.getLogger("smt-bot")
 OSLO = ZoneInfo("Europe/Oslo")
+NY = ZoneInfo("America/New_York")
 UTC = timezone.utc
 
 ENABLED = os.getenv("INTEL_ENABLED", "on").strip().lower() in ("on", "true", "1")
 ALERTS = os.getenv("INTEL_ALERTS", "on").strip().lower() in ("on", "true", "1")
-BRIEF_TIME = os.getenv("INTEL_BRIEF_TIME", "15:00").strip()
+LOCK_NY = os.getenv("INTEL_LOCK_NY", "09:00").strip()  # låsing i New York-tid (NY-OD-rangen starter 09:00 NY)
 POLL_SECONDS = int(os.getenv("INTEL_POLL_SECONDS", "30"))  # hver kilde har eget intervall i feeds.py
 MAX_ALERTS_PER_DAY = int(os.getenv("INTEL_MAX_ALERTS_PER_DAY", "6"))  # bare superviktige varsler, med lyd
 RESET_HM = (22, 15)
+SNAPSHOT_DAYS = int(os.getenv("INTEL_SNAPSHOT_DAYS", "400"))  # hvor lenge BIAS-loggen (bias_snapshot) beholdes
 SYMBOLS = {"NAS100": "NQ", "US500": "ES"}
 HORIZONS = {"intraday": "1 dag", "swing": "1 uke", "long": "Lang sikt (uker)"}
 THRESHOLD = 0.2
@@ -289,13 +291,32 @@ def risk_windows(events: list[dict], now: datetime | None = None, minutes: int =
     return out
 
 
-def brief_due(now: datetime | None = None) -> bool:
-    now = (now or datetime.now(UTC)).astimezone(OSLO)
+def _lock_hm() -> tuple[int, int] | None:
     try:
-        hh, mm = (int(x) for x in BRIEF_TIME.split(":"))
+        hh, mm = (int(x) for x in LOCK_NY.split(":"))
+        return hh, mm
     except ValueError:
+        return None
+
+
+def lock_time(now: datetime | None = None) -> str:
+    """Låsetidspunktet i norsk tid for dagen, f.eks. «15:00 (09:00 NY)»."""
+    now = now or datetime.now(UTC)
+    hm = _lock_hm()
+    if not hm:
+        return "av"
+    ny = now.astimezone(NY).replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
+    return f"{ny.astimezone(OSLO).strftime('%H:%M')} ({ny.strftime('%H:%M')} NY)"
+
+
+def brief_due(now: datetime | None = None) -> bool:
+    """Låsing kl. 09:00 New York-tid, frem til nullstilling 22:15 norsk tid."""
+    now = now or datetime.now(UTC)
+    hm = _lock_hm()
+    if not hm:
         return False
-    return now.weekday() < 5 and (hh, mm) <= (now.hour, now.minute) < RESET_HM
+    ny, osl = now.astimezone(NY), now.astimezone(OSLO)
+    return ny.weekday() < 5 and hm <= (ny.hour, ny.minute) and (osl.hour, osl.minute) < RESET_HM
 
 
 def snapshot(now: datetime | None = None) -> dict:
@@ -308,7 +329,7 @@ def snapshot(now: datetime | None = None) -> dict:
         "name": "NASDAQ & S&P500 Fundamental Intelligence",
         "updated": state.get("updated"), "day": day,
         "session_start": session_start(now).astimezone(UTC).isoformat(),
-        "locked": bool(brief), "brief_time": BRIEF_TIME,
+        "locked": bool(brief), "brief_time": lock_time(now),
         "live": state.get("bias") or {}, "brief": brief,
         "analysis": state.get("analysis"), "fear_greed": state.get("fear_greed"),
         "risk_windows": state.get("risk_windows", []),
@@ -369,7 +390,7 @@ def analysis_context(state: dict, now: datetime) -> str:
     osl = now.astimezone(OSLO)
     day_items = items_since(start)
     parts = [f"Tid nå: {DAYS_NO[osl.weekday()]} {osl.strftime('%d.%m.%Y %H:%M')} norsk tid. "
-             f"Handelsdagen startet {session_start(now).strftime('%a %H:%M')}. NY åpner 15:30, bias låses {BRIEF_TIME}."]
+             f"Handelsdagen startet {session_start(now).strftime('%a %H:%M')}. NY åpner 09:30 NY-tid, bias låses {lock_time(now)}."]
     parts.append("\n## Marked\n" + ("\n".join(_fmt_mkt(state.get("market", {}), state.get("fear_greed"))) or "ingen data"))
 
     bias = state.get("bias") or {}
@@ -516,7 +537,7 @@ def summary_text(now: datetime | None = None, locked_view: bool = False) -> str:
     start = session_start(now).astimezone(UTC)
     head = f"🧭 <b>Bias {DAYS_NO[osl.weekday()]} {osl.strftime('%d.%m')}</b> · {osl.strftime('%H:%M')}"
     if locked_view:
-        head += f"\n🔒 Låst {BRIEF_TIME} (dagens fasit før NY-åpning)"
+        head += f"\n🔒 Låst {lock_time(now)} (dagens fasit før NY-åpning)"
     lines = [head]
     if not bias:
         lines.append("\nIngen data ennå. Første innsamling kjører et par minutter etter oppstart.")
@@ -530,7 +551,7 @@ def summary_text(now: datetime | None = None, locked_view: bool = False) -> str:
     if snap["locked"] and not locked_view:
         lb = (snap["brief"]["bias"].get(COMBINED) or {}).get("intraday")
         if lb:
-            lines.append(f"🔒 Låst {BRIEF_TIME}: {_line(lb)}")
+            lines.append(f"🔒 Låst {lock_time(now)}: {_line(lb)}")
 
     for name in SYMBOLS:
         res = bias.get(name) or {}
@@ -740,12 +761,29 @@ def _needs_calendar(state: dict, now: datetime) -> bool:
 # ---------------- handels-BIAS (det EA-ene på konto 3 følger) ----------------
 # Bygger på intraday-scoren fra compute_bias(). LONG >= +0,25, SHORT <= -0,25, ellers NEUTRAL.
 # En ny merkelapp gjelder først når den har holdt seg i 10 min (hysterese), unntatt rett etter en
-# superviktig nyhet, da den kan snu straks. «locked» settes 15:00 Oslo, alt nullstilles 22:15.
+# superviktig nyhet, da den kan snu straks. «locked» settes 09:00 NY, alt nullstilles 22:15 Oslo.
+#
+# Sikker regel (7.12.2026): bare en klar MOTSATT bias blokkerer. NEUTRAL og stale (gamle data / feil)
+# tillater begge retninger, så strategiene faller tilbake til det backtesten har vist.
+# INTEL_BIAS_MODE=shadow (standard): ingenting blokkeres, men «would_block» viser hva filteret ville gjort.
+# INTEL_BIAS_MODE=filter: «allow» følger regelen over. EA-er leser allow.long / allow.short.
 
 TRADE_THRESHOLD = float(os.getenv("INTEL_TRADE_THRESHOLD", "0.25"))
 TRADE_HOLD = timedelta(minutes=int(os.getenv("INTEL_TRADE_HOLD_MINUTES", "10")))
 OVERRIDE_WINDOW = timedelta(minutes=int(os.getenv("INTEL_OVERRIDE_MINUTES", "30")))  # superviktig nyhet kan snu straks
 STALE_AFTER = timedelta(minutes=10)
+
+
+def bias_mode() -> str:
+    return "filter" if os.getenv("INTEL_BIAS_MODE", "shadow").strip().lower() == "filter" else "shadow"
+
+
+def allow_for(label: str, stale: bool, mode: str | None = None) -> tuple[dict, str | None]:
+    """(allow, would_block): bare en klar motsatt bias blokkerer; NEUTRAL og stale tillater alt."""
+    mode = mode or bias_mode()
+    rule = {"long": stale or label != "SHORT", "short": stale or label != "LONG"}
+    would = None if stale else "LONG" if label == "SHORT" else "SHORT" if label == "LONG" else None
+    return (rule if mode == "filter" else {"long": True, "short": True}), would
 RISK_EVENTS = r"\b(cpi|non-farm|nfp|fomc|federal funds|ppi|retail sales)\b"
 ALIASES = {"NAS100": "NAS100", "NQ": "NAS100", "US100": "NAS100", "USTEC": "NAS100", "NDX": "NAS100",
            "US500": "US500", "ES": "US500", "SPX500": "US500", "SPX": "US500"}
@@ -800,7 +838,7 @@ def update_trade(trade: dict | None, bias: dict, now: datetime, override: str | 
 
 
 def lock_trade(trade: dict, now: datetime) -> list[dict]:
-    """15:00: låser dagens handels-BIAS (én gang per handelsdag)."""
+    """09:00 NY: låser dagens handels-BIAS (én gang per handelsdag)."""
     changes = []
     for sym, t in trade["symbols"].items():
         if t.get("locked"):
@@ -853,6 +891,7 @@ def trade_bias(symbol: str = "NAS100", now: datetime | None = None) -> dict:
         keys = _key_events(state.get("events", []))
         risk = any(abs(now - tm) <= timedelta(minutes=15) for tm, _ in keys)
         nxt = next(((tm, e) for tm, e in keys if tm > now), None)
+        allow, would = allow_for(t["live"]["label"], bool(stale))
         return {
             "day": day, "symbol": sym,
             "live": dict(t["live"]),
@@ -862,6 +901,7 @@ def trade_bias(symbol: str = "NAS100", now: datetime | None = None) -> dict:
             "next_event": {"title": nxt[1]["title"], "time": nxt[0].astimezone(UTC).isoformat()} if nxt else None,
             "reasons": list(t.get("reasons") or [])[:3],
             "updated_at": updated, "stale": bool(stale),
+            "mode": bias_mode(), "allow": allow, "would_block": would,
         }
     except Exception as e:  # aldri unntak ut til trading-boten
         log.warning("trade_bias feilet: %s", e)
@@ -871,7 +911,8 @@ def trade_bias(symbol: str = "NAS100", now: datetime | None = None) -> dict:
             day = None
         return {"day": day, "symbol": sym, "live": {"label": "NEUTRAL", "score": 0.0, "since": None, "confidence": None},
                 "locked": None, "pending": None, "risk_now": False, "next_event": None,
-                "reasons": [f"Intel-feil: {type(e).__name__}"[:110]], "updated_at": None, "stale": True}
+                "reasons": [f"Intel-feil: {type(e).__name__}"[:110]], "updated_at": None, "stale": True,
+                "mode": bias_mode(), "allow": {"long": True, "short": True}, "would_block": None}
 
 
 # ---------------- superviktige varsler (de eneste med lyd) ----------------
@@ -1088,6 +1129,11 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
     set_blob("trade", trade)
     log_trade_changes(changes, day, now)
     set_blob("state", state)
+    try:  # skyggemodus: lagre biasen hvert 2. minutt, så hver trade kan kobles til den i /biasstats
+        from app.intel import biasstats
+        biasstats.record(trade, state["bias"], now)
+    except Exception:
+        log.exception("BIAS-logg feilet")
 
     if not first:
         # ENESTE meldinger med lyd: superviktige hendelser (maks MAX_ALERTS_PER_DAY per dag)
@@ -1100,7 +1146,17 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
             await _push(state, day, flip_text(trade, before, after))
         set_blob("state", state)
 
-    # 15:00-låsing av /bias-teksten: én gang per handelsdag, stille (vises bare på /bias)
+    if not first:  # ukentlig /biasstats (fredag kveld, uten lyd)
+        try:
+            from app.intel import biasstats
+            if biasstats.weekly_due(state, now):
+                state["biasstats_week"] = biasstats.week_key(now)
+                set_blob("state", state)
+                await _send(biasstats.report_text(now), silent=True)
+        except Exception:
+            log.exception("Ukentlig /biasstats feilet")
+
+    # 09:00 NY-låsing av /bias-teksten: én gang per handelsdag, stille (vises bare på /bias)
     if locking:
         brief = {"day": day, "locked_at": now.isoformat(), "bias": state["bias"],
                  "risk_windows": state["risk_windows"], "analysis": state.get("analysis")}
@@ -1113,6 +1169,7 @@ def prune(now: datetime | None = None) -> None:
     now = now or datetime.now(UTC)
     with SessionLocal() as s:
         s.execute(delete(IntelItem).where(IntelItem.published_at < now - timedelta(days=30)))
+        s.execute(delete(BiasSnapshot).where(BiasSnapshot.at < now - timedelta(days=SNAPSHOT_DAYS)))
         s.commit()
 
 
