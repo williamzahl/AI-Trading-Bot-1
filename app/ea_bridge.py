@@ -1330,15 +1330,12 @@ async def _config_change(acc: Account, strat, eid: str, text: str, version: str,
     if not old or old == now_cfg:
         return False
     ea = re.match(r"\s*([A-Za-z-]+) v", text)
-    label = re.search(r"v[\d.]+ \(([^)]*)\) startet", text)
     num = acc_num(acc)
     lines = [f"{num} <b>Endring i EA</b>".strip(), "",
-             f"[{_e(strat.name if strat else '?')} · {_e(acc.name)}]",
-             f"{_e(ea.group(1) if ea else 'EA')} v{_e(version)}", ""]
-    if label:
-        lines.append(f"({_e(label.group(1))})")
-    lines += [f"startet på konto {_e(login or acc.login or '?')}.", "",
-              "Fra:", _e(old), "", "Til:", f"<b>{_e(now_cfg)}</b>"]
+             f"[{_e(strat.name if strat else '?')} · {_e(acc.name)}]", "",
+             f"{_e(ea.group(1) if ea else 'EA')} v{_e(version)}",
+             f"startet på konto {_e(login or acc.login or '?')}.", "",
+             "Fra:", _e(old), "", "Til:", _e(now_cfg)]
     await _tell("\n".join(lines), html_mode=True, kind="ea")
     return True
 
