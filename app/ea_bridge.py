@@ -15,7 +15,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from app import config, guards, lifecycle, registry, telegram_bot
+from app import config, guards, lifecycle, newsbias, registry, telegram_bot
 from app.db import SessionLocal, cas_setting, get_setting, set_setting, update_setting
 from app.executor import Skip, check_all, tag
 from app.models import EAState, Signal
@@ -1181,8 +1181,9 @@ async def record_modified(acc: Account, *, strategy: str, position: str, sl: str
 
 async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: str = "", vps: str = "",
                     balance: str = "", equity: str = "", positions: str = "", version: str = "",
-                    conn: str = "", mgmt: str = "", abc: str = "") -> str:
-    """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler)."""
+                    conn: str = "", mgmt: str = "", abc: str = "", nb: str = "") -> str:
+    """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler).
+    Konto med news_bias: filter faar i tillegg ";bias=LONG;only=long" (se app/newsbias.py)."""
     strat = _strat_for(acc, strategy)
     if strategy and not strat:
         # Feil InpStrategyId: lagre ingen status for den (ellers blir den en «konto-EA» som senere
@@ -1225,7 +1226,8 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
     if not why and strat:
         # Samme regler som /status viser: av, pauset, maks tap og maks trades per dag
         why = guards.strategy_block(strat, acc)
-    return f"block={why}" if why else "NONE"
+    newsbias.note_ea(strat, nb)
+    return (f"block={why}" if why else "NONE") + newsbias.suffix(acc, strat)
 
 
 def _strat_for(acc: Account, strategy: str):

@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_EMA.mq5  (v3.55)                                             |
+//| SMT_EMA.mq5  (v3.57)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -31,6 +31,9 @@
 //|  - v3.52: nytt navn SMT-EMA (tidligere SMT-X1R), samme regler.    |
 //|  - v3.53: melder A/B/C av/på til Render (vises i /status).        |
 //|  - v3.54: melder også lukking gjort for hånd i MT5 (MC) til Render. |
+//|  - v3.57: nyhets-BIAS (InpNewsBias = true, konto 3): Render sier  |
+//|    i heartbeat-svaret only=long/short. Signal mot BIAS hoppes     |
+//|    over. NEUTRAL, utdatert (>10 min) eller ingen svar = begge.    |
 //|  - v3.55: SMT-EMA-4 = SMT-EMA-2 + ATR-risiko (InpATRRisk = true). |
 //|    Forhold = ATR(14) paa H1 (snitt av true range, siste hele time |
 //|    foer signal-candlen) / median av ATR siste 480 H1-barer.       |
@@ -52,8 +55,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-EMA"
-#property description "SMT-EMA v3.55 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
-#property version   "3.56"
+#property description "SMT-EMA v3.57 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
+#property version   "3.57"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -124,6 +127,7 @@ input string InpStrategyId    = "x1r";  // Strategi-id i strategies.yaml
 input int    InpHeartbeatSec  = 5;      // Status til Render hvert N sek
 input int    InpHttpTimeoutMs = 3000;   // Maks ventetid paa Render (ms)
 input bool   InpObeyRender    = true;   // Foelg pause/stopp og "lukk alt" fra Render naar den svarer
+input bool   InpNewsBias      = false;  // Bare handle i retning av nyhets-BIAS fra Render (konto 3)
 
 input group "A/B/C-risiko (test paa konto 4)"
 input bool   InpABC           = false;  // Juster risiko etter oppsett A/B/C (false = lik risiko som foer)
@@ -150,7 +154,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.56";
+const string VER = "3.57";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -635,6 +639,8 @@ string   g_queue[];
 datetime g_nextNet = 0, g_lastHb = 0;
 int      g_netFails = 0;
 string   g_renderBlock = "";
+string   g_newsOnly = "";      // "long", "short" eller "" (begge) fra siste heartbeat
+datetime g_newsAt = 0;
 datetime g_renderBlockAt = 0;
 string   GV_HALTMAX, GV_HALTDAY;
 long     g_lastFlattenDay = -1;
@@ -974,6 +980,11 @@ void OnSignal(const Sig &s)
    string g = GuardBlock();
    if(g != "") { Skip(s, g); return; }
    if(InpObeyRender && g_renderBlock != "" && TimeLocal() - g_renderBlockAt < 1800) { Skip(s, "Render: " + g_renderBlock); return; }
+   if(InpNewsBias && g_newsOnly != "" && TimeLocal() - g_newsAt < 600)
+     {
+      if(s.bull && g_newsOnly == "short") { Skip(s, "nyhets-BIAS er SHORT (bare salg)"); return; }
+      if(!s.bull && g_newsOnly == "long") { Skip(s, "nyhets-BIAS er LONG (bare kjoep)"); return; }
+     }
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED)) { Skip(s, "Algo Trading er slaatt av i MT5"); return; }
 
    MqlTick tk;
@@ -1284,11 +1295,17 @@ void NetPump()
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
                 "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=" + VER + "&mgmt=" + g_mgmt +
                 "&abc=" + (InpABC ? "1" : "0") + ":" + DoubleToString(InpMultA, 2) + ":" + DoubleToString(InpMultB, 2) + ":" + DoubleToString(InpMultC, 2) +
-                "&atr_risk=" + (InpATRRisk ? "1" : "0");
+                "&atr_risk=" + (InpATRRisk ? "1" : "0") + "&nb=" + (InpNewsBias ? "1" : "0");
    int code = Http("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
    if(code != 200) { Print("SMT-EMA: Render svarte ", code, ": ", body); return; }
+   if(InpNewsBias)
+     {
+      string o = Field(body, "only");
+      if(o != g_newsOnly) Print("SMT-EMA: nyhets-BIAS ", Field(body, "bias"), " -> ", o == "" ? "begge veier" : "bare " + o);
+      g_newsOnly = o; g_newsAt = TimeLocal();
+     }
    if(!InpObeyRender) return;
    if(Field(body, "cmd") == "close_all") { CloseAllAccount("Render: " + Field(body, "reason")); return; }
    string blk = Field(body, "block");

@@ -12,7 +12,8 @@
 #   2. nyod  -> konto2  (NY-OD-3, Pepperstone 62161676)       AKTIV, kopi av konto 1 (fra 07.12.2026)
 #   2b. x1r2 -> konto2  (SMT-EMA-4, Pepperstone 62161676)     AKTIV, kopi av konto 1
 #   3. nyod2 -> ftmo1   (NY-OD-3, samme EA som nyod + InpBias, paa FTMO) AKTIV
-#   konto3 og konto4: ingen EA fra 07.12.2026 (ny strategi kommer)
+#   4. smt3 + nyod3 -> konto3 (SMT-EMA-4 + NY-OD-3, bare med nyhets-BIAS) fra 07.12.2026
+#   konto4: ingen EA fra 07.12.2026
 #
 # Hver EA melder seg med kontoens noekkel (InpKey) + sin strategi-id
 # (InpStrategyId). Render skiller EA-ene paa samme konto med strategi-id-en.
@@ -74,14 +75,24 @@ accounts:
 
   konto3:
     name: Pepperstone 2
-    ea_key_env: EA_KEY_KONTO3        # ny tilfeldig noekkel i Render, lim samme inn i X1R-EA-en paa kontoen
+    ea_key_env: EA_KEY_KONTO3        # samme noekkel i begge EA-ene paa kontoen
     login: "62161681"                # PepperstoneUK-Demo
     initial_balance: 50000           # startbalanse (P/L per konto = balanse − dette)
     program: pepperstone
     day_tz: Europe/Oslo
-    max_open_positions: 1            # bare SMT-X1R paa denne kontoen
+    # Fra 07.12.2026: SMT-EMA-4 + NY-OD-3 som konto 1 og 2, men BARE med nyhets-BIAS (NAS100):
+    # LONG = bare kjoep, SHORT = bare salg, NEUTRAL/utdatert = begge veier. Aapne handler lukkes ikke.
+    # Render sender retningen i heartbeat-svaret; EA-ene maa ha InpNewsBias = true.
+    news_bias: filter
+    max_open_positions: 3            # SMT-EMA-4 (1) + NY-OD-3 (1 + halv posisjon ved +2R)
     symbols: {NAS100: NAS100, US500: US500}
-    guards: {}                       # ingen prop-firm-grenser
+    guards:                          # samme grenser som konto 1 og 2
+      daily_loss_pct: 5
+      max_loss_pct: 10
+      stop_daily_pct: 4
+      stop_max_pct: 9
+      flatten_daily_pct: 4.5
+      flatten_max_pct: 9.5
   konto4:
     name: Pepperstone 3
     ea_key_env: EA_KEY_KONTO4        # ny tilfeldig noekkel i Render, lim samme inn i X1R-EA-en paa kontoen
@@ -179,8 +190,43 @@ strategies:
     mgmt: "Kun 1 handel per dag (NY-åpningen), bare med uke- eller 08:00-09:29-bias, ingen CPI/FOMC-dager, TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
     # EA-en paa FTMO: InpKey = verdien av EA_KEY_FTMO1, InpStrategyId = nyod2, InpBias = true
 
-  # Konto 3 og 4: EA-ene er fjernet 07.12.2026. Ny strategi (nyhetsbasert BIAS + SMT-EMA-4 / NY-OD-4)
-  # legges inn her. Gamle handler (x1r3 SMT-EMA-1, x1r4 SMT-EMA-2) ligger fortsatt i /trades og /accounts.
+  smt3:
+    name: SMT-EMA-4 BIAS             # fra 07.12.2026: som x1r/x1r2, men bare i retning av nyhets-BIAS (loepende)
+    abc: true
+    atr_risk: true
+    account: konto3
+    enabled: true
+    mode: auto
+    magic: 26113001
+    symbols: [NAS100]
+    entry_events: [entry]
+    risk_pct: 0.5
+    rr: 3
+    sl_mode: level
+    report_every: 100
+    backtest: {win: 37, avg_r: 0.13, p10: -6, p50: 13.5, p90: 27, r10: -14.5, r50: 5, r90: 18.5}   # samme som x1r (uten nyhetsfilter)
+    max_losses_per_day: 3
+    max_sl_pct: 1.0
+    # EA-en: SMT_EMA.mq5 v3.57, InpKey = EA_KEY_KONTO3, InpStrategyId = smt3, InpNewsBias = true
+
+  nyod3:
+    name: NY-OD-3 BIAS               # fra 07.12.2026: NY-OD-3, men bare i retning av nyhets-BIAS laast 09:00 NY
+    account: konto3
+    bias_locked: true                # bruk BIAS laast 09:00 NY (15:00 norsk tid) foer aapningen 09:30
+    enabled: true
+    mode: auto
+    magic: 260930
+    symbols: [NAS100]
+    entry_events: [entry]
+    risk_pct: 1.0
+    rr: 10
+    sl_mode: level
+    report_every: 30
+    backtest: {win: 34, avg_r: 0.75, p10: 6, p50: 20, p90: 40, r10: -9, r50: 5, r90: 25}   # samme som nyod (uten nyhetsfilter)
+    mgmt: "Som NY-OD-3, pluss: ingen handel mot nyhets-BIAS laast 09:00 NY (NEUTRAL = tillatt)"
+    # EA-en: NY_OD.mq5 v4.42, InpKey = EA_KEY_KONTO3, InpStrategyId = nyod3, InpBias = true, InpNewsBias = true
+
+  # Konto 4: ingen EA fra 07.12.2026. Gamle handler (x1r3 SMT-EMA-1, x1r4 SMT-EMA-2) ligger fortsatt i /trades.
 
 # ------------------------------------------------------------------
 # MAL for strategi 2-4. Fjern # foran linjene og fyll inn.
