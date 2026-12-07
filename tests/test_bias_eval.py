@@ -69,3 +69,18 @@ def test_biastreff_command(setup, clean, monkeypatch):  # noqa: F811
     monkeypatch.setattr(newsbot, "owner_chat_id", lambda: "7")
     asyncio.run(newsbot.handle_update({"message": {"chat": {"id": 7}, "text": "/biastreff 14"}}))
     assert sent and "BIAS-TREFF" in sent[0] and "siste 14 dager" in sent[0]
+
+
+def test_prune_keeps_scored_news_longer(setup, clean):  # noqa: F811
+    from app.intel import service
+    now = T0 + timedelta(days=60)
+    with SessionLocal() as s:
+        s.query(IntelItem).delete()
+        for k, (age, sc) in enumerate([(40, 0.5), (40, 0.05), (10, 0.0), (130, -0.6)]):
+            s.add(IntelItem(id=f"p{k}", source="x", source_name="X", title=f"p{k}", summary="lang tekst",
+                            published_at=now - timedelta(days=age), score_nq=sc, score_es=sc))
+        s.commit()
+    service.prune(now)
+    with SessionLocal() as s:
+        left = {i.id: i.summary for i in s.query(IntelItem)}
+    assert left == {"p0": None, "p2": "lang tekst"}
