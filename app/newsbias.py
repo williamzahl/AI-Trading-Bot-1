@@ -89,27 +89,32 @@ def ea_warning(acc, strat) -> str:
     return ""
 
 
+def _dir(o: str) -> str:
+    return "bare longs" if o == "long" else "bare shorts" if o == "short" else "begge veier"
+
+
 def status_lines(acc) -> list[str]:
-    """Linjer til /status for en konto med filteret."""
+    """Linjer til /status for en konto med filteret (Williams oppsett 07.12.2026)."""
     d = decision(acc)
     if not d:
         return []
+    out = ["🧭 Nyhets-BIAS: "]
     if d["stale"]:
-        return ["🧭 Nyhets-BIAS: ⚠️ utdatert", "   Begge veier tillatt til den er oppdatert"]
-    sc = f" ({d['score']:+.2f})".replace(".", ",") if isinstance(d["score"], (int, float)) else ""
-    since = _hm(d["since"])
-    out = [f"🧭 Nyhets-BIAS: {ICON.get(d['label'], '')} <b>{d['label']}</b>{sc}" + (f" siden {since}" if since else "")]
-    o = only(d)
-    out.append("   SMT-EMA: " + ("bare kjøp" if o == "long" else "bare salg" if o == "short" else "begge veier (nøytral)"))
+        out += ["⚠️ utdatert", "   SMT-EMA: begge veier"]
+    else:
+        sc = f" ({d['score']:+.2f})".replace(".", ",") if isinstance(d["score"], (int, float)) else ""
+        since = _hm(d["since"])
+        out += [f"{ICON.get(d['label'], '')} <b>{d['label']}</b>{sc}" + (f" siden {since}" if since else ""),
+                f"   SMT-EMA: {_dir(only(d))}"]
+    out.append("")
     lk = d.get("locked")
     if lk:
         from app.intel import service
         ll = str(lk.get("label") or "NEUTRAL").upper()
         lo = only({"allow": service.allow_for(ll, False, mode="filter")[0]})
-        out.append(f"   NY-OD (låst {_hm(lk.get('locked_at'))}): {ICON.get(ll, '')} {ll} · "
-                   + ("bare kjøp" if lo == "long" else "bare salg" if lo == "short" else "begge veier"))
+        out += [f"   NY-OD (låst {_hm(lk.get('locked_at'))}): ", f"{ICON.get(ll, '')} {ll} · {_dir(lo)}"]
     else:
-        out.append("   NY-OD: låses 09:00 NY (15:00 norsk tid)")
+        out += ["   NY-OD: ", "låses 09:00 NY (15:00 norsk tid)"]
     return out
 
 
@@ -122,4 +127,4 @@ def overview_line(acc) -> str:
         return "   🧭 BIAS: ⚠️ utdatert · begge veier"
     o = only(d)
     return (f"   🧭 BIAS: {ICON.get(d['label'], '')} {d['label']} · "
-            + ("bare kjøp" if o == "long" else "bare salg" if o == "short" else "begge veier"))
+            + _dir(o))
