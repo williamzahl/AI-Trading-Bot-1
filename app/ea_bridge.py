@@ -955,8 +955,10 @@ def _close_text(strat, acc: Account, group: list[Signal]) -> str:
     side = (main.signal or "").upper()
     dot = "🟢" if side == "BUY" else "🔴" if side == "SELL" else "•"
     head = [trade_head(strat, acc)]
-    if (m := mt5_line(acc)):
-        head.append(m)
+    st_ = guards.get_state(acc.id)
+    login = (main.login or (st_.login if st_ and st_.login else None) or acc.login)
+    if login:
+        head.append(f"   MT5 · {_e(login)}")
     lines = head + ["", f"{icon} TRADE LUKKET #{main.id} · <b>{out}</b>", "",
                     f"{dot} {_e(side)} {main.exec_lot or 0:g} lot {_e(main.mt5_symbol or main.instrument)}",
                     f"Entry {main.exec_price if main.exec_price is not None else '-'} → Exit "
@@ -1002,13 +1004,13 @@ async def _send_close(acc: Account, strat, sig_id: int) -> None:
         trades, losses, pnl = guards.strategy_counts(strat, acc)
         outs = guards.strategy_outcomes(strat, acc)
         o = " / ".join(f"{n} {k}" for k, n in outs.items())
-        lines.append(f"📊 I dag: {trades} trade{'s' if trades != 1 else ''}{', ' + o if o else ''} | "
-                     f"<b>{telegram_bot._money(pnl, True)} $</b>")
+        lines += ["", f"📊 I dag: {trades} trade{'s' if trades != 1 else ''}",
+                  f"   {o + ' | ' if o else ''}<b>{telegram_bot._money(pnl, True)} $</b>"]
         if strat.max_losses_per_day and p < 0 and losses >= strat.max_losses_per_day:
             lines += ["", f"🛑 Maks tap nådd: {losses} av {strat.max_losses_per_day} i dag",
                       f"⛔ {_e(strat.name)} tar ingen flere handler i dag"]
     if prog:
-        lines.append(prog)
+        lines += ["", prog]
     text = "\n".join(lines)
     log.info("Lukket #%s: %s", group[0].id, text.replace("\n", " | "))
     await _tell(text, group[0].telegram_message_id, html_mode=True, kind="handel")

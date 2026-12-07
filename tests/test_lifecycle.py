@@ -92,7 +92,7 @@ def test_manual_close_all_with_add_gives_one_message_with_mc(setup):
     assert len(SENT) == 1
     m = SENT[0]
     assert "✋ TRADE LUKKET" in m and "<b>MC</b>" in m and "➕ Påfyll" in m and "+1 234.00 USD" in m
-    assert "🖥 MT5 · 1515466555" in m and "Hoved +900.00 · påfyll +334.00" in m
+    assert "\n   MT5 · 1515466555\n" in m and "📊 I dag: 1 trade\n   2 MC | <b>+1 234 $</b>" in m and "🏁 Siden start: <b>+1 234 $</b>\n   (+2.47 %) · Mål: 5 %" in m and "Hoved +900.00 · påfyll +334.00" in m
     assert "🏁 Siden start" in m
     txt = telegram_bot.trades_text()
     assert "<b>MC</b> · <b>+1 234 $</b>" in txt and "➕1" in txt
