@@ -306,3 +306,32 @@ def test_deposit_is_not_profit_and_ftmo_head(setup):
     lifecycle.set_phase(registry.get().account("ftmo1"), "p1")
     txt = telegram_bot.status_text()
     assert "🏦 <b>FTMO 50k Swing Account</b>\n   Challenge, Phase 1 · x1\n   MT5 · 1515466555" in txt
+
+
+def test_deposit_without_ea_is_not_loss_and_repair(setup, monkeypatch):
+    from app.db import get_setting, set_setting
+    from app.models import AccountState, EAState
+    c = setup
+    hb2(c, "x1r3", key="x1r3-key", login="62161681", balance=49909, equity=49909)
+    reg = registry.get()
+    for sid in [s for s, v in reg.strategies.items() if v.account_id == "konto3"]:
+        monkeypatch.delitem(reg.strategies, sid)
+    with SessionLocal() as s:
+        for r in s.query(EAState).filter(EAState.account_id == "konto3"):
+            r.last_seen = datetime.now(timezone.utc) - timedelta(hours=2)
+        s.commit()
+    acc = registry.get().account("konto3")
+    before = lifecycle.period_pnl(acc)[0]
+    lifecycle.deposit(acc, 200)
+    acc = registry.get().account("konto3")
+    assert lifecycle.period_pnl(acc)[0] == before
+    assert guards.get_state("konto3").balance == 50109
+    # Engangsreparasjon: innskudd registrert uten at balansen ble flyttet
+    with SessionLocal() as s:
+        s.get(AccountState, "konto3").balance = 49909
+        s.commit()
+    set_setting("dep_fix_0712", "")
+    lifecycle.repair_deposits()
+    assert guards.get_state("konto3").balance == 50109 and get_setting("dep_fix_0712") == "1"
+    lifecycle.repair_deposits()
+    assert guards.get_state("konto3").balance == 50109
