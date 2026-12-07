@@ -4,8 +4,8 @@
 
 | Fil | Versjon | Brukes på |
 |---|---|---|
-| `mt5/SMT_EMA.mq5` | **v3.55** | konto 1, 3 og 4 (SMT-EMA-4, SMT-EMA-1 og SMT-EMA-2) |
-| `mt5/NY_OD.mq5` | **v4.40** | konto 1 og 2 (NY-OD-3 og NY-OD-1) |
+| `mt5/SMT_EMA.mq5` | **v3.55** | konto 1, 2, 3 og 4 (SMT-EMA-4, SMT-EMA-4, SMT-EMA-1 og SMT-EMA-2) |
+| `mt5/NY_OD.mq5` | **v4.40** | konto 1 og 2 (NY-OD-3 på begge) |
 
 v3.55 og v4.40 endrer ingenting på konto 2–4: det nye (InpATRRisk og InpBias) er av som standard.
 | `pine/SMT-EMA-1.pine` | | TradingView, konto 1 og 3 (bare visning) |
@@ -66,16 +66,32 @@ Risiko per handel = 0,5 % × A/B/C (1,5 / 1 / 0,5) × ATR (0,5 eller 1,25), alts
 
 CPI- og FOMC-datoene ligger i koden til og med desember 2027. Datoer for 2028 legges i InpExtraSkip eller i koden.
 
-## Konto 2: Pepperstone 1 (62161676)
-**NY_OD v4.31 (NY-OD-1) på et NAS100-chart**
+## Konto 2: Pepperstone 1 (62161676), kopi av konto 1 (fra 07.12.2026)
+Helt lik konto 1, for å se hvordan oppsettet går over lang tid uten at kontoen byttes ut. To EA-er, hver på sitt eget NAS100-chart. Begge bruker `EA_KEY_KONTO2`.
+
+**A) SMT_EMA v3.55 (SMT-EMA-4)**
+
+| Input | Verdi |
+|---|---|
+| InpSymNas / InpSymSpx | **`NAS100` / `US500`** |
+| InpKey | verdien av `EA_KEY_KONTO2` |
+| InpStrategyId | **`x1r2`** |
+| InpChallenge | `true` (som konto 1) |
+| InpABC / InpATRRisk | **`true` / `true`** |
+| InpInitialBalance | `50000` |
+
+**B) NY_OD v4.40 (NY-OD-3)**
 
 | Input | Verdi |
 |---|---|
 | InpSymNas / InpSymSpx | **`NAS100` / `US500`** |
 | InpKey | verdien av `EA_KEY_KONTO2` |
 | InpStrategyId | `nyod` (standard) |
-| InpChallenge | **`false`** (gir 0,6 %) |
-| InpInitialBalance | startbalansen på kontoen |
+| InpChallenge | **`true`** (1,0 %, som konto 1) |
+| InpBias | **`true`** |
+| InpInitialBalance | `50000` |
+
+Kontovakta er den samme (−4 % dag / −9 % totalt). Treffer kontoen −9 %, stopper begge EA-ene som på FTMO. Vil du fortsette simuleringen etterpå, sett InpClearMaxHalt = `true` én gang på én av EA-ene.
 
 ## Konto 3: Pepperstone 2 (62161681)
 **SMT_EMA v3.53 (SMT-EMA-1) på et NAS100-chart**
