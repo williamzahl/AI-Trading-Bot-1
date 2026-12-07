@@ -1319,9 +1319,32 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
     return sig_id
 
 
+async def _config_change(acc: Account, strat, eid: str, text: str, version: str, login: str) -> None:
+    """EA-en startet med annen modus/risiko enn sist: «Endring i EA» med fra/til."""
+    cfg = re.search(r"Modus (\w+), risiko ([\d.]+) %", text)
+    if not cfg:
+        return
+    now_cfg = f"{cfg.group(1)}, risiko {float(cfg.group(2)):g} %"
+    old = get_setting(f"ea_cfg:{eid}")
+    set_setting(f"ea_cfg:{eid}", now_cfg)
+    if not old or old == now_cfg:
+        return
+    ea = re.match(r"\s*([A-Za-z-]+) v", text)
+    label = re.search(r"v[\d.]+ \(([^)]*)\) startet", text)
+    num = acc_num(acc)
+    lines = [f"{num} <b>Endring i EA</b>".strip(), "",
+             f"[{_e(strat.name if strat else '?')} · {_e(acc.name)}]",
+             f"{_e(ea.group(1) if ea else 'EA')} v{_e(version)}", ""]
+    if label:
+        lines.append(f"({_e(label.group(1))})")
+    lines += [f"startet på konto {_e(login or acc.login or '?')}.", "",
+              "Fra:", _e(old), "", "Til:", f"<b>{_e(now_cfg)}</b>"]
+    await _tell("\n".join(lines), html_mode=True, kind="ea")
+
+
 async def record_event(acc: Account, *, strategy: str, text: str) -> None:
     """Fri tekst fra EA-en (oppstart, hoppet over signal, egen tapsgrense ...) til Telegram."""
-    m = re.search(r"v([\d.]+) startet", text)
+    m = re.search(r"v([\d.]+)(?: \([^)]*\))? startet", text)
     k = re.search(r"startet paa konto (\d+)", text)
     if m and k and (k.group(1) == "0" or (acc.login and k.group(1) != acc.login)):
         return  # feil eller ingen konto: heartbeaten sier fra, ingen ONLINE
@@ -1332,6 +1355,7 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
         extra = [f"📊 Leste {bars.group(1)}/{bars.group(2)} 1M-bars"] if bars else []
         strat = _strat_for(acc, strategy)
         eid = _eid(acc, strat)
+        await _config_change(acc, strat, eid, text, m.group(1), k.group(1) if k else "")
         online_at = get_setting(f"ea_online_at:{eid}") or "0"
         if get_setting(f"ea_down:{eid}") != "1" and guards.now_utc().timestamp() - float(online_at) < 120:
             return  # ONLINE er nettopp meldt fra heartbeat
