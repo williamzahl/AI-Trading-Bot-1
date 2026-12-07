@@ -53,7 +53,7 @@
 //+------------------------------------------------------------------+
 #property copyright "SMT-EMA"
 #property description "SMT-EMA v3.55 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
-#property version   "3.55"
+#property version   "3.56"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -150,7 +150,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.55";
+const string VER = "3.56";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -640,6 +640,20 @@ string   GV_HALTMAX, GV_HALTDAY;
 long     g_lastFlattenDay = -1;
 
 //+------------------------------------------------------------------+
+// Felles sjekk (v4.41/v3.56): US500-symbolet maa vaere et annet marked enn NAS.
+// Samme symbol (eller to NASDAQ-symboler) gir relativ styrke 0 og ingen SMT.
+bool SymbolsDiffer(const string nas, const string spx, string &why)
+  {
+   why = "";
+   if(nas == spx) { why = "InpSymNas og InpSymSpx er samme symbol (" + nas + "). InpSymSpx skal vaere US500-symbolet."; return false; }
+   double pn = SymbolInfoDouble(nas, SYMBOL_BID), ps = SymbolInfoDouble(spx, SYMBOL_BID);
+   if(pn <= 0 || ps <= 0) { MqlRates a[]; if(CopyRates(nas, PERIOD_D1, 0, 1, a) == 1) pn = a[0].close;
+                            if(CopyRates(spx, PERIOD_D1, 0, 1, a) == 1) ps = a[0].close; }
+   if(pn > 0 && ps > 0 && MathAbs(ps / pn - 1.0) < 0.15)
+     { why = StringFormat("%s (%.1f) og %s (%.1f) har nesten samme pris: InpSymSpx skal vaere US500, ikke NASDAQ.", nas, pn, spx, ps); return false; }
+   return true;
+  }
+
 int OnInit()
   {
    ApplyMgmt();
@@ -649,6 +663,9 @@ int OnInit()
       Print("SMT-EMA: finner ikke ", InpSymNas, " eller ", InpSymSpx, ". Sjekk symbolnavnene i Market Watch.");
       return(INIT_PARAMETERS_INCORRECT);
      }
+   string symWhy;
+   if(!SymbolsDiffer(InpSymNas, InpSymSpx, symWhy))
+     { Print("SMT-EMA: ", symWhy); Alert("SMT-EMA: ", symWhy); return(INIT_PARAMETERS_INCORRECT); }
    if(StringLen(InpBlockNY) >= 9)
      {
       g_blockStart = (int)StringToInteger(StringSubstr(InpBlockNY, 0, 2)) * 60 + (int)StringToInteger(StringSubstr(InpBlockNY, 2, 2));
