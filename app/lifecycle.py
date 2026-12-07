@@ -98,6 +98,18 @@ def short_name(acc: Account) -> str:
     return f" {SHORT[run.kind]} · {ordinal(run)}" if run and run.kind in SHORT else ""
 
 
+LONG = {"ftmo_trial": "Free Trial", "ftmo_p1": "Challenge, Phase 1", "ftmo_p2": "Verification, Phase 2",
+        "ftmo_funded": "Funded"}
+
+
+def head_lines(acc: Account) -> tuple[str, str]:
+    """(navn, type-linje) til /status: «FTMO 50k Swing Account» + «Challenge, Phase 1 · x1»."""
+    run = current(acc.id)
+    if run and run.kind in LONG:
+        return f"{acc.name} Swing Account", f"{LONG[run.kind]} · x{ordinal(run)}"
+    return acc.name, ""
+
+
 def current(acc_id: str) -> AccountRun | None:
     with SessionLocal() as s:
         return s.query(AccountRun).filter(AccountRun.account_id == acc_id).order_by(AccountRun.id.desc()).first()
@@ -743,6 +755,31 @@ def restart(acc: Account) -> str:
             + f"📅 Telles fra {_date(now, acc)}\n"
             "Resultat, mål, dagstall, stopp og /stats telles fra nå.\n"
             "Den gamle perioden ligger i /accounts.")
+
+
+def deposit(acc: Account, amount: float) -> str:
+    """/innskudd <konto> <beløp>: innskudd (eller uttak med minus) teller ikke som gevinst.
+    Legges til startbalansen for perioden og dagsstarten."""
+    run = ensure(acc)
+    base = (run.initial_balance if run and run.initial_balance else None) or acc.initial_balance
+    if base is None:
+        return f"{acc.name}: har ingen startbalanse ennå."
+    new = base + amount
+    set_setting(f"initial_override:{acc.id}", f"{new:.2f}")
+    apply_overrides()
+    with SessionLocal() as s:
+        if run:
+            s.get(AccountRun, run.id).initial_balance = new
+        row = s.get(AccountState, acc.id)
+        if row:
+            row.initial_balance = new
+            if row.day_start_balance is not None:
+                row.day_start_balance += amount
+        s.commit()
+    word = "Innskudd" if amount >= 0 else "Uttak"
+    return (f"💳 {html.escape(acc.name)}: {word} {abs(amount):,.0f} $ registrert\n".replace(",", " ")
+            + f"Ny startbalanse: {new:,.2f} $\n".replace(",", " ")
+            + "Teller ikke som gevinst eller tap.")
 
 
 def end_manual(acc: Account, word: str) -> str:

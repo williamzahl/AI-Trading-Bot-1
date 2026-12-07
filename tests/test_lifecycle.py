@@ -234,7 +234,7 @@ def test_new_works_after_mt5_already_logged_in(setup):
     assert "FTMO Free Trial 2" in txt and "📚 <b>TIDLIGERE KONTOER</b>" in txt
     assert "byttet til ny MT5-konto" in txt     # gammel FTMO-konto vises fortsatt, som avsluttet
     assert all(len(p) < 3900 for p in telegram_bot._chunks(blocks))
-    assert "1️⃣ 🏦 <b>FTMO 50k Free Trial · 2</b>" in telegram_bot.status_text()
+    assert "1️⃣ 🏦 <b>FTMO 50k Swing Account</b>\n   Free Trial · x2" in telegram_bot.status_text()
     txt = telegram_bot.status_text()
     assert "   MT5 · 1530000001\n   💵 Siden " in txt and " $</b>\n\n   🟢 SMT-EMA-4" in txt
     from app.db import set_setting
@@ -290,3 +290,19 @@ def test_removed_strategy_history_does_not_break_commands(setup, monkeypatch):
         assert r.status_code == 200, cmd
     assert len(SENT) >= 10
     assert not any("Traceback" in m or "Feil" in m[:10] for m in SENT)
+
+
+def test_deposit_is_not_profit_and_ftmo_head(setup):
+    c = setup
+    hb2(c, "nyod", key="nyod-key", login="62161676", balance=50000, equity=50000)
+    acc = registry.get().account("konto2")
+    hb2(c, "nyod", key="nyod-key", login="62161676", balance=50200, equity=50200)
+    assert lifecycle.period_pnl(acc)[0] == 200
+    assert "Innskudd 200 $" in lifecycle.deposit(acc, 200)
+    acc = registry.get().account("konto2")
+    assert lifecycle.period_pnl(acc)[0] == 0
+    assert guards.levels(acc, guards.get_state("konto2")).total_pnl == 0
+    hb2(c, "x1r")
+    lifecycle.set_phase(registry.get().account("ftmo1"), "p1")
+    txt = telegram_bot.status_text()
+    assert "🏦 <b>FTMO 50k Swing Account</b>\n   Challenge, Phase 1 · x1\n   MT5 · 1515466555" in txt
