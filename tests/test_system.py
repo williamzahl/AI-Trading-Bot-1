@@ -786,7 +786,7 @@ def test_status_shows_abc_and_mgmt(setup):
                                     "vps": "0", "balance": 50000, "equity": 50000, "pos": 0, "ver": "3.53",
                                     "mgmt": "trail2", "abc": "0:1.5:1:0.5"})
     txt = telegram_bot.status_text()
-    assert "\n\n   ⚖️ Risiko: A/B/C\n   A 0.75 % · B 0.5 % · C 0.25 %\n\n   I dag:" in txt
+    assert "\n\n   ⚖️ Risiko: A/B/C\n      A 0.75 % · B 0.5 % · C 0.25 %\n\n   I dag:" in txt
     assert txt.count("Risiko: A/B/C") == 3 and "🎯" not in txt   # x1r og x1r2 (SMT-EMA-4) og x1r4 (SMT-EMA-2)
 
 

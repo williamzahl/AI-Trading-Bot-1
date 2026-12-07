@@ -375,9 +375,9 @@ def _risk_lines(strat: registry.Strategy) -> list[str]:
     rp = strat.risk_pct or 0.5
     if not on:
         return ["   ⚠️ Risiko: lik (A/B/C er AV i EA-en, sett InpABC = true)"]
-    out = ["   ⚖️ Risiko: A/B/C", f"   A {_pct(rp * a)} % · B {_pct(rp * b)} % · C {_pct(rp * c)} %"]
+    out = ["   ⚖️ Risiko: A/B/C", f"      A {_pct(rp * a)} % · B {_pct(rp * b)} % · C {_pct(rp * c)} %"]
     if strat.atr_risk:
-        out.append("   📈 × ATR: 0,5 i rolig marked, 1,25 ellers")
+        out.append("      📈 ATR: x 0,5 / 1,25")
     return out
 
 
