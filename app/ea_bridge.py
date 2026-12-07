@@ -581,6 +581,8 @@ async def check_eas() -> None:
         strat = reg.strategy(st.strategy_id) if st.strategy_id else None
         if not acc or not acc.enabled or (st.strategy_id and (not strat or strat.account_id != acc.id)):
             continue  # fjernet fra strategies.yaml
+        if not st.strategy_id and not reg.strategies_for(acc.id):
+            continue  # kontoen har ingen EA nå (fjernet med vilje): ingen OFFLINE
         if strat and not strat.enabled:
             continue
         age = (guards.now_utc() - guards.aware(st.last_seen)).total_seconds() if st.last_seen else None

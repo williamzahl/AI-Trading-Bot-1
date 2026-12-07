@@ -239,3 +239,54 @@ def test_new_works_after_mt5_already_logged_in(setup):
     assert "   MT5 · 1530000001\n   💵 Siden " in txt and " $</b>\n\n   🟢 SMT-EMA-4" in txt
     from app.db import set_setting
     set_setting("login_override:ftmo1", "")
+
+
+def test_nystart_restarts_period_on_same_login(setup):
+    c = setup
+    hb2(c, "nyod", key="nyod-key", login="62161676", balance=48000, equity=48000)
+    _opened(c, "OLD1", days_ago=2, strategy="nyod", key="nyod-key")
+    _closed(c, "OLD1", -2000, reason="SL", key="nyod-key")
+    acc = registry.get().account("konto2")
+    assert lifecycle.period_pnl(acc)[0] == -2000
+    msg = lifecycle.restart(acc)
+    assert "startet på nytt" in msg and "48 000.00 $" in msg
+    acc = registry.get().account("konto2")
+    assert acc.initial_balance == 48000
+    run = lifecycle.current("konto2")
+    assert run.status == "active" and run.initial_balance == 48000 and run.login == "62161676"
+    assert lifecycle.period_pnl(acc)[0] == 0
+    assert lifecycle._trades(acc, run) == []          # gammel handel på samme login er ikke med
+    hb2(c, "nyod", key="nyod-key", login="62161676", balance=48000, equity=48000)
+    assert guards.levels(acc, guards.get_state("konto2")).total_pnl == 0
+    with SessionLocal() as s:
+        old = s.query(AccountRun).filter(AccountRun.account_id == "konto2").order_by(AccountRun.id).first()
+    assert old.status == "ended" and len(lifecycle._trades(acc, old)) == 1
+    # Ny handel etter nystart telles i den nye perioden
+    _opened(c, "NEW1", strategy="nyod", key="nyod-key")
+    assert len(lifecycle._trades(acc, lifecycle.current("konto2"))) == 1
+
+
+def test_account_without_eas_shows_clean_line(setup, monkeypatch):
+    reg = registry.get()
+    for sid in [s for s, v in reg.strategies.items() if v.account_id == "konto3"]:
+        monkeypatch.delitem(reg.strategies, sid)
+    txt = telegram_bot.status_text()
+    assert "Ingen EA nå (ny strategi kommer)" in txt
+    assert "Ingen EA nå" in telegram_bot.status_text("konto3")
+
+
+def test_removed_strategy_history_does_not_break_commands(setup, monkeypatch):
+    c = setup
+    _opened(c, "K3", days_ago=1, strategy="x1r3", key="x1r3-key")
+    _closed(c, "K3", -250, reason="SL", key="x1r3-key")
+    reg = registry.get()
+    for sid in [s for s, v in reg.strategies.items() if v.account_id == "konto3"]:
+        monkeypatch.delitem(reg.strategies, sid)
+    hdr = {"x-telegram-bot-api-secret-token": telegram_bot.webhook_secret()}
+    SENT.clear()
+    for cmd in ["/status", "/stats", "/pnl", "/trades", "/trades konto3", "/handler", "/accounts", "/konto konto3",
+                "/nystart konto3", "/nystart"]:
+        r = c.post("/telegram/webhook", headers=hdr, json={"message": {"chat": {"id": 42}, "text": cmd}})
+        assert r.status_code == 200, cmd
+    assert len(SENT) >= 10
+    assert not any("Traceback" in m or "Feil" in m[:10] for m in SENT)

@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 _db = Path(tempfile.mkdtemp()) / "test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_db}"
+# Testene bruker en fast kopi av strategies.yaml, saa kontooppsettet i prod kan endres uten aa knekke testene
+os.environ["STRATEGIES_FILE"] = str(ROOT / "tests" / "fixtures" / "strategies.yaml")
 os.environ["WEBHOOK_SECRET"] = "hemmelig"
 os.environ["EXECUTION_ENABLED"] = "on"
 os.environ["TELEGRAM_BOT_TOKEN"] = "x"

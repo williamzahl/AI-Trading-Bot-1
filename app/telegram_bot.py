@@ -41,7 +41,8 @@ HELP = ("Kommandoer:\n"
         "/pause <strategi|konto|alle> – stopp nye ordre\n"
         "/resume <strategi|konto|alle> – start igjen (opphever også kontostopp)\n"
         "/lukk <konto> ja – lukk alle posisjoner på kontoen\n"
-        "/nullstill <konto> – start dagens tall og stopp på nytt (ny konto eller endret strategi)")
+        "/nullstill <konto> – start dagens tall og stopp på nytt (ny konto eller endret strategi)\n"
+        "/nystart <konto> – start kontoen helt på nytt fra i dag (resultat, mål og /stats fra nå)")
 
 
 # Kommandomenyen i Telegram («/»-knappen)
@@ -432,7 +433,7 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
         lines.append(f"🛡 Totalt: {lv.total_loss_pct:.2f} % av {g.max_loss_pct:g} %{stop}")
     strats = registry.get().strategies_for(acc.id)
     if not strats:
-        lines += ["", "<i>Ingen strategier på kontoen</i>"]
+        lines += ["", NO_EA]
     for strat in strats:
         lines += [""] + _strategy_lines(strat, acc)
     return "\n".join(lines).replace("\n\n\n", "\n\n")
@@ -442,6 +443,7 @@ def account_text(acc: registry.Account) -> str:
     return account_block(acc)
 
 
+NO_EA = "⏸ <i>Ingen EA nå (ny strategi kommer)</i>"
 STATUS_SLOTS = 4  # antall kontoplasser i /status; ledige vises som «ledig plass»
 
 
@@ -477,6 +479,8 @@ def overview_text(accounts: list) -> str:
         if pp:
             lines.append(f"   💵 Siden {pp[1]}: <b>{_money(pp[0], True)} $</b>")
         lines.append("")
+        if not registry.get().strategies_for(acc.id):
+            lines.append("   " + NO_EA)
         for strat in registry.get().strategies_for(acc.id):
             trades, losses, pnl = guards.strategy_counts(strat, acc)
             total += pnl or 0
@@ -923,7 +927,7 @@ def strategies_text() -> str:
             lines.append("🛡 Kontovakt: av")
         strats = reg.strategies_for(acc.id)
         if not strats:
-            lines += ["", "<i>Ingen strategier på kontoen</i>"]
+            lines += ["", NO_EA]
         for st in strats:
             on = "✅ PÅ" if st.enabled else "⛔ AV"
             risk = f"{st.risk_pct:g} %" if st.risk_pct is not None else f"{st.risk_usd:g} $"
@@ -1124,6 +1128,13 @@ async def _handle_message(msg: dict) -> None:
             await _reply(chat_id, "Skriv /resume <strategi|konto|alle>, f.eks. /resume x1r")
             return
         await _reply(chat_id, _set_pause(arg if cmd == "/resume" else "alle", False))
+    elif cmd == "/nystart":
+        acc = registry.get().account(arg)
+        if not acc:
+            ids = ", ".join(registry.get().accounts)
+            await _reply(chat_id, f"Skriv /nystart <konto>, f.eks. /nystart konto2 ({ids})")
+        else:
+            await _reply(chat_id, lifecycle.restart(acc), True)
     elif cmd in ("/nullstill", "/reset"):
         acc = registry.get().account(arg)
         if not acc:

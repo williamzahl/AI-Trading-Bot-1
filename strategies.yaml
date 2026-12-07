@@ -12,8 +12,7 @@
 #   2. nyod  -> konto2  (NY-OD-3, Pepperstone 62161676)       AKTIV, kopi av konto 1 (fra 07.12.2026)
 #   2b. x1r2 -> konto2  (SMT-EMA-4, Pepperstone 62161676)     AKTIV, kopi av konto 1
 #   3. nyod2 -> ftmo1   (NY-OD-3, samme EA som nyod + InpBias, paa FTMO) AKTIV
-#   4. x1r3  -> konto3  (SMT-EMA-1, Pepperstone 62161681)    alene paa kontoen
-#   5. x1r4  -> konto4  (SMT-EMA-2, Pepperstone 62161682)    A/B/C-risiko, test
+#   konto3 og konto4: ingen EA fra 07.12.2026 (ny strategi kommer)
 #
 # Hver EA melder seg med kontoens noekkel (InpKey) + sin strategi-id
 # (InpStrategyId). Render skiller EA-ene paa samme konto med strategi-id-en.
@@ -180,41 +179,8 @@ strategies:
     mgmt: "Kun 1 handel per dag (NY-åpningen), bare med uke- eller 08:00-09:29-bias, ingen CPI/FOMC-dager, TP 10R, påfyll 0,5x ved +2R (SL til entry), trailing fra +5R 3R bak, lukkes kl. 16:00 NY, halv risiko ved 5 % DD"
     # EA-en paa FTMO: InpKey = verdien av EA_KEY_FTMO1, InpStrategyId = nyod2, InpBias = true
 
-  x1r3:
-    name: SMT-EMA-1                  # samme strategi og risiko som x1r paa FTMO
-    account: konto3                  # samme EA som x1r, alene paa Pepperstone 62161681
-    enabled: true
-    mode: auto
-    magic: 26113001                  # samme magic som paa FTMO er greit: det er en annen konto
-    symbols: [NAS100]
-    entry_events: [entry]
-    risk_pct: 0.5
-    rr: 3
-    sl_mode: level
-    report_every: 100                # milepæl i Telegram etter hver 100. trade
-    backtest: {win: 37, avg_r: 0.13, p10: -6, p50: 13.5, p90: 27, r10: -14.5, r50: 5, r90: 18.5}   # des. 2021-nov. 2026, valg 2; p = sum R per 100 trades; r = realistisk (live = 1/3 av backtest), skrevet ned 02.12.2026
-    max_losses_per_day: 3
-    max_sl_pct: 1.0
-    # EA-en: InpKey = verdien av EA_KEY_KONTO3, InpStrategyId = x1r3,
-    # InpSymNas = NAS100, InpSymSpx = US500
-
-  x1r4:
-    name: SMT-EMA-2                  # SMT-EMA-1 + A/B/C-risiko
-    abc: true                        # vises som «Risiko: A/B/C» i /status
-    account: konto4                  # SMT_EMA.mq5 v3.52 med A/B/C-risiko (InpABC = true), test side om side med SMT-EMA-1 paa konto 3
-    enabled: true
-    mode: auto
-    magic: 26113001
-    symbols: [NAS100]
-    entry_events: [entry]
-    risk_pct: 0.5                    # B; A = 0,75 %, C = 0,25 % (InpMultA/InpMultC i EA-en)
-    rr: 3
-    sl_mode: level
-    report_every: 100
-    max_losses_per_day: 3
-    max_sl_pct: 1.0
-    # EA-en: InpKey = verdien av EA_KEY_KONTO4, InpStrategyId = x1r4, InpABC = true,
-    # InpSymNas = NAS100, InpSymSpx = US500
+  # Konto 3 og 4: EA-ene er fjernet 07.12.2026. Ny strategi (nyhetsbasert BIAS + SMT-EMA-4 / NY-OD-4)
+  # legges inn her. Gamle handler (x1r3 SMT-EMA-1, x1r4 SMT-EMA-2) ligger fortsatt i /trades og /accounts.
 
 # ------------------------------------------------------------------
 # MAL for strategi 2-4. Fjern # foran linjene og fyll inn.
