@@ -20,7 +20,7 @@ from datetime import datetime
 
 from app import guards, registry
 from app.db import SessionLocal, get_setting, set_setting
-from app.models import AccountRun, Signal
+from app.models import AccountRun, AccountState, Signal
 from app.registry import Account
 
 # type -> (navn, ikon, profit target %, min handelsdager)
@@ -166,7 +166,17 @@ def _trades(acc: Account, run: AccountRun) -> list[Signal]:
         window = and_(Signal.login.is_(None),
                       or_(Signal.exec_at >= run.started_at, Signal.closed_at >= run.started_at),
                       *([Signal.exec_at <= run.ended_at] if run.ended_at else []))
-        mine = or_(Signal.login == run.login, window) if run.login else window
+        if run.login:
+            same = Signal.login == run.login
+            # Samme MT5-login i flere perioder (/nystart): bare handler i denne periodens tidsrom
+            if s.query(AccountRun.id).filter(AccountRun.account_id == acc.id, AccountRun.id != run.id,
+                                             AccountRun.login == run.login).first():
+                same = and_(Signal.login == run.login,
+                            or_(Signal.exec_at >= run.started_at, Signal.closed_at >= run.started_at),
+                            *([Signal.exec_at <= run.ended_at] if run.ended_at else []))
+            mine = or_(same, window)
+        else:
+            mine = window
         q = s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_status == "FILLED", mine)
         rows = q.order_by(Signal.exec_at.asc()).all()
         s.expunge_all()
@@ -629,6 +639,12 @@ def apply_overrides() -> None:
     import dataclasses
     reg = registry.get()
     for aid, acc in list(reg.accounts.items()):
+        init = get_setting(f"initial_override:{aid}")
+        if init:  # /nystart: ny startbalanse fra i dag
+            try:
+                acc = reg.accounts[aid] = dataclasses.replace(acc, initial_balance=float(init))
+            except ValueError:
+                pass
         login, kind = get_setting(f"login_override:{aid}"), get_setting(f"kind_override:{aid}")
         if not login:
             continue
@@ -693,6 +709,40 @@ def set_phase(acc: Account, word: str) -> str:
         guards.reset_account(acc)
     return (f"🆕 {acc.name}: ny periode startet som {kind_name(kind)}\n"
             "Mål, dagstall og stopp telles fra nå")
+
+
+def restart(acc: Account) -> str:
+    """/nystart <konto>: avslutt perioden og start en ny på samme MT5-konto fra nå.
+    Startbalanse = siste balanse fra EA-en; dagstall, stopp og /stats telles også fra nå."""
+    run = ensure(acc)
+    st = guards.get_state(acc.id)
+    bal = st.balance if st and st.balance is not None else None
+    if bal is None:
+        return f"{acc.name}: har ingen balanse fra EA-en ennå. Prøv igjen når EA-en er koblet til."
+    now = guards.now_utc()
+    set_setting(f"initial_override:{acc.id}", f"{bal:.2f}")
+    apply_overrides()
+    acc = registry.get().account(acc.id) or acc
+    with SessionLocal() as s:
+        r = s.get(AccountRun, run.id) if run else None
+        if r and r.status == "active":
+            r.status, r.ended_at, r.end_reason = "ended", now, "nullstilt med /nystart"
+            r.last_balance = bal
+        s.add(AccountRun(account_id=acc.id, login=(st.login if st else None) or acc.login,
+                         kind=(r.kind if r else default_kind(acc)), status="active", started_at=now,
+                         initial_balance=bal, last_balance=bal))
+        s.commit()
+    with SessionLocal() as s:
+        row = s.get(AccountState, acc.id)
+        if row:
+            row.initial_balance = bal
+            s.commit()
+    guards.reset_account(acc)
+    return (f"🔄 <b>{html.escape(acc.name)} startet på nytt</b>\n\n"
+            f"💰 Startbalanse: {bal:,.2f} $\n".replace(",", " ")
+            + f"📅 Telles fra {_date(now, acc)}\n"
+            "Resultat, mål, dagstall, stopp og /stats telles fra nå.\n"
+            "Den gamle perioden ligger i /accounts.")
 
 
 def end_manual(acc: Account, word: str) -> str:
