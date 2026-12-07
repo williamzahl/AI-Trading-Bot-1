@@ -47,7 +47,7 @@ int    pnlFrom    = input.time(timestamp("01 Sep 2026 00:00 +0000"), "Tell P/L f
 bool   showPath   = input.bool(true, "Vis SL-spor og utgangskryss på lukkede handler", group=GROUP_LOOK,
      tooltip="Trapp fra første SL gjennom BE (+2R) og trailing (fra +5R) til utgangen, og et kryss der handelen lukket. Hold musa over krysset for detaljer.")
 string tableMode  = input.string("Kompakt (mobil)", "Tabell", options=["Full", "Kompakt (mobil)", "Mini (3 rader)", "Av"], group=GROUP_LOOK,
-     tooltip="Kompakt = 6 korte rader i én smal kolonne (mobil). Mini = bare status og P/L. Full = alt (PC). Tekststørrelse Auto = Tiny på Kompakt/Mini.")
+     tooltip="Kompakt = 6 korte rader (mobil). Mini = bare status og P/L. Full = alt (PC). Tekststørrelse Auto = Small på Kompakt/Mini.")
 string lblSizeI   = input.string("Tiny", "Størrelse på trade-merker", options=["Tiny", "Small", "Normal"], group=GROUP_LOOK)
 string tablePos   = input.string("Oppe til høyre", "Tabellplassering", options=["Oppe til høyre", "Oppe til venstre", "Midt til høyre", "Nede til høyre", "Nede til venstre"], group=GROUP_LOOK)
 string tableSizeI = input.string("Auto", "Tekststørrelse", options=["Auto", "Tiny", "Small", "Normal", "Large"], group=GROUP_LOOK)
@@ -381,18 +381,14 @@ alertcondition(sigShort, "NY-OD-3 Short", "NY-OD-3 SHORT NAS100")
 f_pos(string p) =>
     p == "Oppe til venstre" ? position.top_left : p == "Midt til høyre" ? position.middle_right : p == "Nede til høyre" ? position.bottom_right : p == "Nede til venstre" ? position.bottom_left : position.top_right
 f_sz(string x, bool compact) =>
-    x == "Tiny" ? size.tiny : x == "Small" ? size.small : x == "Normal" ? size.normal : x == "Large" ? size.large : compact ? size.tiny : size.normal
+    x == "Tiny" ? size.tiny : x == "Small" ? size.small : x == "Normal" ? size.normal : x == "Large" ? size.large : compact ? size.small : size.normal
 f_money(float v) =>
     (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
-var table tb = table.new(f_pos(tablePos), 2, 22, border_width=1)
-// Kompakt/Mini (mobil): én smal kolonne "nøkkel verdi", så tabellen aldri går ut av skjermen.
+var table tb = table.new(f_pos(tablePos), 2, 22, border_width=3, border_color=uiBg, frame_width=5, frame_color=uiBg)
+// Nøkkel til venstre (dempet), verdi til høyre, ett mellomrom luft på hver side. Kantlinje i bakgrunnsfarge gir luft mellom radene.
 f_row(int r, string k, string v, color c, string sz) =>
-    if tableMode != "Full"
-        table.cell(tb, 0, r + tableGap, "", text_size=sz)
-        table.cell(tb, 1, r + tableGap, k + "  " + v, text_color=c, bgcolor=uiBg, text_size=sz, text_halign=text.align_right)
-    else
-        table.cell(tb, 0, r + tableGap, k, text_color=color.new(uiText, 25), bgcolor=uiBg, text_size=sz, text_halign=text.align_left)
-        table.cell(tb, 1, r + tableGap, v, text_color=c, bgcolor=uiBg, text_size=sz, text_halign=text.align_right)
+    table.cell(tb, 0, r + tableGap, " " + k + " ", text_color=color.new(uiText, 35), bgcolor=uiBg, text_size=sz, text_halign=text.align_left)
+    table.cell(tb, 1, r + tableGap, " " + v + " ", text_color=c, bgcolor=uiBg, text_size=sz, text_halign=text.align_right)
 if showTable and barstate.islast
     bool mini = tableMode == "Mini (3 rader)"
     bool compact = tableMode == "Kompakt (mobil)" or mini
@@ -435,8 +431,8 @@ if showTable and barstate.islast
     string lastTxt = na(lastR) ? "-" : str.tostring(lastR, "+0.0;-0.0") + "R (" + lastWhy + ")"
     color lastCol = na(lastR) ? uiText : lastR > 0.01 ? cWin : lastR < -0.01 ? cLoss : uiText
     if compact
-        table.cell(tb, 0, tableGap, "", text_size=sz)
-        table.cell(tb, 1, tableGap, stratName + " · " + (state == 4 ? "I handel" : "1/dag"), text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
+        table.cell(tb, 0, tableGap, " " + stratName + " ", text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
+        table.cell(tb, 1, tableGap, " " + (state == 4 ? "I handel" : "1 per dag") + " ", text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
         if mini
             f_row(1, state == 4 ? "Live" : "I dag", state == 4 ? liveTxt : status, state == 4 ? (liveR >= 0 ? cWin : cLoss) : uiText, sz)
             f_row(2, "P/L", f_money(bal) + " (" + str.tostring((liveBal / accountSize - 1) * 100, "+0.0;-0.0") + "%)", bal >= 0 ? cWin : cLoss, sz)

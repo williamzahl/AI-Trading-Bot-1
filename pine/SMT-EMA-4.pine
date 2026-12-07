@@ -1828,23 +1828,18 @@ if barstate.islast
 // the quickest toggle: "Off" hides it, "Compact (mobile)" (default) shows 8 short rows.
 f_pos(string p) =>
     p == "Top left" ? position.top_left : p == "Bottom right" ? position.bottom_right : p == "Bottom left" ? position.bottom_left : p == "Middle right" ? position.middle_right : position.top_right
-// Auto = tiny text in Compact/Mini (phone), normal in Full (PC).
+// Auto = small text in Compact/Mini (phone), normal in Full (PC).
 f_size(string s, bool compact) =>
-    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : compact ? size.tiny : size.normal
+    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : compact ? size.small : size.normal
 f_sr(float v) =>
     (v >= 0 ? "+" : "") + str.tostring(v, "0.0")
 f_money(float v) =>
     (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
-var table nycTable = table.new(f_pos(tablePosInput), 2, 26, border_width=1)
-// Compact/Mini (phone): one narrow column "key value" so the table never runs off the screen.
+var table nycTable = table.new(f_pos(tablePosInput), 2, 26, border_width=3, border_color=uiBg, frame_width=5, frame_color=uiBg)
+// Key left (dimmed), value right, a space of padding on each side. Border = background color gives air between rows.
 f_row(int r, string k, string v, color c, string sz) =>
-    color rowBg = uiBg
-    if tableModeInput != "Full"
-        table.cell(nycTable, 0, r + tableGap, "", text_size=sz)
-        table.cell(nycTable, 1, r + tableGap, k + "  " + v, text_color=c, bgcolor=rowBg, text_size=sz, text_halign=text.align_right)
-    else
-        table.cell(nycTable, 0, r + tableGap, k, text_color=color.new(uiText, 25), bgcolor=rowBg, text_size=sz, text_halign=text.align_left)
-        table.cell(nycTable, 1, r + tableGap, v, text_color=c, bgcolor=rowBg, text_size=sz, text_halign=text.align_right)
+    table.cell(nycTable, 0, r + tableGap, " " + k + " ", text_color=color.new(uiText, 35), bgcolor=uiBg, text_size=sz, text_halign=text.align_left)
+    table.cell(nycTable, 1, r + tableGap, " " + v + " ", text_color=c, bgcolor=uiBg, text_size=sz, text_halign=text.align_right)
 if barstate.islast and showTradeTable
     bool mini = tableModeInput == "Mini (3 rows)"
     bool compact = tableModeInput == "Compact (mobile)" or mini
@@ -1909,8 +1904,8 @@ if barstate.islast and showTradeTable
     // Header colored by state: green = in a trade, red = stopped for today, blue = waiting.
     color hdr = tOpen ? color.new(bullishColor, 35) : todayStopped ? color.new(bearishColor, 35) : color.new(color.blue, 45)
     if compact
-        table.cell(nycTable, 0, tableGap, "", text_size=sz)
-        table.cell(nycTable, 1, tableGap, stratName + " · " + status, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
+        table.cell(nycTable, 0, tableGap, " " + stratName + " ", text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
+        table.cell(nycTable, 1, tableGap, " " + status + " ", text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
     else
         table.cell(nycTable, 0, tableGap, stratName + " · (1M SMT) " + mgmtShort, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
         table.cell(nycTable, 1, tableGap, status, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
