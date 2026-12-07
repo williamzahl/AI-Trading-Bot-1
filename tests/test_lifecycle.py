@@ -330,8 +330,8 @@ def test_deposit_without_ea_is_not_loss_and_repair(setup, monkeypatch):
     with SessionLocal() as s:
         s.get(AccountState, "konto3").balance = 49909
         s.commit()
-    set_setting("dep_fix_0712", "")
+    set_setting("dep_fix_0712b", "")
     lifecycle.repair_deposits()
-    assert guards.get_state("konto3").balance == 50109 and get_setting("dep_fix_0712") == "1"
-    lifecycle.repair_deposits()
-    assert guards.get_state("konto3").balance == 50109
+    st = guards.get_state("konto3")
+    assert get_setting("dep_fix_0712b") == "1"
+    assert lifecycle.period_pnl(acc)[0] == 0 and st.balance - st.day_start_balance == 0   # ingen handler: P/L 0

@@ -141,23 +141,27 @@ def _shift_balance(s, acc: Account, run: AccountRun | None, amount: float) -> No
 
 
 def repair_deposits() -> None:
-    """Engangs (07.12.2026): /innskudd på konto uten EA ble vist som tap. Flytt balansen opp med innskuddet."""
-    if get_setting("dep_fix_0712") == "1":
+    """Engangs (07.12.2026): /innskudd på konto uten EA ble vist som tap.
+    Uten EA og uten handler i perioden kan balansen bare ha endret seg med innskudd:
+    sett balansen lik periodens startbalanse (P/L 0) og dagsstarten likt."""
+    if get_setting("dep_fix_0712b") == "1":
         return
-    reg, raw = registry.get(), registry.load()
-    with SessionLocal() as s:
-        for aid, acc in reg.accounts.items():
-            over, base = get_setting(f"initial_override:{aid}"), raw.accounts.get(aid)
-            if not over or not base or base.initial_balance is None or reg.strategies_for(aid) or ea_live(acc):
-                continue
-            if s.query(AccountRun).filter(AccountRun.account_id == aid,
-                                          AccountRun.end_reason == "nullstilt med /nystart").first():
-                continue  # /nystart er brukt: startbalansen kom fra balansen, ikke et innskudd
-            amt = float(over) - base.initial_balance
-            if amt:
-                _shift_balance(s, acc, current(aid), amt)
-        s.commit()
-    set_setting("dep_fix_0712", "1")
+    reg = registry.get()
+    for aid, acc in reg.accounts.items():
+        if reg.strategies_for(aid) or ea_live(acc) or not get_setting(f"initial_override:{aid}"):
+            continue
+        run = current(aid)
+        if not run or not run.initial_balance or run.status != "active":
+            continue
+        if any(r.closed_at and r.close_profit for r in _trades(acc, run)):
+            continue
+        with SessionLocal() as s:
+            row = s.get(AccountState, aid)
+            if row:
+                row.balance = row.equity = row.day_start_balance = run.initial_balance
+            s.get(AccountRun, run.id).last_balance = run.initial_balance
+            s.commit()
+    set_setting("dep_fix_0712b", "1")
 
 
 def current(acc_id: str) -> AccountRun | None:
