@@ -1131,7 +1131,7 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
     set_blob("state", state)
     try:  # skyggemodus: lagre biasen hvert 2. minutt, så hver trade kan kobles til den i /biasstats
         from app.intel import biasstats
-        biasstats.record(trade, state["bias"], now)
+        biasstats.record(trade, state["bias"], now, state.get("market"))
     except Exception:
         log.exception("BIAS-logg feilet")
 
@@ -1153,6 +1153,8 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
                 state["biasstats_week"] = biasstats.week_key(now)
                 set_blob("state", state)
                 await _send(biasstats.report_text(now), silent=True)
+                from app.intel import biaseval
+                await _send(biaseval.report_text(now), silent=True)
         except Exception:
             log.exception("Ukentlig /biasstats feilet")
 

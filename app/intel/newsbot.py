@@ -21,13 +21,14 @@ HELP = ("📰 Nyhetsbot for NAS100 og US500\n\n"
         "/bias – bias for 1 dag og 1 uke, viktigste nyheter og hva som kommer i dag\n"
         "/confirm – Haiku dobbeltsjekker siste /bias mot ferske data\n"
         "/nyheter – siste nyheter med middels/høy viktighet\n"
-        "/biasstats – hjelper BIAS-filteret? R med/mot/nøytral, terskler og vekter\n\n"
+        "/biasstats – hjelper BIAS-filteret? R med/mot/nøytral, terskler og vekter\n"
+        "/biastreff [dager] – hvilke deler og kilder treffer markedet, og konto 3 mot 1 og 2\n\n"
         "Varsel med lyd KUN for superviktige hendelser (maks 6 per dag):\n"
         "• ny uttalelse fra Trump, Musk, Powell/Fed, Dimon, finans-/handelsminister eller Jensen Huang som kan flytte NQ/ES ≈0,5 %\n"
         "• CPI, NFP eller FOMC klart over/under forventet\n"
         "• handels-BIAS snur på grunn av en slik nyhet\n"
         "Alt annet er stille. Låst bias (09:00 NY) ser du med /bias.\n"
-        "/biasstats kommer også av seg selv fredag kveld, uten lyd.")
+        "/biasstats og /biastreff kommer også av seg selv fredag kveld, uten lyd.")
 
 
 def token() -> str:
@@ -97,6 +98,7 @@ async def setup_webhook() -> None:
         {"command": "bias", "description": "Bias 1 dag og 1 uke + viktigste nyheter"},
         {"command": "confirm", "description": "Haiku dobbeltsjekker siste /bias"},
         {"command": "biasstats", "description": "Hjelper BIAS-filteret? (R med/mot)"},
+        {"command": "biastreff", "description": "Hvilke deler og kilder treffer best"},
         {"command": "nyheter", "description": "Siste nyheter (middels/høy)"},
         {"command": "hjelp", "description": "Hjelp"}])
 
@@ -132,6 +134,10 @@ async def handle_update(update: dict) -> None:
         from app.intel import biasstats
         days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
         await send(biasstats.report_text(days=days), chat_id)
+    elif cmd == "/biastreff":
+        from app.intel import biaseval
+        days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 30
+        await send(biaseval.report_text(days=max(1, min(days, 3650))), chat_id)
     elif cmd in ("/nyheter", "/news"):
         await send(service.news_text(), chat_id)
     else:

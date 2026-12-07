@@ -32,7 +32,10 @@ _last_minute: str | None = None
 
 # ---------------- lagring ----------------
 
-def record(trade: dict, bias: dict, now: datetime) -> bool:
+PRICE_SYM = {"NAS100": "NQ", "US500": "ES"}
+
+
+def record(trade: dict, bias: dict, now: datetime, market: dict | None = None) -> bool:
     """Lagrer én rad per symbol hvert EVERY_MIN minutt (hverdager). Returnerer True hvis noe ble skrevet."""
     global _last_minute
     u = now.astimezone(UTC)
@@ -51,7 +54,7 @@ def record(trade: dict, bias: dict, now: datetime) -> bool:
                                locked=(t.get("locked") or {}).get("label"), score=float(r.get("score") or 0.0),
                                quant=r.get("quant"), market=r.get("market"), news=r.get("news"),
                                calendar=r.get("calendar"), ai=r.get("ai"), confidence=r.get("confidence"),
-                               override=ov))
+                               override=ov, price=((market or {}).get(PRICE_SYM[sym]) or {}).get("last")))
         s.commit()
     _last_minute = minute
     return True

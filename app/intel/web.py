@@ -82,7 +82,7 @@ def bias_snapshots_csv(days: int = Query(30, ge=1, le=3650), key: str | None = Q
     from app.models import BiasSnapshot
     buf = io.StringIO()
     w = csv.writer(buf)
-    cols = ["day", "symbol", "label", "locked", "score", "quant", "market", "news", "calendar", "ai", "confidence", "override"]
+    cols = ["day", "symbol", "label", "locked", "score", "quant", "market", "news", "calendar", "ai", "confidence", "override", "price"]
     w.writerow(["time_utc"] + cols)
     with SessionLocal() as s:
         for r in s.scalars(select(BiasSnapshot).where(BiasSnapshot.at >= datetime.now(UTC) - timedelta(days=days))

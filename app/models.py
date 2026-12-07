@@ -188,6 +188,7 @@ class BiasSnapshot(Base):
     ai: Mapped[float | None] = mapped_column(Float)
     confidence: Mapped[float | None] = mapped_column(Float)
     override: Mapped[bool] = mapped_column(Boolean, default=False)  # superviktig nyhet aktiv
+    price: Mapped[float | None] = mapped_column(Float)  # NQ/ES-futures (Yahoo, ca. 5 min oppdatering), for /biastreff
 
 
 class IntelBlob(Base):
