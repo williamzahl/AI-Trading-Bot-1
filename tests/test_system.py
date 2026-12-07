@@ -368,7 +368,7 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
         assert rows["nyod2"].close_profit == -250 and rows["x1r"].closed_at is None
     # /status: én blokk for FTMO med begge EA-ene, egen blokk for Pepperstone
     txt = telegram_bot.status_text()
-    assert txt.count("FTMO 50k</b> · 1515466555") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "NY-OD-3" in txt and "NY-OD-1" in txt
+    assert txt.count("FTMO 50k</b> · 1515466555") == 1 and "1️⃣\n🏦 <b>FTMO 50k" in txt and "NY-OD-3" in txt and "Pepperstone 1" in txt
     assert "v3.10" in txt and "v4.20" in txt
     # Bare NY-OD-3 forsvinner: OFFLINE gjelder bare den
     with SessionLocal() as s:
@@ -404,13 +404,13 @@ def test_wrong_strategy_id_or_account_warns_once(setup):
         assert s.get(EAState, "ftmo1") is None
     SENT.clear()
     assert hb2(c, "nyod", key="nyod-key", login="1515466555").text.startswith("block=")
-    # Den ekte NY-OD-1 paa Pepperstone og en feilkonfigurert kopi paa FTMO sender om hverandre:
+    # Den ekte NY-OD-3 paa Pepperstone og en feilkonfigurert kopi paa FTMO sender om hverandre:
     # varselet kommer likevel bare én gang, og kopien roter ikke til statusen til den ekte
     for _ in range(5):
         hb2(c, "nyod", key="nyod-key", login="62161676", ver="4.20")
         hb2(c, "nyod", key="nyod-key", login="1515466555")
     warn = [m for m in SENT if "MT5 er logget inn på konto 1515466555" in m]
-    assert len(warn) == 1 and "NY-OD-1" in warn[0]
+    assert len(warn) == 1 and "Pepperstone 1" in warn[0]
     with SessionLocal() as s:
         assert s.get(EAState, "nyod").login == "62161676"
 
@@ -787,7 +787,7 @@ def test_status_shows_abc_and_mgmt(setup):
                                     "mgmt": "trail2", "abc": "0:1.5:1:0.5"})
     txt = telegram_bot.status_text()
     assert "\n\n   ⚖️ Risiko: A/B/C\n   A 0.75 % · B 0.5 % · C 0.25 %\n\n   I dag:" in txt
-    assert txt.count("Risiko: A/B/C") == 2 and "🎯" not in txt   # x1r (SMT-EMA-4) og x1r4 (SMT-EMA-2)
+    assert txt.count("Risiko: A/B/C") == 3 and "🎯" not in txt   # x1r og x1r2 (SMT-EMA-4) og x1r4 (SMT-EMA-2)
 
 
 def test_no_trade_today_message_is_clean(setup):
