@@ -976,8 +976,11 @@ def strategies_text() -> str:
     return "\n\n".join(parts[:1]) + "\n\n" + f"\n\n{LINE}\n\n".join(parts[1:])
 
 
+PHASE = {"ftmo_trial": "Free Trial", "ftmo_p1": "Phase 1", "ftmo_p2": "Phase 2", "ftmo_funded": "Funded"}
+
+
 def daily_summary_text() -> str:
-    """Kort dagsrapport: én luftig blokk per konto, uten gjentakelser."""
+    """Dagsrapport: én luftig blokk per konto (nummer, navn, fase/demo, i dag, siden start, EA-ene)."""
     reg = registry.get()
     blocks = [f"🗓 <b>Dagsrapport {datetime.now(OSLO).strftime('%d.%m.%Y')}</b>"]
     for i, acc in enumerate(reg.accounts.values()):
@@ -986,31 +989,34 @@ def daily_summary_text() -> str:
         num = NUM[i] if i < len(NUM) else "🏦"
         run = lifecycle.current(acc.id)
         ftmo = bool(run and lifecycle.is_ftmo(run.kind))
-        head = f"{num} <b>{html.escape(acc.name)}</b>"
+        init = (run.initial_balance if run else None) or acc.initial_balance
         if ftmo:
-            head += f" · {lifecycle.STATUS.get(run.status, run.status)}"
+            name = f"FTMO {_money(init)}$" if init else acc.name
+            dot = lifecycle.STATUS.get(run.status, "").split(" ")[0]
+            head = f"{num} <b>{html.escape(name)}</b> · {dot}{PHASE.get(run.kind, '')}"
+        else:
+            head = f"{num} <b>{html.escape(acc.name)}</b> · [Demo]"
         lines = [head]
         if lv.day_pnl is not None:
             lines.append(f"   I dag: <b>{_money(lv.day_pnl, True)} $</b>")
         per = lifecycle.period_pnl(acc)
-        init = (run.initial_balance if run else None) or acc.initial_balance
         if per is not None:
             pct = f" ({per[0] / init * 100:+.2f} %)" if init else ""
             lines.append(f"   Siden start: <b>{_money(per[0], True)} $</b>{pct}")
-            if init:
-                goals = [f"{g:g} % ✅" if per[0] >= init * g / 100 else f"{g:g} % {max(0.0, per[0] / (init * g / 100) * 100):.0f} %"
-                         for g, _ in lifecycle.PROP_TARGETS]
-                lines.append("   🎯 " + " · ".join(goals))
         if ftmo and run.status == "active" and acc.guards.daily_loss_pct is not None:
-            lines.append(f"   🛡 Dagstap {lv.day_loss_pct:.2f} / {acc.guards.daily_loss_pct:g} % · "
-                         f"totalt {lv.total_loss_pct:.2f} / {acc.guards.max_loss_pct or 0:g} %")
+            lines += ["", f"   🛡 Dagstap {lv.day_loss_pct:.2f} / {acc.guards.daily_loss_pct:g} % · "
+                          f"{lv.total_loss_pct:.2f} / {acc.guards.max_loss_pct or 0:g} %"]
         strat_lines = []
         for strat in reg.strategies_for(acc.id):
             trades, losses, pnl = guards.strategy_counts(strat, acc)
-            if trades:
-                strat_lines.append(f"   • {html.escape(strat.name)}: {_trades(trades)} · {losses} tap · "
-                                   f"<b>{_money(pnl, True)} $</b>")
-        lines += [""] + (strat_lines or ["   <i>Ingen trades i dag</i>"])
+            if not trades:
+                continue
+            stats = f"{_trades(trades)} · {losses} tap · <b>{_money(pnl, True)} $</b>"
+            if ftmo:
+                strat_lines += [f"   • {html.escape(strat.name)}:", f"     {stats}"]
+            else:
+                strat_lines.append(f"   • {html.escape(strat.name)}: {stats}")
+        lines += [""] + (strat_lines or ["   Ingen trades i dag"])
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 

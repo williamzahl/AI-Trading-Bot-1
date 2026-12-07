@@ -182,7 +182,7 @@ def test_pause_resume_via_telegram(setup):
 def test_daily_summary_text(setup):
     c = setup
     poll(c)
-    assert "FTMO 50k" in telegram_bot.daily_summary_text()
+    assert "FTMO 50 000$" in telegram_bot.daily_summary_text()
 
 
 def test_registry_validation_errors():
@@ -1092,5 +1092,19 @@ def test_daily_summary_layout(setup):
     hb2(c, "x1r", balance=52805, equity=52805)
     txt = telegram_bot.daily_summary_text()
     print(txt)
-    assert "1️⃣ <b>FTMO 50k</b>" in txt and "Siden start: <b>+2 805 $</b> (+5.61 %)" in txt
-    assert "🎯 5 % ✅" in txt and "Ingen trades i dag" in txt and "equity" not in txt
+    assert "1️⃣ <b>FTMO 50 000$</b> · 🟢Free Trial" in txt and "Siden start: <b>+2 805 $</b> (+5.61 %)" in txt
+    assert "🛡 Dagstap 0.00 / 5 % · 0.00 / 10 %" in txt and "Ingen trades i dag" in txt
+    assert "2️⃣ <b>Pepperstone 1</b> · [Demo]" in txt and "equity" not in txt
+
+
+def test_ea_config_change_message(setup):
+    c = setup
+    hb2(c, "nyod2")
+    t = "NY-OD v4.40 (NY-OD-3: bias + CPI/FOMC) startet paa konto 1515466555. Modus CHALLENGE, risiko {} %, NY = server - 7 t."
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("1.00")})
+    SENT.clear()
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("0.75")})
+    m = [x for x in SENT if "Endring i EA" in x]
+    assert len(m) == 1 and "NY-OD v4.40" in m[0] and "(NY-OD-3: bias + CPI/FOMC)" in m[0]
+    assert "Fra:\nCHALLENGE, risiko 1 %" in m[0] and "Til:\n<b>CHALLENGE, risiko 0.75 %</b>" in m[0]
+    assert not any("startet paa konto" in x for x in SENT)
