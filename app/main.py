@@ -9,7 +9,7 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Requ
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import text
 
-from app import config, ea_bridge, registry, telegram_bot
+from app import config, ea_bridge, nyodmon, registry, telegram_bot
 from app.db import engine, init_db
 from app.intel import newsbot, service as intel
 from app.intel.web import router as intel_router
@@ -44,7 +44,9 @@ async def lifespan(_: FastAPI):
     summary = asyncio.create_task(telegram_bot.daily_summary_loop())
     watchdog = asyncio.create_task(ea_bridge.ea_watchdog_loop())
     intel_task = asyncio.create_task(intel.intel_loop())
+    nyod_task = asyncio.create_task(nyodmon.monitor_loop())
     yield
+    nyod_task.cancel()
     summary.cancel()
     watchdog.cancel()
     intel_task.cancel()
