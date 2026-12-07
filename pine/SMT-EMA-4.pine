@@ -38,12 +38,12 @@ bool tableAutoTheme = input.bool(true, "Colors follow chart theme (light/dark)",
      tooltip="Text and background follow the chart colors, so the table is readable on both light and dark charts, on PC and phone.")
 int tableBgTransp = input.int(15, "Table background transparency", minval=0, maxval=90, group=GROUP_TABLE)
 string GROUP_LOOK = "Trade drawings (look)"
-string openLabelSizeInput = input.string("Small", "Open trade label size", options=["Tiny", "Small", "Normal"], group=GROUP_LOOK,
+string openLabelSizeInput = input.string("Tiny", "Open trade label size", options=["Tiny", "Small", "Normal"], group=GROUP_LOOK,
      tooltip="Small fits the phone. Normal is easier to read on a big PC screen.")
 bool showTrailPath = input.bool(true, "Show stop path and exit point on closed trades", group=GROUP_LOOK,
      tooltip="Draws how the stop moved (stairs from the first stop to break-even / trailing stop) and an x where the trade closed. Shown on the latest 100 trades.")
 bool showZones = input.bool(true, "Shade risk (red) and target (green) on the open trade", group=GROUP_LOOK)
-string pastLabelMode = input.string("Small", "Labels on closed trades", options=["Small", "Tiny", "Hide"], group=GROUP_LOOK,
+string pastLabelMode = input.string("Tiny", "Labels on closed trades", options=["Small", "Tiny", "Hide"], group=GROUP_LOOK,
      tooltip="Hide or shrink the result labels on old trades if the chart gets crowded (on the phone).")
 bool showTradeTable = tableModeInput != "Off"
 color uiText = tableAutoTheme ? chart.fg_color : color.white
@@ -1828,17 +1828,23 @@ if barstate.islast
 // the quickest toggle: "Off" hides it, "Compact (mobile)" (default) shows 8 short rows.
 f_pos(string p) =>
     p == "Top left" ? position.top_left : p == "Bottom right" ? position.bottom_right : p == "Bottom left" ? position.bottom_left : p == "Middle right" ? position.middle_right : position.top_right
+// Auto = tiny text in Compact/Mini (phone), normal in Full (PC).
 f_size(string s, bool compact) =>
-    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : size.normal
+    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : compact ? size.tiny : size.normal
 f_sr(float v) =>
     (v >= 0 ? "+" : "") + str.tostring(v, "0.0")
 f_money(float v) =>
     (v >= 0 ? "+$" : "-$") + str.tostring(math.abs(v), "#,##0")
 var table nycTable = table.new(f_pos(tablePosInput), 2, 26, border_width=1)
+// Compact/Mini (phone): one narrow column "key value" so the table never runs off the screen.
 f_row(int r, string k, string v, color c, string sz) =>
     color rowBg = uiBg
-    table.cell(nycTable, 0, r + tableGap, k, text_color=color.new(uiText, 25), bgcolor=rowBg, text_size=sz, text_halign=text.align_left)
-    table.cell(nycTable, 1, r + tableGap, v, text_color=c, bgcolor=rowBg, text_size=sz, text_halign=text.align_right)
+    if tableModeInput != "Full"
+        table.cell(nycTable, 0, r + tableGap, "", text_size=sz)
+        table.cell(nycTable, 1, r + tableGap, k + "  " + v, text_color=c, bgcolor=rowBg, text_size=sz, text_halign=text.align_right)
+    else
+        table.cell(nycTable, 0, r + tableGap, k, text_color=color.new(uiText, 25), bgcolor=rowBg, text_size=sz, text_halign=text.align_left)
+        table.cell(nycTable, 1, r + tableGap, v, text_color=c, bgcolor=rowBg, text_size=sz, text_halign=text.align_right)
 if barstate.islast and showTradeTable
     bool mini = tableModeInput == "Mini (3 rows)"
     bool compact = tableModeInput == "Compact (mobile)" or mini
@@ -1902,8 +1908,12 @@ if barstate.islast and showTradeTable
     string atrRegText = "↑ " + str.tostring(array.get(atrRegN, 0)) + "tr " + f_sr(array.get(atrRegR, 0)) + "R · ↓ " + str.tostring(array.get(atrRegN, 1)) + "tr " + f_sr(array.get(atrRegR, 1)) + "R"
     // Header colored by state: green = in a trade, red = stopped for today, blue = waiting.
     color hdr = tOpen ? color.new(bullishColor, 35) : todayStopped ? color.new(bearishColor, 35) : color.new(color.blue, 45)
-    table.cell(nycTable, 0, tableGap, stratName + " · " + (compact ? mgmtShort : "(1M SMT) " + mgmtShort), text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
-    table.cell(nycTable, 1, tableGap, status, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
+    if compact
+        table.cell(nycTable, 0, tableGap, "", text_size=sz)
+        table.cell(nycTable, 1, tableGap, stratName + " · " + status, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
+    else
+        table.cell(nycTable, 0, tableGap, stratName + " · (1M SMT) " + mgmtShort, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_left)
+        table.cell(nycTable, 1, tableGap, status, text_color=color.white, bgcolor=hdr, text_size=sz, text_halign=text.align_right)
     if mini
         f_row(1, tOpen ? "Live" : "Today", tOpen ? f_money(liveUsd) + " · " + (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.00") + "R" : str.tostring(todayN) + " tr · " + (todayR >= 0 ? "+" : "") + str.tostring(todayR, "0.0") + "R", tOpen ? openNowCol : todayR >= 0 ? txt : bearishColor, sz)
         f_row(2, "P/L", f_money(wBal) + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.0") + "%)", wBal >= 0 ? bullishColor : bearishColor, sz)
@@ -1918,9 +1928,9 @@ if barstate.islast and showTradeTable
         f_row(5, "SL / TP", na(tEntry) ? "-" : stopTag + str.tostring(tSL, format.mintick) + " / " + pxTP, txt, sz)
         f_row(6, "Live", tOpen ? f_money(liveUsd) + " · " + (liveR >= 0 ? "+" : "") + str.tostring(liveR, "0.00") + "R · max " + str.tostring(tMfe, "0.0") + "R" : "no open trade", openNowCol, sz)
         if abcOn
-            f_row(8, "Trades · R", abcText, txt, sz)
+            f_row(8, "ABC", "A " + f_sr(array.get(abcR, 0)) + " B " + f_sr(array.get(abcR, 1)) + " C " + f_sr(array.get(abcR, 2)) + "R", txt, sz)
         if atrOn
-            f_row(9, "ATR now", atrNowText, atrNowCol, sz)
+            f_row(9, "ATR", atrNowText, atrNowCol, sz)
         f_row(7, "Balance", "$" + str.tostring(liveBal, "#,##0") + " (" + (liveBal >= accountSize ? "+" : "") + str.tostring((liveBal / accountSize - 1) * 100, "0.0") + "%)", balCol, sz)
     else
         f_row(1, "Data on chart from", na(firstSourceTime) ? "-" : str.format_time(firstSourceTime, "yyyy-MM-dd", "Europe/Oslo"), txt, sz)
