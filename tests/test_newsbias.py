@@ -112,6 +112,16 @@ def test_trade_taken_message_shows_bias(filtered):
                                       "lot": "0.9", "risk": "60"})
     assert r.text.startswith("id=")
     msg = next(m for m in SENT if "TRADE TATT" in m)
-    assert "🧭 Nyhets-BIAS (løpende): 🟢 LONG (+0,31) siden 14:52 · bare longs" in msg
+    assert "🧭 Nyhets-BIAS (løpende): \n🟢 LONG (+0,31) siden 14:52 \n -Bare longs\n" in msg
     assert "• NQ-futures +0,6 % siden oppgjør\n• Fed-nyheter +" in msg and "tredje" not in msg
     assert msg.index("Nyhets-BIAS") < msg.index("Ticket")
+
+
+def test_trade_lines_neutral_and_stale(filtered):
+    _, state = filtered
+    acc = registry.get().accounts["konto3"]
+    strat = registry.get().strategies["x1r3"]
+    state["tb"] = tb("NEUTRAL", 0.14)
+    assert newsbias.trade_lines(acc, strat) == "🧭 Nyhets-BIAS (løpende): \n⚪ NEUTRAL (+0,14) siden 14:52 \n -Kan trade begge veier"
+    state["tb"] = tb("NEUTRAL", 0.14, stale=True)
+    assert newsbias.trade_lines(acc, strat) == "🧭 Nyhets-BIAS: \n⚠️ utdatert\n -Kan trade begge veier"
