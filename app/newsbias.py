@@ -6,6 +6,7 @@ SMT-EMA bruker loepende BIAS. NY-OD (bias_locked: true) bruker BIAS laast 09:00 
 Gjelder uansett INTEL_BIAS_MODE (den styrer bare /intel-svaret til andre EA-er).
 Kontoer uten news_bias merker ingenting: heartbeat-svaret er som foer.
 """
+import html
 import logging
 from datetime import datetime, timezone
 
@@ -30,11 +31,12 @@ def decision(acc, strat=None) -> dict | None:
         stale = bool(tb.get("stale"))
         allow, _ = service.allow_for(label, stale, mode="filter")
         return {"label": label, "score": cur.get("score"), "since": cur.get("since") or cur.get("locked_at"),
-                "src": src, "stale": stale, "allow": allow, "locked": tb.get("locked")}
+                "src": src, "stale": stale, "allow": allow, "locked": tb.get("locked"),
+                "reasons": list(tb.get("reasons") or [])[:2]}
     except Exception as e:  # aldri stopp heartbeat: ingen data = begge veier
         log.warning("newsbias feilet: %s", e)
         return {"label": "NEUTRAL", "score": None, "since": None, "src": "feil", "stale": True,
-                "allow": {"long": True, "short": True}, "locked": None}
+                "allow": {"long": True, "short": True}, "locked": None, "reasons": []}
 
 
 def only(d: dict | None) -> str:
@@ -128,3 +130,17 @@ def overview_line(acc) -> str:
     o = only(d)
     return (f"   🧭 BIAS: {ICON.get(d['label'], '')} {d['label']} · "
             + _dir(o))
+
+
+def trade_lines(acc, strat) -> str:
+    """BIAS i «TRADE TATT»-meldingen på en filterkonto: retning, score og hvorfor."""
+    d = decision(acc, strat)
+    if not d:
+        return ""
+    if d["stale"]:
+        return "🧭 Nyhets-BIAS: ⚠️ utdatert (begge veier tillatt)"
+    sc = f" ({d['score']:+.2f})".replace(".", ",") if isinstance(d["score"], (int, float)) else ""
+    since = _hm(d["since"])
+    head = (f"🧭 Nyhets-BIAS ({d['src']}): {ICON.get(d['label'], '')} {d['label']}{sc}"
+            + (f" siden {since}" if since else "") + f" · {_dir(only(d))}")
+    return "\n".join([head] + [f"• {html.escape(str(r))}" for r in d.get("reasons") or []])
