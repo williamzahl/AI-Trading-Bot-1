@@ -32,8 +32,8 @@ LOCK_NY = os.getenv("INTEL_LOCK_NY", "09:00").strip()  # låsing i New York-tid 
 POLL_SECONDS = int(os.getenv("INTEL_POLL_SECONDS", "30"))  # hver kilde har eget intervall i feeds.py
 MAX_ALERTS_PER_DAY = int(os.getenv("INTEL_MAX_ALERTS_PER_DAY", "6"))  # bare superviktige varsler, med lyd
 RESET_HM = (22, 15)
-SNAPSHOT_DAYS = int(os.getenv("INTEL_SNAPSHOT_DAYS", "400"))
-SCORED_NEWS_DAYS = int(os.getenv("INTEL_SCORED_NEWS_DAYS", "120"))  # nyheter med tydelig score (/biastreff per kilde)  # hvor lenge BIAS-loggen (bias_snapshot) beholdes
+SNAPSHOT_DAYS = int(os.getenv("INTEL_SNAPSHOT_DAYS", "400"))  # hvor lenge BIAS-loggen (bias_snapshot) beholdes
+SCORED_NEWS_DAYS = int(os.getenv("INTEL_SCORED_NEWS_DAYS", "120"))  # nyheter med tydelig score (/biastreff per kilde)
 SYMBOLS = {"NAS100": "NQ", "US500": "ES"}
 HORIZONS = {"intraday": "1 dag", "swing": "1 uke", "long": "Lang sikt (uker)"}
 THRESHOLD = 0.2
@@ -317,7 +317,19 @@ def brief_due(now: datetime | None = None) -> bool:
     if not hm:
         return False
     ny, osl = now.astimezone(NY), now.astimezone(OSLO)
-    return ny.weekday() < 5 and hm <= (ny.hour, ny.minute) and (osl.hour, osl.minute) < RESET_HM
+    # NY-datoen må være handelsdagen: etter midnatt norsk tid er det fortsatt kveld (gårsdagen) i NY,
+    # og da skal ikke neste dags BIAS låses (feil 7.-8.12.2026: låst 00:00 norsk tid).
+    return (ny.weekday() < 5 and ny.date().isoformat() == trading_day(now)
+            and hm <= (ny.hour, ny.minute) and (osl.hour, osl.minute) < RESET_HM)
+
+
+def valid_lock(locked_at: str | None, day: str) -> bool:
+    """En lås teller bare hvis den ble satt på handelsdagens NY-dato etter låsetidspunktet."""
+    hm = _lock_hm()
+    if not locked_at or not hm:
+        return False
+    t = datetime.fromisoformat(locked_at).astimezone(NY)
+    return t.date().isoformat() == day and (t.hour, t.minute) >= hm
 
 
 def snapshot(now: datetime | None = None) -> dict:
@@ -842,7 +854,7 @@ def lock_trade(trade: dict, now: datetime) -> list[dict]:
     """09:00 NY: låser dagens handels-BIAS (én gang per handelsdag)."""
     changes = []
     for sym, t in trade["symbols"].items():
-        if t.get("locked"):
+        if t.get("locked") and valid_lock(t["locked"].get("locked_at"), trade.get("day") or trading_day(now)):
             continue
         t["locked"] = {"label": t["live"]["label"], "score": t["live"]["score"], "locked_at": now.isoformat()}
         changes.append({"symbol": sym, "kind": "locked", "from": None, "label": t["locked"]["label"],
@@ -896,7 +908,7 @@ def trade_bias(symbol: str = "NAS100", now: datetime | None = None) -> dict:
         return {
             "day": day, "symbol": sym,
             "live": dict(t["live"]),
-            "locked": dict(t["locked"]) if t.get("locked") else None,
+            "locked": dict(t["locked"]) if t.get("locked") and valid_lock(t["locked"].get("locked_at"), day) else None,
             "pending": dict(t["pending"]) if t.get("pending") else None,
             "risk_now": risk,
             "next_event": {"title": nxt[1]["title"], "time": nxt[0].astimezone(UTC).isoformat()} if nxt else None,
@@ -1105,7 +1117,8 @@ async def cycle(first: bool = False, now: datetime | None = None) -> dict:
 
     # bias først med siste analyse, så ny Haiku-analyse når den står for tur (og rett før låsing / etter store tall)
     day = trading_day(now)
-    locking = brief_due(now) and not get_blob(f"brief:{day}") and not first
+    _brief = get_blob(f"brief:{day}")
+    locking = brief_due(now) and not (_brief and valid_lock(_brief.get("locked_at"), day)) and not first
     state["bias"] = compute_bias(state.get("market", {}), events, now, state.get("analysis"))
     state["risk_windows"] = risk_windows(events, now)
     failed = state.get("analysis_failed_at")
