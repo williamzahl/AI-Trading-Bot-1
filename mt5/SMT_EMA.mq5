@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_EMA.mq5  (v3.57)                                             |
+//| SMT_EMA.mq5  (v3.58)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -55,8 +55,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-EMA"
-#property description "SMT-EMA v3.57 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
-#property version   "3.57"
+#property description "SMT-EMA v3.58 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
+#property version   "3.58"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -150,11 +150,12 @@ input string InpAtrFullOslo   = "1500-1800"; // Norsk tid (entry) der faktoren a
 input group "Diverse"
 input int    InpWarmupBars    = 6000;   // Historikk som leses inn ved start (1M bars)
 input int    InpCloseGraceSec = 2;      // Sek etter minuttskiftet foer baren regnes som lukket
+input bool   InpSrvNY7        = true;   // Servertid = New York + 7 t (FTMO og Pepperstone). false = bruk PC-klokka (TimeGMT)
 input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke handles)
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.57";
+const string VER = "3.58";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -219,7 +220,9 @@ bool EUDst(datetime utc)
   }
 datetime SrvToUTC(datetime srv)
   {
-   if(g_tester)
+   // v3.58: FTMO og Pepperstone kjoerer servertid = New York + 7 t (GMT+2/+3 med USA-sommertid).
+   // Brukes som standard, saa feil klokke/tidssone paa PC-en (VPS) ikke flytter London, 15-18 og dagsskiftet.
+   if(g_tester || InpSrvNY7)
      {
       // Strategy Tester har ingen ekte UTC: anta servertid = New York + 7 t (FTMO/Pepperstone)
       datetime nyLocal = srv - 7 * 3600;
@@ -227,7 +230,12 @@ datetime SrvToUTC(datetime srv)
      }
    return srv - g_srvOffset;
   }
-datetime UTCToSrv(datetime utc) { return g_tester ? utc + 7 * 3600 - (USDst(utc) ? 4 : 5) * 3600 : utc + g_srvOffset; }
+datetime SrvToUTCNY7(datetime srv)
+  {
+   datetime nyLocal = srv - 7 * 3600;
+   return nyLocal + (USDst(nyLocal + 5 * 3600) ? 4 : 5) * 3600;
+  }
+datetime UTCToSrv(datetime utc) { return g_tester || InpSrvNY7 ? utc + 7 * 3600 - (USDst(utc) ? 4 : 5) * 3600 : utc + g_srvOffset; }
 int NYMinute(datetime utc)
   {
    MqlDateTime s; TimeToStruct(utc - (USDst(utc) ? 4 : 5) * 3600, s);
@@ -245,6 +253,21 @@ void UpdateSrvOffset()
    if(g_tester) return;
    long d = (long)(TimeTradeServer() - TimeGMT());
    g_srvOffset = (int)(MathRound(d / 900.0) * 900);
+   // Varsle én gang hvis PC-klokka ikke stemmer med servertid = NY + 7 t (feil klokke eller tidssone paa PC-en)
+   static bool warned = false;
+   datetime srv = TimeTradeServer();
+   long conv = (long)(srv - SrvToUTCNY7(srv));
+   if(!warned && MathAbs(conv - g_srvOffset) > 1800)
+     {
+      warned = true;
+      string m = StringFormat("PC-klokka ser feil ut: servertid %s, PC sier UTC %s (avvik %.1f t). %s",
+                              TimeToString(srv, TIME_MINUTES), TimeToString(TimeGMT(), TIME_MINUTES),
+                              (conv - g_srvOffset) / 3600.0,
+                              InpSrvNY7 ? "EA-en bruker servertid = NY + 7 t, saa London/15-18 er riktige. Rett klokka i Windows likevel."
+                                        : "London/15-18 blir feil! Rett klokka i Windows eller sett InpSrvNY7 = true.");
+      Print("SMT-EMA: ", m);
+      Notify(m);
+     }
   }
 int g_blockStart = 16 * 60 + 55, g_blockEnd = 18 * 60 + 15;
 bool InBlock(datetime utc)
