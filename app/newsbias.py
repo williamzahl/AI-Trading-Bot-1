@@ -133,14 +133,16 @@ def overview_line(acc) -> str:
 
 
 def trade_lines(acc, strat) -> str:
-    """BIAS i «TRADE TATT»-meldingen på en filterkonto: retning, score og hvorfor."""
+    """BIAS i «TRADE TATT»-meldingen på en filterkonto (Williams oppsett 08.12.2026)."""
     d = decision(acc, strat)
     if not d:
         return ""
     if d["stale"]:
-        return "🧭 Nyhets-BIAS: ⚠️ utdatert (begge veier tillatt)"
+        return "🧭 Nyhets-BIAS: \n⚠️ utdatert\n -Kan trade begge veier"
     sc = f" ({d['score']:+.2f})".replace(".", ",") if isinstance(d["score"], (int, float)) else ""
     since = _hm(d["since"])
-    head = (f"🧭 Nyhets-BIAS ({d['src']}): {ICON.get(d['label'], '')} {d['label']}{sc}"
-            + (f" siden {since}" if since else "") + f" · {_dir(only(d))}")
-    return "\n".join([head] + [f"• {html.escape(str(r))}" for r in d.get("reasons") or []])
+    o = only(d)
+    rule = " -Bare longs" if o == "long" else " -Bare shorts" if o == "short" else " -Kan trade begge veier"
+    lines = [f"🧭 Nyhets-BIAS ({d['src']}): ",
+             f"{ICON.get(d['label'], '')} {d['label']}{sc}" + (f" siden {since} " if since else ""), rule]
+    return "\n".join(lines + [f"• {html.escape(str(r))}" for r in d.get("reasons") or []])
