@@ -37,8 +37,8 @@
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NY-OD"
-#property description "NY-OD v4.42 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
-#property version   "4.42"
+#property description "NY-OD v4.43 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
+#property version   "4.43"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -140,7 +140,7 @@ int OnInit()
    if(!GlobalVariableCheck(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NY-OD v4.42%s startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t. Symboler: %s mot %s.", InpBias ? " (NY-OD-3: bias + CPI/FOMC)" : "", login,
+   Say(StringFormat("NY-OD v4.43%s startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t. Symboler: %s mot %s.", InpBias ? " (NY-OD-3: bias + CPI/FOMC)" : "", login,
                     InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY, InpSymNas, InpSymSpx));
    return(INIT_SUCCEEDED);
   }
@@ -521,14 +521,15 @@ bool USDst(datetime utc) { int y = YearOf(utc); return utc >= NthSunday(y, 3, 2,
 bool EUDst(datetime utc) { int y = YearOf(utc); return utc >= LastSunday(y, 3, 1) && utc < LastSunday(y, 10, 1); }
 datetime SrvToUTC(datetime srv)
   {
-   if(g_tester)
+   // v4.43: alltid servertid = NY + InpServerMinusNY (som resten av EA-en), ikke PC-klokka (feil klokke paa VPS-en)
+   if(true)
      {
       datetime nyLocal = srv - InpServerMinusNY * 3600;
       return nyLocal + (USDst(nyLocal + 5 * 3600) ? 4 : 5) * 3600;
      }
    return srv - g_srvOffset;
   }
-datetime UTCToSrv(datetime utc) { return g_tester ? utc + InpServerMinusNY * 3600 - (USDst(utc) ? 4 : 5) * 3600 : utc + g_srvOffset; }
+datetime UTCToSrv(datetime utc) { return true ? utc + InpServerMinusNY * 3600 - (USDst(utc) ? 4 : 5) * 3600 : utc + g_srvOffset; }
 datetime PragueDayStartUTC(datetime utc)
   {
    int off = (EUDst(utc) ? 2 : 1) * 3600;
@@ -726,7 +727,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.42" + (InpBias ? "&bias=1" : "&bias=0") + (InpNewsBias ? "&nb=1" : "&nb=0");
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.43" + (InpBias ? "&bias=1" : "&bias=0") + (InpNewsBias ? "&nb=1" : "&nb=0");
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
