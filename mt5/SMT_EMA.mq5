@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SMT_EMA.mq5  (v3.58)                                             |
+//| SMT_EMA.mq5  (v3.59)                                             |
 //| SMT-X1R som frittstaaende EA. Finner SMT-divergens NAS100/US500  |
 //| paa 1M selv i MT5 og handler NAS100 uten TradingView.            |
 //|                                                                  |
@@ -55,8 +55,8 @@
 //|   https://smt-webhook-4dgq.onrender.com                          |
 //+------------------------------------------------------------------+
 #property copyright "SMT-EMA"
-#property description "SMT-EMA v3.58 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
-#property version   "3.58"
+#property description "SMT-EMA v3.59 (tidligere SMT-X1R): SMT NAS100/US500 paa 1M, handler selv i MT5. Challenge-bryter og felles kontovakt med NY-OD. Magic 26113001."
+#property version   "3.59"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -123,6 +123,7 @@ input bool   InpClearMaxHalt   = false; // Sett til true én gang for aa oppheve
 input group "Render / Telegram (valgfritt)"
 input string InpBaseUrl       = "https://smt-webhook-4dgq.onrender.com"; // Render-adresse
 input string InpKey           = "";     // EA-noekkel (EA_KEY_FTMO1 i Render). Tom = ingen rapportering
+input bool   InpReportManual  = true;   // Meld handler du tar for haand i MT5 (magic 0) til Telegram som «Manuelt»
 input string InpStrategyId    = "x1r";  // Strategi-id i strategies.yaml
 input int    InpHeartbeatSec  = 5;      // Status til Render hvert N sek
 input int    InpHttpTimeoutMs = 3000;   // Maks ventetid paa Render (ms)
@@ -155,7 +156,7 @@ input bool   InpVerbose       = false;  // Logg alle SMT-er (ogsaa de som ikke h
 
 #define BUFN 512
 #define NA   EMPTY_VALUE
-const string VER = "3.58";
+const string VER = "3.59";
 double RiskPct() { return InpChallenge ? InpRiskChallenge : InpRiskFunded; }
 
 // Tallene bak InpMgmt. g_rr = 0 betyr ingen TP (handelen lukkes av SL eller maks tid).
@@ -1385,15 +1386,36 @@ void CheckManualMod(ulong pos)
   }
 
 // Posisjonen ble åpnet av denne EA-en (åpnings-dealen har vår magic)
-bool OwnPosition(const long posId)
+// Magic paa aapnings-dealen til posisjonen (-1 = ukjent). 0 = tatt for haand i MT5.
+long OpenMagic(const long posId)
   {
-   if(posId <= 0 || !HistorySelectByPosition(posId)) return false;
+   if(posId <= 0 || !HistorySelectByPosition(posId)) return -1;
    for(int i = 0; i < HistoryDealsTotal(); i++)
      {
       ulong d = HistoryDealGetTicket(i);
-      if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN && HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic) return true;
+      if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN) return HistoryDealGetInteger(d, DEAL_MAGIC);
      }
-   return false;
+   return -1;
+  }
+bool OwnPosition(const long posId) { return OpenMagic(posId) == InpMagic; }
+
+// Manuell handel aapnet i MT5: meld den til Render som strategy=manual (TRADE TATT · ✋ Manuelt)
+void ReportManualOpen(const ulong deal)
+  {
+   long posId = HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+   string sym = HistoryDealGetString(deal, DEAL_SYMBOL);
+   int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   bool b = HistoryDealGetInteger(deal, DEAL_TYPE) == DEAL_TYPE_BUY;
+   double price = HistoryDealGetDouble(deal, DEAL_PRICE), lot = HistoryDealGetDouble(deal, DEAL_VOLUME);
+   double sl = 0, tp = 0;
+   if(PositionSelectByTicket((ulong)posId)) { sl = PositionGetDouble(POSITION_SL); tp = PositionGetDouble(POSITION_TP); }
+   double ts = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE), tv = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+   double risk = (sl > 0 && ts > 0) ? MathAbs(price - sl) / ts * tv * lot : 0;
+   PrintFormat("SMT-EMA: manuell handel %I64d %s %.2f lot %s @ %.2f", posId, b ? "KJOEP" : "SALG", lot, sym, price);
+   Enqueue(InpBaseUrl + "/mt5/opened?key=" + UrlEncode(InpKey) + "&strategy=manual&symbol=" + UrlEncode(sym) +
+           "&side=" + (b ? "BUY" : "SELL") + "&position=" + IntegerToString(posId) + "&price=" + DoubleToString(price, dg) +
+           "&sl=" + DoubleToString(sl, dg) + "&tp=" + DoubleToString(tp, dg) + "&lot=" + DoubleToString(lot, 2) +
+           "&risk=" + DoubleToString(risk, 2));
   }
 
 void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
@@ -1404,8 +1426,11 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
    if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic)
      {
       // Lukket for hånd i MT5 (MC): lukke-dealen har magic 0. Sjekk magic på åpningen av posisjonen.
-      if(!OwnPosition(HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID))) return;
+      // Magic 0 også på åpningen = handel tatt for hånd: meldes som «Manuelt» (InpReportManual).
+      long om = OpenMagic(HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID));
+      if(om != InpMagic && !(om == 0 && InpReportManual && StringLen(InpKey) > 0)) return;
       if(!HistoryDealSelect(trans.deal)) return;
+      if(om == 0 && HistoryDealGetInteger(trans.deal, DEAL_ENTRY) == DEAL_ENTRY_IN) { ReportManualOpen(trans.deal); return; }
      }
    long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
    if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return;
