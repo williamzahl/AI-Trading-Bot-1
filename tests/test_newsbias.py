@@ -125,3 +125,24 @@ def test_trade_lines_neutral_and_stale(filtered):
     assert newsbias.trade_lines(acc, strat) == "🧭 Nyhets-BIAS (løpende): \n⚪ NEUTRAL (+0,14) siden 14:52 \n -Kan trade begge veier"
     state["tb"] = tb("NEUTRAL", 0.14, stale=True)
     assert newsbias.trade_lines(acc, strat) == "🧭 Nyhets-BIAS: \n⚠️ utdatert\n -Kan trade begge veier"
+
+
+def test_lock_not_at_midnight_oslo():
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    osl = ZoneInfo("Europe/Oslo")
+    utc = timezone.utc
+    midnight = datetime(2026, 12, 8, 0, 0, tzinfo=osl).astimezone(utc)   # NY: man 18:00, handelsdag tirsdag
+    assert not service.brief_due(midnight)
+    assert service.brief_due(datetime(2026, 12, 8, 15, 0, tzinfo=osl).astimezone(utc))  # 09:00 NY tirsdag
+    assert not service.brief_due(datetime(2026, 12, 8, 14, 59, tzinfo=osl).astimezone(utc))
+    # en gammel lås fra midnatt teller ikke, og blir låst på nytt 09:00 NY
+    assert not service.valid_lock(midnight.isoformat(), "2026-12-08")
+    nine = datetime(2026, 12, 8, 15, 1, tzinfo=osl).astimezone(utc)
+    assert service.valid_lock(nine.isoformat(), "2026-12-08")
+    trade = service._new_trade(nine)
+    for t in trade["symbols"].values():
+        t["locked"] = {"label": "SHORT", "score": -0.3, "locked_at": midnight.isoformat()}
+    ch = service.lock_trade(trade, nine)
+    assert len(ch) == 2 and trade["symbols"]["NAS100"]["locked"]["label"] == "NEUTRAL"
+    assert service.lock_trade(trade, nine) == []
