@@ -1301,6 +1301,8 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
             parts.append(risk_line)
         if info:
             parts.append(_e(info))
+        if extra.get("kind") != "add" and (nbl := newsbias.trade_lines(acc, strat)):
+            parts.append(nbl)
         parts.append(f"Ticket: {_e(position)}")
         if over:
             parts.append(f"⚠️ <b>Tatt selv om grensen var nådd</b>\n{_e(over)}")

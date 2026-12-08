@@ -5,7 +5,7 @@ import pytest
 
 from app import newsbias, registry, telegram_bot
 from app.intel import service
-from tests.test_system import setup  # noqa: F401
+from tests.test_system import SENT, setup  # noqa: F401
 
 
 def tb(label="NEUTRAL", score=0.0, stale=False, locked=None):
@@ -99,3 +99,19 @@ def test_real_strategies_file_has_konto3_filter():
     assert {s.id for s in reg.strategies_for("konto3")} == {"smt3", "nyod3"}
     assert reg.strategies["nyod3"].bias_locked and not reg.strategies["smt3"].bias_locked
     assert not reg.accounts["ftmo1"].news_bias and not reg.accounts["konto2"].news_bias
+
+
+def test_trade_taken_message_shows_bias(filtered):
+    c, state = filtered
+    t = tb("LONG", 0.31)
+    t["reasons"] = ["NQ-futures +0,6 % siden oppgjør", "Fed-nyheter +", "tredje"]
+    state["tb"] = t
+    SENT.clear()
+    r = c.post("/mt5/opened", params={"key": "x1r3-key", "strategy": "x1r3", "symbol": "NAS100", "side": "BUY",
+                                      "position": "9001", "price": "26527.5", "sl": "26461.2", "tp": "26726.5",
+                                      "lot": "0.9", "risk": "60"})
+    assert r.text.startswith("id=")
+    msg = next(m for m in SENT if "TRADE TATT" in m)
+    assert "🧭 Nyhets-BIAS (løpende): 🟢 LONG (+0,31) siden 14:52 · bare longs" in msg
+    assert "• NQ-futures +0,6 % siden oppgjør\n• Fed-nyheter +" in msg and "tredje" not in msg
+    assert msg.index("Nyhets-BIAS") < msg.index("Ticket")
