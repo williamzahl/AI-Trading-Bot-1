@@ -516,10 +516,6 @@ def overview_text(accounts: list) -> str:
         login = (st.login if st and st.login else None) or acc.login
         if login:
             lines.append(f"   MT5 · {html.escape(login)}")
-        from app import newsbias  # lokal import
-        bl = newsbias.overview_line(acc)
-        if bl:
-            lines.append(bl)
         pp = lifecycle.period_pnl(acc)
         if pp:
             lines.append(f"   💵 Siden {pp[1]}: <b>{_money(pp[0], True)} $</b>")

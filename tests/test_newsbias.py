@@ -76,7 +76,7 @@ def test_status_shows_bias_and_ea_warning(filtered):
     txt = telegram_bot.status_text()
     assert ("🧭 Nyhets-BIAS: \n🔴 <b>SHORT</b> (-0,41) siden 14:52\n      SMT-EMA: bare shorts\n\n"
             "      NY-OD (låst 15:00): \n⚪ NEUTRAL · begge veier") in txt
-    assert "🧭 BIAS: 🔴 SHORT · bare shorts" in txt
+    assert "🧭 BIAS:" not in txt  # bare i kontoblokken, ikke i oversikten
     assert "InpNewsBias er AV" in txt
     hb3(c, nb="1")
     assert "InpNewsBias er AV" not in telegram_bot.status_text()
