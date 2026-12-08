@@ -1141,3 +1141,22 @@ def test_manual_trade_reported_as_own_strategy(setup):
     assert "✋ Manuelt: 1 trade" in status and "<b>✋ Manuelt</b>" in status
     assert "SMT-EMA-4: 0 trades" in status  # EA-ens tall er urørt
     assert "✋ Manuelt" in tb.daily_summary_text() and "✋ Manuelt" in tb.pnl_text()
+
+
+def test_bye_on_process_without_telegram_still_gives_offline(setup, monkeypatch):
+    """EA fjernet fra chartet, men bye-meldingen traff en prosess uten Telegram: EA-vakta skal melde OFFLINE."""
+    from datetime import timedelta
+    from app import ea_bridge, guards
+    c = setup
+    hb2(c, "x1r"); hb2(c, "nyod2")
+    on = telegram_bot.enabled
+    monkeypatch.setattr(telegram_bot, "enabled", lambda: False)
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "1"})
+    monkeypatch.setattr(telegram_bot, "enabled", on)
+    assert not any("OFFLINE" in m for m in SENT)
+    with SessionLocal() as s:
+        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(seconds=60)
+        s.commit()
+    hb2(c, "nyod2")
+    asyncio.run(ea_bridge.check_eas())
+    assert sum("🔴 OFFLINE" in m and "SMT-EMA-4" in m for m in SENT) == 1, SENT
