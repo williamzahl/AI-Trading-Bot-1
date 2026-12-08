@@ -1363,7 +1363,8 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
         extra = [f"📊 Leste {bars.group(1)}/{bars.group(2)} 1M-bars"] if bars else []
         strat = _strat_for(acc, strategy)
         eid = _eid(acc, strat)
-        if await _config_change(acc, strat, eid, text, m.group(1), k.group(1) if k else ""):
+        was_down = get_setting(f"ea_down:{eid}") == "1"  # meldt OFFLINE: da skal ONLINE også komme
+        if await _config_change(acc, strat, eid, text, m.group(1), k.group(1) if k else "") and not was_down:
             # Ny innstilling: «Endring i EA» erstatter ONLINE/«Startet på nytt». Marker EA-en som oppe
             # (CAS, så heartbeaten ikke melder ONLINE etterpå) og oppdater «sist sett».
             cas_setting(f"ea_down:{eid}", "1", "0")
