@@ -1160,3 +1160,16 @@ def test_bye_on_process_without_telegram_still_gives_offline(setup, monkeypatch)
     hb2(c, "nyod2")
     asyncio.run(ea_bridge.check_eas())
     assert sum("🔴 OFFLINE" in m and "SMT-EMA-4" in m for m in SENT) == 1, SENT
+
+
+def test_config_change_after_offline_also_gives_online(setup):
+    """EA fjernet (OFFLINE meldt) og lagt på igjen med ny risiko: både «Endring i EA» og ONLINE."""
+    c = setup
+    hb2(c, "nyod2")
+    t = "NY-OD v4.43 startet paa konto 1515466555. Modus CHALLENGE, risiko {} %."
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("0.75")})
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "1"})
+    assert any("OFFLINE" in m for m in SENT)
+    SENT.clear()
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("1.00")})
+    assert any("Endring i EA" in m for m in SENT) and any("ONLINE" in m for m in SENT), SENT
