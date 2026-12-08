@@ -497,7 +497,7 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
             "⛔ Ingen nye handler på kontoen", "",
             "🔁 MT5-vakta starter MT5 igjen innen 2 min",
             "🛡 Åpne handler har SL/TP hos megleren"]), kind="ea")
-        if res is not None and not res.get("ok"):  # ikke sendt: la EA-vakta melde OFFLINE i stedet
+        if res is None or not res.get("ok"):  # ikke sendt: la EA-vakta melde OFFLINE i stedet
             set_setting(key, "")
             for other in registry.get().strategies_for(acc.id):
                 set_setting(f"ea_down:{other.id}", "0")
@@ -507,7 +507,12 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
     if reason in ("1", "4", "7", "8"):
         lines.append("👉 Må startes igjen manuelt")
     lines.append("🛡 Åpne handler har SL/TP hos megleren")
-    await _tell(_status_msg(acc, strat, False, lines), kind="ea")
+    res = await _tell(_status_msg(acc, strat, False, lines), kind="ea")
+    if res is None or not res.get("ok"):
+        # Ikke sendt (f.eks. traff byen en Render-prosess uten Telegram): fjern «borte»-merket, så
+        # EA-vakta (som alltid kan sende) melder OFFLINE innen EA_DOWN_ALERT_SECONDS i stedet for stillhet.
+        cas_setting(f"ea_down:{eid}", "1", "0")
+        vlog(f"{eid}: bye-melding ikke sendt -> EA-vakta melder OFFLINE")
 
 
 WATCHDOG_STARTUP_GRACE = 15  # sek etter oppstart av Render før EA-vakta starter
