@@ -405,6 +405,24 @@ def _losses(strat: registry.Strategy, trades: int, losses: int, always: bool = F
     return ""
 
 
+def _manual(acc: registry.Account):
+    """(strategi, trades, tap, P/L i dag) for manuelle handler på kontoen, eller None uten handler i dag."""
+    m = registry.get().manual(acc.id)
+    trades, losses, pnl = guards.strategy_counts(m, acc) if m else (0, 0, 0.0)
+    return (m, trades, losses, pnl) if trades or pnl else None
+
+
+def _manual_block(acc: registry.Account) -> list[str]:
+    """Kontoblokken i /status: «✋ Manuelt» med dagens handler, tom uten manuelle handler i dag."""
+    mt = _manual(acc)
+    if not mt:
+        return []
+    m, trades, losses, pnl = mt
+    money, out = f"<b>{_money(pnl, True)} $</b>", _outcomes(m, acc)
+    return ["", f"<b>{html.escape(m.name)}</b>", "   I dag: " + _trades(trades) + _losses(m, trades, losses),
+            f"   {money}" + out]
+
+
 def _outcomes(strat: registry.Strategy, acc: registry.Account) -> str:
     """« · <i>1 SL / 1 TP / 1 tSL</i>», tomt hvis ingen handel er lukket i dag."""
     out = guards.strategy_outcomes(strat, acc)
@@ -455,6 +473,7 @@ def account_block(acc: registry.Account, n: int | None = None) -> str:
         warn = newsbias.ea_warning(acc, strat)
         if warn:
             lines.append(warn)
+    lines += _manual_block(acc)
     return "\n".join(lines).replace("\n\n\n", "\n\n")
 
 
@@ -514,6 +533,15 @@ def overview_text(accounts: list) -> str:
             lines += [f"   {_light(strat, acc)} {html.escape(strat.name)}: {_trades(trades)}",
                       f"      I dag: <b>{_money(pnl, True)} $</b>" + _losses(strat, trades, losses)]
             out = _outcomes(strat, acc)
+            if out:
+                lines.append("      " + out[3:])
+        mt = _manual(acc)
+        if mt:
+            m, trades, losses, pnl = mt
+            total += pnl
+            lines += [f"   {html.escape(m.name)}: {_trades(trades)}",
+                      f"      I dag: <b>{_money(pnl, True)} $</b>" + _losses(m, trades, losses)]
+            out = _outcomes(m, acc)
             if out:
                 lines.append("      " + out[3:])
         if lines[-1] == "":
@@ -586,7 +614,9 @@ def pnl_text() -> str:
     periods = [("I dag", today0), ("7 dager", now - timedelta(days=7)), ("30 dager", now - timedelta(days=30))]
     data = {label: pnl_rows(start, now + timedelta(seconds=1)) for label, start in periods}
     lines = ["📊 <b>Resultat per strategi</b> (lukkede trades)"]
-    for strat in reg.strategies.values():
+    manual = [m for a in reg.accounts.values() if (m := reg.manual(a.id))
+              and any(m.id in data[label] for label, _ in periods)]  # bare kontoer med manuelle handler
+    for strat in list(reg.strategies.values()) + manual:
         acc = reg.account(strat.account_id)
         lines.append(f"\n<b>{html.escape(strat.name)}</b> · {html.escape(acc.name)}")
         for label, _ in periods:
@@ -1007,7 +1037,7 @@ def daily_summary_text() -> str:
             lines += ["", f"   🛡 Dagstap {lv.day_loss_pct:.2f} / {acc.guards.daily_loss_pct:g} % · "
                           f"{lv.total_loss_pct:.2f} / {acc.guards.max_loss_pct or 0:g} %"]
         strat_lines = []
-        for strat in reg.strategies_for(acc.id):
+        for strat in reg.strategies_for(acc.id) + [reg.manual(acc.id)]:
             trades, losses, pnl = guards.strategy_counts(strat, acc)
             if not trades:
                 continue

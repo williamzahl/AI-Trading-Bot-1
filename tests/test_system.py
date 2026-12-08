@@ -1119,3 +1119,25 @@ def test_ea_config_change_message(setup):
     SENT.clear()
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("1.00")})
     assert any("Endring i EA" in x for x in SENT) and not any("ONLINE" in x for x in SENT)
+
+
+def test_manual_trade_reported_as_own_strategy(setup):
+    """Handel tatt for hånd i MT5 (magic 0): meldes som «✋ Manuelt», holdes utenfor EA-ens tall."""
+    from app import telegram_bot as tb
+    c = setup
+    hb(c)
+    r = c.post("/mt5/opened", params={"key": "ftmo-key", "strategy": "manual", "symbol": "US100.cash", "side": "BUY",
+                                      "position": "900", "price": "26000.0", "sl": "25950.0", "tp": "26100.0",
+                                      "lot": "1", "risk": "50"})
+    assert r.text.startswith("id=")
+    assert any("✅ TRADE TATT" in m and "1️⃣ ✋ Manuelt · [FTMO 50k]" in m for m in SENT)
+    c.post("/mt5/closed", params={"key": "ftmo-key", "id": "", "price": "26100", "profit": "100",
+                                  "reason": "MANUAL", "position": "900"})
+    assert any("TRADE LUKKET" in m and "✋ Manuelt" in m and "MC" in m for m in SENT)
+    with SessionLocal() as s:
+        sig = s.get(Signal, int(r.text[3:]))
+        assert sig.strategy_id == "manual-ftmo1" and sig.close_profit == 100
+    status = tb.status_text()
+    assert "✋ Manuelt: 1 trade" in status and "<b>✋ Manuelt</b>" in status
+    assert "SMT-EMA-4: 0 trades" in status  # EA-ens tall er urørt
+    assert "✋ Manuelt" in tb.daily_summary_text() and "✋ Manuelt" in tb.pnl_text()

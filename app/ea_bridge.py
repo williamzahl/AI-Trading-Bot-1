@@ -1231,6 +1231,8 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
 
 
 def _strat_for(acc: Account, strategy: str):
+    if (strategy or "").lower() == registry.MANUAL:
+        return registry.get().manual(acc.id)
     strat = registry.get().strategy(strategy)
     return strat if strat and strat.account_id == acc.id else None
 
@@ -1246,7 +1248,8 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
         registry.canonical_symbol(symbol) or symbol
     now = datetime.now(timezone.utc)
     # Var grensen alt nådd da EA-en tok handelen? (påfyll er en del av en åpen handel og teller ikke)
-    over = guards.strategy_block(strat, acc) if extra.get("kind") != "add" else None
+    manual = strat.mode == "manual"
+    over = guards.strategy_block(strat, acc) if extra.get("kind") != "add" and not manual else None
     with SessionLocal() as s:
         old = (s.query(Signal).filter(Signal.account_id == acc.id, Signal.exec_order_id == position[:64])
                .order_by(Signal.id.desc()).first())
@@ -1301,7 +1304,7 @@ async def record_opened(acc: Account, *, strategy: str, symbol: str, side: str, 
             parts.append(risk_line)
         if info:
             parts.append(_e(info))
-        if extra.get("kind") != "add" and (nbl := newsbias.trade_lines(acc, strat)):
+        if extra.get("kind") != "add" and not manual and (nbl := newsbias.trade_lines(acc, strat)):
             parts.append(nbl)
         parts.append(f"Ticket: {_e(position)}")
         if over:

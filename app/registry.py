@@ -102,6 +102,9 @@ class Strategy:
         return float(self.sl_buffer.get(canonical, self.sl_buffer.get("*", 0.0)))
 
 
+MANUAL = "manual"  # strategy=manual fra EA-en: handel tatt for hånd
+
+
 @dataclass
 class Registry:
     accounts: dict[str, Account]
@@ -112,7 +115,18 @@ class Registry:
         return self.accounts.get(account_id or "")
 
     def strategy(self, strategy_id: str | None) -> Strategy | None:
-        return self.strategies.get((strategy_id or "").lower())
+        sid = (strategy_id or "").lower()
+        if sid.startswith(MANUAL + "-"):
+            return self.manual(sid[len(MANUAL) + 1:])
+        return self.strategies.get(sid)
+
+    def manual(self, account_id: str | None) -> Strategy | None:
+        """Manuelle handler på kontoen (tatt for hånd i MT5) som en egen «strategi». Ingen EA, ingen
+        heartbeat og ikke med i strategies_for, men handlene lagres og vises som alle andre."""
+        acc = next((a for a in self.accounts.values() if a.id.lower() == (account_id or "").lower()), None)
+        if not acc:
+            return None
+        return Strategy(id=f"{MANUAL}-{acc.id.lower()}", name="✋ Manuelt", account_id=acc.id, magic=0, mode="manual")
 
     def strategies_for(self, account_id: str) -> list[Strategy]:
         return [s for s in self.strategies.values() if s.account_id == account_id]
