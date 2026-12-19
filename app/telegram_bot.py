@@ -1048,7 +1048,7 @@ def daily_summary_text() -> str:
 
 
 async def daily_summary_loop() -> None:
-    """Sender dagsrapporten én gang per dag kl. DAILY_SUMMARY_TIME (norsk tid)."""
+    """Sender dagsrapporten én gang per handelsdag (man-fre) kl. DAILY_SUMMARY_TIME (norsk tid)."""
     if not config.DAILY_SUMMARY_TIME:
         return
     try:
@@ -1060,7 +1060,9 @@ async def daily_summary_loop() -> None:
         try:
             now = datetime.now(OSLO)
             key = f"daily_summary:{now.date().isoformat()}"
-            if (now.hour, now.minute) >= (hh, mm) and get_setting(key) != "1":
+            if now.weekday() >= 5:
+                pass  # lørdag/søndag: ingen handelsdag, ingen dagsrapport
+            elif (now.hour, now.minute) >= (hh, mm) and get_setting(key) != "1":
                 set_setting(key, "1")
                 await send(daily_summary_text(), kind="rapport", parse_mode="HTML")
         except Exception:

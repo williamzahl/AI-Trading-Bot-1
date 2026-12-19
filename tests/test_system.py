@@ -1173,3 +1173,65 @@ def test_config_change_after_offline_also_gives_online(setup):
     SENT.clear()
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("1.00")})
     assert any("Endring i EA" in m for m in SENT) and any("ONLINE" in m for m in SENT), SENT
+
+
+def test_weekend_window():
+    from app import guards
+    ny = __import__("zoneinfo").ZoneInfo("America/New_York")
+    w = lambda *a: guards.weekend(datetime(*a, tzinfo=ny))
+    assert not w(2026, 12, 18, 16, 59)   # fredag før stenging
+    assert w(2026, 12, 18, 17, 0)        # fredag 17:00 NY = 23:00 norsk tid
+    assert w(2026, 12, 19, 12, 0)        # lørdag
+    assert w(2026, 12, 20, 17, 59)       # søndag før åpning
+    assert not w(2026, 12, 20, 18, 0)    # søndag 18:00 NY: markedet åpner
+    assert not w(2026, 12, 21, 3, 0)     # mandag
+
+
+def test_weekend_no_ea_alerts_unless_over_one_day(setup, monkeypatch):
+    from app import ea_bridge, guards
+    c = setup
+    hb2(c, "x1r", ver="3.10")
+    hb2(c, "nyod2", ver="4.20")
+    SENT.clear()
+    monkeypatch.setattr(guards, "weekend", lambda now=None: True)
+    # MT5 lukkes, Algo slås av, megleren borte, EA stille i 10 min: ingen meldinger i helga
+    hb2(c, "x1r", algo="0")
+    hb2(c, "x1r", algo="0", conn="0")
+    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "9"})
+    with SessionLocal() as s:
+        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(minutes=10)
+        s.commit()
+    asyncio.run(ea_bridge.check_eas())
+    # Startet på nytt i helga: ingen «Startet på nytt»
+    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2",
+                                 "text": "NY-OD v4.20 startet paa konto 1515466555"})
+    assert SENT == [], SENT
+    # Over 1 døgn uten kontakt: da varsles det, også i helga (én gang, uten påminnelse rett etter)
+    with SessionLocal() as s:
+        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(hours=25)
+        s.commit()
+    asyncio.run(ea_bridge.check_eas())
+    asyncio.run(ea_bridge.check_eas())
+    off = [m for m in SENT if "OFFLINE" in m]
+    assert len(SENT) == 1 and len(off) == 1 and "NY-OD-3" in off[0] and "Helg" in off[0]
+    SENT.clear()
+    # Markedet åpner med Algo fortsatt av: nå kommer varselet
+    monkeypatch.setattr(guards, "weekend", lambda now=None: False)
+    hb2(c, "x1r", algo="0", conn="1")
+    assert any("Algo Trading er slått AV" in m for m in SENT), SENT
+    SENT.clear()
+    hb2(c, "x1r", algo="1")
+    assert any("Algo Trading er på igjen" in m for m in SENT)
+
+
+def test_weekend_algo_off_and_on_again_is_silent(setup, monkeypatch):
+    from app import guards
+    c = setup
+    hb2(c, "x1r", ver="3.10")
+    SENT.clear()
+    monkeypatch.setattr(guards, "weekend", lambda now=None: True)
+    hb2(c, "x1r", algo="0")
+    monkeypatch.setattr(guards, "weekend", lambda now=None: False)
+    hb2(c, "x1r", algo="1")  # slått på igjen rett etter at markedet åpnet: ingen «på igjen» uten «av»
+    hb2(c, "x1r", algo="1")
+    assert not any("Algo" in m for m in SENT), SENT

@@ -40,6 +40,7 @@ DAILY_SUMMARY_TIME = os.getenv("DAILY_SUMMARY_TIME", "23:00").strip()
 # EA regnes som frakoblet naar den ikke har spurt paa saa mange sekunder
 EA_STALE_SECONDS = 120
 EA_DOWN_ALERT_SECONDS = int(os.getenv("EA_DOWN_ALERT_SECONDS", "20"))  # varsel når EA-en er borte (MT5 krasjet uten å si fra)
+WEEKEND_ALERT_SECONDS = int(os.getenv("WEEKEND_ALERT_SECONDS", "86400"))  # helg: EA/MT5-varsel bare etter så lang stillhet
 CONN_LOST_ALERT_SECONDS = int(os.getenv("CONN_LOST_ALERT_SECONDS", "60"))  # MT5 uten megler-forbindelse
 
 # TradingView-navn -> felles navn brukt i strategies.yaml

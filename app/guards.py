@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func
 
@@ -23,6 +24,15 @@ from app.registry import Account, Strategy
 
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def weekend(now: datetime | None = None) -> bool:
+    """Markedet er stengt i helga: fredag 17:00 til søndag 18:00 NY-tid (fre 23:00 til natt til man norsk tid).
+    Da sendes ingen EA/MT5-varsler (OFFLINE, Algo av, megler borte ...) med mindre det har vart i over
+    config.WEEKEND_ALERT_SECONDS (1 døgn). Er noe fortsatt galt når markedet åpner, kommer varselet da."""
+    ny = (now or now_utc()).astimezone(ZoneInfo("America/New_York"))
+    wd, h = ny.weekday(), ny.hour
+    return (wd == 4 and h >= 17) or wd == 5 or (wd == 6 and h < 18)
 
 
 def aware(dt: datetime | None) -> datetime | None:
