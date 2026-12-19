@@ -18,3 +18,14 @@ os.environ["EA_KEY_KONTO2"] = "nyod-key"
 os.environ["EA_KEY_KONTO3"] = "x1r3-key"
 os.environ["DAILY_SUMMARY_TIME"] = ""
 os.environ["INTEL_ENABLED"] = "off"
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _not_weekend(monkeypatch):
+    """Testene skal gi samme svar uansett ukedag: «helg» er av med mindre en test slår den på."""
+    from app import guards
+    real = guards.weekend
+    monkeypatch.setattr(guards, "weekend", lambda now=None: False if now is None else real(now))

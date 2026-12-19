@@ -54,7 +54,9 @@ Exit-, flytt-SL- og ukjente varsler lagres som info og blir aldri nye ordre.
 | `/lukk <konto> ja` | Lukk alle posisjoner på kontoen |
 | `/nyod [dager]` | NY-OD-monitor: åpningsrange, brudd og NY-OD-3-resultat før og etter 23/5-handelen (7.12.2026). Sendes også fredag 22:35 |
 
-Dagsrapport sendes kl. `DAILY_SUMMARY_TIME` (norsk tid, standard 23:00).
+Dagsrapport sendes kl. `DAILY_SUMMARY_TIME` (norsk tid, standard 23:00), bare mandag–fredag.
+
+I helga (fredag 17:00 til søndag 18:00 NY-tid) kommer ingen EA/MT5-varsler (OFFLINE, MT5 lukket, Algo av, megler borte, «Startet på nytt»), med mindre det har vart i over `WEEKEND_ALERT_SECONDS` (standard 1 døgn). Er noe fortsatt galt når markedet åpner, kommer varselet da.
 
 ## Miljøvariabler i Render
 | Variabel | |
@@ -64,6 +66,7 @@ Dagsrapport sendes kl. `DAILY_SUMMARY_TIME` (norsk tid, standard 23:00).
 | `EA_KEY_FTMO1` (osv.) | Én nøkkel per konto, samme som `InpKey` i EA-en på den kontoen |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram |
 | `DAILY_SUMMARY_TIME` | `HH:MM`, tom = ingen dagsrapport |
+| `WEEKEND_ALERT_SECONDS` | Helg: EA/MT5-varsel bare etter så lang stillhet (standard 86400 = 1 døgn) |
 
 ## Oppsett av en ny konto i MT5 (f.eks. FTMO)
 1. Installer en **egen** MT5 for kontoen (egen mappe), f.eks. FTMOs MT5-installer, eller kopier

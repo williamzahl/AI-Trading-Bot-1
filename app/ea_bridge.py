@@ -288,6 +288,8 @@ async def _check_login(acc: Account, strat, login: str) -> bool:
     set_setting(f"offacct_first:{eid}", str(int(first)))
     if login == "0" and now - first < NO_LOGIN_GRACE:
         return False
+    if guards.weekend() and now - first < config.WEEKEND_ALERT_SECONDS:
+        return False  # helg: ikke varsle (kommer når markedet åpner hvis det fortsatt er feil)
     key = f"login_warn:{acc.id}:{login[:32]}"
     last = get_setting(key)
     try:
@@ -438,20 +440,36 @@ async def _ea_seen(acc: Account, strat, old_algo: str | None, algo: str, conn: s
     if get_setting(f"ea_down:{eid}") == "1":
         st = ea_state(eid)
         await _went_online(acc, strat, st.version if st and st.version else "")
+    quiet = guards.weekend()
+    algo_key = f"algo_quiet:{eid}"
     if algo in ("0", "1") and old_algo in ("0", "1") and algo != old_algo:
-        if algo == "0":
+        held = get_setting(algo_key) == "1"
+        if quiet:
+            # Helg: ikke varsle. Er Algo fortsatt av når markedet åpner, kommer varselet da.
+            set_setting(algo_key, "1" if algo == "0" else "")
+            vlog(f"{eid}: Algo {'AV' if algo == '0' else 'PÅ'} i helga -> ingen melding")
+        elif algo == "1" and held:
+            set_setting(algo_key, "")  # slått av i helga uten varsel: ingen «på igjen» heller
+        elif algo == "0":
             await _tell(_status_msg(acc, strat, False, [
                 "❓ Grunn: Algo Trading er slått AV i MT5",
                 "⛔ EA-en kan ikke handle før den slås på igjen"]), kind="ea")
         else:
             await _tell(_status_msg(acc, strat, True, ["✅ Algo Trading er på igjen. Klar til å handle"]), kind="ea")
+    elif not quiet and get_setting(algo_key) == "1":
+        set_setting(algo_key, "")
+        if algo == "0":  # slått av i helga og fortsatt av når markedet åpner
+            await _tell(_status_msg(acc, strat, False, [
+                "❓ Grunn: Algo Trading er slått AV i MT5 (siden helga)",
+                "⛔ EA-en kan ikke handle før den slås på igjen"]), kind="ea")
     now = guards.now_utc().timestamp()
     lost_key = f"conn_lost:{eid}"
     since = get_setting(lost_key) or ""
     if conn == "0":
         if not since:
             set_setting(lost_key, str(int(now)))
-        elif not since.endswith("!") and now - float(since) >= config.CONN_LOST_ALERT_SECONDS:
+        elif not since.endswith("!") and now - float(since) >= (
+                config.WEEKEND_ALERT_SECONDS if quiet else config.CONN_LOST_ALERT_SECONDS):
             set_setting(lost_key, since + "!")
             await _tell(_status_msg(acc, strat, False, [
                 f"⏱ Borte i {_ago(now - float(since))}",
@@ -477,6 +495,10 @@ async def record_bye(acc: Account, *, strategy: str, reason: str) -> None:
     set_setting(f"ea_bye:{eid}", text)
     if restarts:
         return  # starter igjen med en gang; ingen grunn til å varsle
+    if guards.weekend():
+        # Helg: ingen melding. EA-vakta varsler hvis den er borte i over 1 døgn, eller når markedet åpner.
+        vlog(f"{eid}: stoppet i helga -> ingen melding")
+        return
     now = guards.now_utc().timestamp()
     _mark_down(eid, now)
     if reason == "9":
@@ -579,6 +601,7 @@ async def check_eas() -> None:
             set_setting(f"ea_down:{r.id}", "0")
         s.commit()
         rows = [r for r in rows if r not in stale]
+    quiet = guards.weekend()
     down: dict[str, list] = {}  # konto-id -> [(strategi, alder)] som falt ut i denne runden
     remind: dict[str, list] = {}
     for st in rows:
@@ -595,9 +618,11 @@ async def check_eas() -> None:
             continue
         if _nyod_quiet(strat, age):
             continue  # NY-OD er stille med vilje rundt NY-åpningen
+        if quiet and age < config.WEEKEND_ALERT_SECONDS and get_setting(f"ea_down:{st.id}") != "1":
+            continue  # helg: MT5/EA av er normalt; varsle bare etter over 1 døgn (eller når markedet åpner)
         if get_setting(f"ea_down:{st.id}") == "1":
             # Fortsatt borte etter 10 min: én påminnelse (MT5 kan ha startet uten EA-en på chartet)
-            if age >= 600 and get_setting(f"ea_remind:{st.id}") != "1":
+            if age >= 600 and not quiet and get_setting(f"ea_remind:{st.id}") != "1":
                 set_setting(f"ea_remind:{st.id}", "1")
                 remind.setdefault(acc.id, []).append((strat, age))
             continue
@@ -622,7 +647,8 @@ async def check_eas() -> None:
             if st.account_id != acc_id or not st.strategy_id or st.strategy_id in have or not st.last_seen:
                 continue
             age = (guards.now_utc() - guards.aware(st.last_seen)).total_seconds()
-            if age >= 15 and get_setting(f"ea_down:{st.id}") != "1" and reg.strategy(st.strategy_id):
+            if (age >= (config.WEEKEND_ALERT_SECONDS if quiet else 15) and get_setting(f"ea_down:{st.id}") != "1"
+                    and reg.strategy(st.strategy_id)):
                 items.append((reg.strategy(st.strategy_id), age))
     def silent(eid: str) -> bool:
         """Les på nytt fra databasen: sendingen over kan ha tatt tid, og EA-en kan være tilbake."""
@@ -659,6 +685,7 @@ async def check_eas() -> None:
             f"🕒 Sist sett kl. {(guards.now_utc() - timedelta(seconds=max(a for _, a in items))).astimezone(ZoneInfo('Europe/Oslo')):%H:%M:%S}", "",
             f"⏱ Ingen kontakt på {_ago(max(a for _, a in items))}",
             "⛔ Ingen nye handler", "",
+            *(["📅 Helg: dette varsles bare etter over 1 døgn uten kontakt", ""] if quiet else []),
             "❓ MT5 ble lukket, krasjet eller mistet nett",
             "🔁 MT5-vakta starter MT5 igjen hvis den er lukket",
             "🛡 Åpne handler har SL/TP hos megleren", "",
@@ -1394,6 +1421,9 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
                     set_setting(f"ea_gap:{eid}", f"{guards.aware(st.last_seen).timestamp():.0f}:{now.timestamp():.0f}")
                 st.last_seen = now
                 s.commit()
+        if guards.weekend() and get_setting(f"ea_down:{eid}") != "1":
+            vlog(f"{eid}: startet i helga -> ingen melding")
+            return  # helg: ingen «Startet på nytt» (ONLINE kommer bare etter et OFFLINE-varsel)
         await _went_online(acc, strat, m.group(1), extra)
         return
     strat = _strat_for(acc, strategy)
