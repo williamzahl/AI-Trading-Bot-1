@@ -315,6 +315,7 @@ def trade_page(request: Request, tid: int):
                   f'<tr><th>Brøt sjekkpunkt</th><td>{esc(broke)}</td></tr>'
                   f'<tr><th>Gjør annerledes</th><td>{esc(t.differently) or "-"}</td></tr></table></div>')
     notes = f'<div class="card"><h3>Notater</h3><p>{esc(t.notes).replace(chr(10), "<br>")}</p></div>' if t.notes else ""
+    ai_html = ai_card(t, request.query_params.get("ai", ""))
     pdf = f'<a class="btn" href="/app/pdf/{t.id}">Last ned PDF</a>' if t.pdf_name else \
         '<span class="muted">PDF lages når journalen er ferdig i Telegram</span>'
     body = f"""<p><a href="/app/trades">← Alle trades</a></p><div class="bar"></div>
@@ -324,8 +325,53 @@ def trade_page(request: Request, tid: int):
 <p>{state_badge(t)} {pdf}</p>
 <div class="grid"><div class="card"><h3>Handelsdata</h3><table>{facts_html}</table></div>
 <div class="card"><h3>Journal</h3><table>{jr_html}</table><h3>Sjekkliste</h3><ul class="check">{cl}</ul></div></div>
-{steps}{review}{notes}"""
+{ai_html}{steps}{review}{notes}"""
     return page(f"#{t.id}", body)
+
+
+def _li(items) -> str:
+    return "<ul>" + "".join(f"<li>{esc(x)}</li>" for x in items or []) + "</ul>" if items else "<p class=\"muted\">-</p>"
+
+
+def ai_card(t, flag: str = "") -> str:
+    from jbot import ai
+    btns = ""
+    if ai.enabled():
+        btns = (f'<form method="post" action="/app/trade/{t.id}/ai" class="inline">'
+                f'<button name="m" value="opus">{"Ny Opus-vurdering" if t.ai_review else "Lag AI-vurdering"}</button> '
+                f'<button name="m" value="fable" class="alt">Få Fable sin vurdering</button></form>')
+    note = ('<p class="badge warn">AI jobber. Last siden på nytt om 1 til 2 minutter. '
+            'Svaret kommer også i Telegram.</p>') if flag == "started" else ""
+    d = t.ai_review
+    if not d:
+        why = "" if ai.enabled() else '<p class="muted">Slå på ved å legge inn ANTHROPIC_API_KEY i Render.</p>'
+        return f'<div class="card ai"><h3>🤖 AI-vurdering</h3>{note}<p class="muted">Ingen AI-vurdering ennå.</p>{why}{btns}</div>'
+    who = "Fable" if "fable" in (t.ai_model or "") else "Opus" if "opus" in (t.ai_model or "") else esc(t.ai_model)
+    when = store.oslo(t.ai_at).strftime("%d.%m %H:%M") if t.ai_at else ""
+    return f"""<div class="card ai"><p class="label">AI-VURDERING · {who} · {when}</p>
+<h3>{esc(d.get("oppsummering", ""))}</h3>{note}
+<div class="tiles"><div class="tile"><p class="muted small">Disiplin (uavhengig av P/L)</p><p class="big">{esc(d.get("disiplin", "-"))} / 10</p></div>
+<div class="tile"><p class="muted small">Fulgte planen (AI)</p><p class="big">{esc(ai.PLAN_LABEL.get(d.get("fulgte_plan"), "-"))}</p></div></div>
+<div class="grid"><div><h3>Fakta</h3>{_li(d.get("fakta"))}</div>
+<div><h3>Din forklaring</h3><p>{esc(d.get("din_forklaring", "-"))}</p></div>
+<div><h3>AI-vurdering</h3><p>{esc(d.get("ai_vurdering", "-"))}</p></div></div>
+<div class="grid"><div><h3>Styrker</h3>{_li(d.get("styrker"))}</div><div><h3>Feil</h3>{_li(d.get("feil"))}</div>
+<div><h3>Neste gang</h3><p>{esc(d.get("neste_gang", "-"))}</p></div></div>
+{('<p class="muted small">Mangler data: ' + esc("; ".join(d.get("mangler") or [])) + "</p>") if d.get("mangler") else ""}
+{btns}</div>"""
+
+
+@router.post("/app/trade/{tid}/ai")
+async def trade_ai(request: Request, tid: int):
+    from jbot import ai
+    if not logged_in(request):
+        return _login_redirect(request)
+    t = store.get(tid)
+    if not t or t.jstate == "deleted" or not ai.enabled():
+        return RedirectResponse(f"/app/trade/{tid}", status_code=303)
+    form = dict(parse_qsl((await request.body()).decode()))
+    bot.spawn(bot.rerun_ai(tid, ai.FABLE_MODEL if form.get("m") == "fable" else None))
+    return RedirectResponse(f"/app/trade/{tid}?ai=started", status_code=303)
 
 
 @router.get("/app/img/{file_id}")
@@ -385,6 +431,8 @@ figure{margin:0 0 12px}figure img{max-width:100%;border-radius:6px;border:1px so
 ul.check{list-style:none;padding:0;margin:0}ul.check li{padding:3px 0}ul.check .yes{color:#3ecf8e}ul.check .no{color:#8a919b}
 svg.eq{width:100%;height:auto}svg .line{fill:none;stroke:#F5A623;stroke-width:2}svg .zero{stroke:#2f3742;stroke-dasharray:4 4}
 svg circle.pos{fill:#3ecf8e}svg circle.neg{fill:#ff6b6b}svg circle{fill:#8a919b}svg .axis{fill:#8a919b;font-size:11px}
+.card.ai{border-top-color:#8b7cf6}.card.ai ul{margin:0;padding-left:18px}form.inline{display:inline;margin-top:8px}
+button.alt{background:#8b7cf6;color:#fff}
 .login{max-width:340px;margin:12vh auto}.login form{display:flex;flex-direction:column;gap:10px}.err{color:#ff6b6b}
 @media(max-width:640px){main{padding:16px}nav{padding:10px 16px;gap:12px}table.list td:nth-child(5),table.list th:nth-child(5){display:none}}
 """

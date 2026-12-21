@@ -1,0 +1,198 @@
+"""AI-vurdering per trade med Claude.
+
+Leser trade-data, svarene dine, stegtekstene og ATAS-skjermbildene, og skiller
+mellom fakta, din forklaring og AI-ens egen vurdering. Vurderer beslutningen,
+ikke resultatet. Hoppes stille over når ANTHROPIC_API_KEY mangler.
+"""
+import base64
+import json
+import logging
+import os
+
+from jbot import texts as T
+
+log = logging.getLogger("journal")
+
+DEFAULT_MODEL = "claude-opus-5-5"
+MAX_IMAGES = 10
+
+SYSTEM = """Du er en streng, rettferdig trading-coach som går gjennom én trade i William sin journal.
+Han trader NQ/MNQ og ES/MES (orderflow i ATAS: value area, LVN, absorpsjon, heatmap, MES vs MNQ) og har
+EA-er (SMT, NY-OD) på FTMO-kontoer i MT5.
+
+Regler:
+- Vurder BESLUTNINGEN og prosessen, ikke resultatet. En taper kan være en god trade, og en vinner kan være
+  en dårlig trade. Disiplin-scoren skal ikke påvirkes av P/L.
+- Hold tre ting helt adskilt: «fakta» er bare det som står i trade-dataene eller er tydelig synlig i bildene.
+  «din_forklaring» er Williams egen begrunnelse, gjengitt nøytralt. «ai_vurdering» er din egen vurdering.
+- Ikke finn på noe. Hvis noe ikke kan avgjøres (manglende bilder, tekst, stop osv.), skriv det i «mangler».
+- Bildene er ATAS-skjermbilder der William kan ha tegnet sirkler, piler og forklaringer. Les tegningene.
+- Skriv på norsk, kort og konkret, uten fyllord. Ingen tankestreker.
+"""
+
+SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["oppsummering", "fakta", "din_forklaring", "ai_vurdering", "fulgte_plan", "disiplin",
+                 "styrker", "feil", "neste_gang", "mangler"],
+    "properties": {
+        "oppsummering": {"type": "string", "description": "Én setning om traden og beslutningen."},
+        "fakta": {"type": "array", "items": {"type": "string"},
+                  "description": "Objektive fakta fra data og bilder."},
+        "din_forklaring": {"type": "string", "description": "Williams begrunnelse, gjengitt nøytralt."},
+        "ai_vurdering": {"type": "string", "description": "Din vurdering av beslutningen, 3 til 6 setninger."},
+        "fulgte_plan": {"type": "string", "enum": ["ja", "delvis", "nei", "uklart"]},
+        "disiplin": {"type": "integer", "description": "1 til 10, uavhengig av P/L."},
+        "styrker": {"type": "array", "items": {"type": "string"}},
+        "feil": {"type": "array", "items": {"type": "string"}},
+        "neste_gang": {"type": "string", "description": "Én konkret ting å gjøre likt eller annerledes."},
+        "mangler": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+PLAN_LABEL = {"ja": "Ja", "delvis": "Delvis", "nei": "Nei", "uklart": "Uklart"}
+
+
+def api_key() -> str:
+    return os.getenv("ANTHROPIC_API_KEY", "").strip()
+
+
+def enabled() -> bool:
+    return bool(api_key())
+
+
+def model() -> str:
+    return os.getenv("JOURNAL_AI_MODEL", "").strip() or DEFAULT_MODEL
+
+
+def effort() -> str:
+    e = os.getenv("JOURNAL_AI_EFFORT", "").strip().lower()
+    return e if e in ("low", "medium", "high", "xhigh", "max") else "high"
+
+
+def _v(x) -> str:
+    return "-" if x is None or x == "" else str(x)
+
+
+def trade_text(t) -> str:
+    """Alt vi vet om traden, som tekst. Bildene sendes separat."""
+    setups = dict(T.SETUPS)
+    emos = {k: v.split(" ", 1)[-1] for k, v in T.EMOTIONS}
+    checks = {k: no for k, no, _ in T.CHECKLIST}
+    lines = [
+        "TRADE-DATA (fakta fra MT5/manuell registrering)",
+        f"Symbol: {_v(t.symbol)}  Retning: {_v(t.side)}  Lot: {_v(t.lot)}  Kilde: {_v(t.source)}"
+        f"{' (EA magic ' + str(t.magic) + ')' if t.is_ea else ''}",
+        f"Entry: {_v(t.entry)}  Exit: {_v(t.exit)}  SL: {_v(t.sl)}  TP: {_v(t.tp)}",
+        f"P/L: {_v(t.pnl)} {t.currency or ''}",
+        f"Åpnet: {_v(t.opened_at)}  Lukket: {_v(t.closed_at)} (UTC)",
+    ]
+    if t.entry and t.sl and t.exit:
+        risk = abs(t.entry - t.sl)
+        if risk:
+            r = (t.exit - t.entry) / risk * (1 if (t.side or "").upper() == "LONG" else -1)
+            lines.append(f"Resultat i R (fra første SL): {r:+.2f}R")
+    lines += [
+        "",
+        "WILLIAMS SVAR",
+        f"Fulgte planen: {'ja' if t.followed_plan else 'nei' if t.followed_plan is False else '-'}",
+        f"Setup: {setups.get(t.setup, _v(t.setup))}",
+        f"Følelse: {emos.get(t.emotion, _v(t.emotion))}",
+        f"Egen karakter (1-5): {_v(t.grade)}",
+        "Sjekkliste: " + (", ".join(f"{checks.get(k, k)}={'ja' if v else 'nei'}"
+                                     for k, v in (t.checklist or {}).items()) or "-"),
+    ]
+    steps = t.steps or {}
+    for i in range(1, 6):
+        s = steps.get(str(i)) or {}
+        txt = [x for x in (s.get("texts") or []) + (s.get("captions") or []) if x]
+        n = len(s.get("photos") or [])
+        if txt or n:
+            lines.append(f"Steg {i} ({T.STEPS[i][1]}): {n} bilde(r). " + " | ".join(txt))
+    if t.wrong or t.broke or t.differently:
+        broke = dict((k, no) for k, no, _ in T.CHECKLIST).get(t.broke, t.broke)
+        lines += [f"Hva gikk galt: {_v(t.wrong)}", f"Sjekkpunkt brutt: {_v(broke)}",
+                  f"Gjør annerledes: {_v(t.differently)}"]
+    if t.notes:
+        lines.append(f"Notater: {t.notes}")
+    return "\n".join(lines)
+
+
+def _media_type(b: bytes) -> str:
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
+
+
+def build_content(t, photos: dict[str, list[bytes]]) -> list:
+    content: list = []
+    used = 0
+    for k in sorted(photos, key=lambda x: int(x) if str(x).isdigit() else 99):
+        for b in photos[k]:
+            if used >= MAX_IMAGES:
+                break
+            i = int(k) if str(k).isdigit() else 0
+            content.append({"type": "text", "text": f"Bilde, steg {k}" + (f" ({T.STEPS[i][1]})" if i in T.STEPS else "")})
+            content.append({"type": "image", "source": {"type": "base64", "media_type": _media_type(b),
+                                                        "data": base64.b64encode(b).decode()}})
+            used += 1
+    content.append({"type": "text", "text": trade_text(t) +
+                    "\n\nGi vurderingen etter skjemaet. Husk: beslutningen, ikke resultatet."})
+    return content
+
+
+def _client():
+    import anthropic
+    return anthropic.AsyncAnthropic(api_key=api_key(), timeout=300, max_retries=2)
+
+
+FABLE_MODEL = "claude-fable-5-2"
+
+
+async def review(t, photos: dict[str, list[bytes]] | None = None, use_model: str | None = None) -> dict | None:
+    """Returnerer vurderingen som dict, eller None (ingen nøkkel, avslag eller feil)."""
+    if not enabled():
+        return None
+    try:
+        client = _client()
+        async with client.beta.messages.stream(
+            model=use_model or model(),
+            max_tokens=16000,
+            system=SYSTEM,
+            thinking={"type": "adaptive"},
+            output_config={"effort": effort(), "format": {"type": "json_schema", "schema": SCHEMA}},
+            messages=[{"role": "user", "content": build_content(t, photos or {})}],
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+        ) as stream:
+            msg = await stream.get_final_message()
+    except Exception:
+        log.exception("AI-vurdering feilet for #%s", t.id)
+        return None
+    if msg.stop_reason == "refusal":
+        log.warning("AI-vurdering avslått for #%s", t.id)
+        return None
+    raw = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        log.warning("AI-vurdering for #%s var ikke gyldig JSON (stop_reason=%s)", t.id, msg.stop_reason)
+        return None
+    data["_model"] = getattr(msg, "model", None) or use_model or model()
+    return data
+
+
+def short_text(d: dict) -> str:
+    """Kort versjon for Telegram (HTML)."""
+    from html import escape as e
+    out = [f"🤖 <b>AI-vurdering</b>  ·  disiplin {d.get('disiplin', '-')}/10  ·  fulgte plan: "
+           f"{PLAN_LABEL.get(d.get('fulgte_plan'), '-')}", "", e(d.get("ai_vurdering", ""))]
+    if d.get("feil"):
+        out += ["", "<b>Feil:</b>"] + [f"• {e(x)}" for x in d["feil"][:4]]
+    if d.get("neste_gang"):
+        out += ["", f"<b>Neste gang:</b> {e(d['neste_gang'])}"]
+    if d.get("mangler"):
+        out += ["", "<i>Mangler: " + e("; ".join(d["mangler"][:3])) + "</i>"]
+    return "\n".join(out)[:3900]

@@ -39,7 +39,8 @@ HELP = ("📒 <b>Trade-journal</b>\n\n"
         "/pdf NR – send PDF-en for en trade på nytt\n"
         "/pdfer [ÅÅÅÅ-MM] – alle PDF-er for en måned\n"
         "/avbryt – sett journalen du holder på med på vent\n"
-        "/slett NR – fjern en testtrade fra journalen\n\n"
+        "/slett NR – fjern en testtrade fra journalen\n"
+        "/ai NR [fable] – ny AI-vurdering av en trade (Fable = grundigere)\n\n"
         "Påminnelser: etter 15 min og 1 time, liste kl. 22:00 over det som mangler. Ingen mas i helgen.")
 
 
@@ -286,28 +287,86 @@ async def start_flow(tid: int) -> None:
     await ask(t)
 
 
-async def finish(tid: int) -> None:
-    from jbot import pdf as P
-    t = store.save(tid, jstate="done", stage="", done_at=store.now_utc())
-    if get_setting(ACTIVE_KEY) == str(tid):
-        set_setting(ACTIVE_KEY, "")
-    await send(f"✅ #{tid} journalført. Lager PDF …", silent=True)
+_tasks: set = set()
+
+
+def spawn(coro) -> None:
+    """Bakgrunnsjobb som ikke blir søppelsamlet før den er ferdig."""
+    task = asyncio.create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+async def _photos(t, per_step: int) -> dict[str, list[bytes]]:
     photos: dict[str, list[bytes]] = {}
     for k, s in (t.steps or {}).items():
-        for fid in s.get("photos", [])[:3]:
+        for fid in s.get("photos", [])[:per_step]:
             b = await download(fid)
             if b:
                 photos.setdefault(k, []).append(b)
+    return photos
+
+
+async def _store_pdf(tid: int, photos: dict[str, list[bytes]]):
+    """Bygg og lagre PDF-en. Returnerer (navn, data, måned) eller None."""
+    from jbot import pdf as P
+    t = store.get(tid)
     try:
-        data = await asyncio.to_thread(P.build_pdf, t, photos)
+        data = await asyncio.to_thread(P.build_pdf, t, {k: v[:3] for k, v in photos.items()})
     except Exception:
         log.exception("Journal-PDF feilet for #%s", tid)
-        await send(f"⚠️ PDF-en for #{tid} feilet, men journalen er lagret.")
-        return
+        return None
     name = P.file_name(t)
     month = store.oslo(t.closed_at).strftime("%Y-%m") if t.closed_at else store.now_utc().strftime("%Y-%m")
     store.save(tid, pdf=data, pdf_name=name, pdf_month=month)
-    await send_pdf(tid, name, data, caption=f"📄 #{tid} {t.symbol} {t.side} {money(t)} · mappe {month}")
+    return name, data, month
+
+
+async def run_ai(tid: int, photos: dict[str, list[bytes]] | None = None, use_model: str | None = None):
+    """Kjør AI-vurderingen og lagre den. Returnerer dict eller None."""
+    from jbot import ai
+    if not ai.enabled():
+        return None
+    t = store.get(tid)
+    if photos is None:
+        photos = await _photos(t, 4)
+    d = await ai.review(t, photos, use_model=use_model)
+    if d:
+        store.save(tid, ai_review=d, ai_model=str(d.get("_model") or ""), ai_at=store.now_utc())
+    return d
+
+
+async def rerun_ai(tid: int, use_model: str | None = None) -> None:
+    """/ai NR eller knappen på nettsiden: ny vurdering, ny PDF, kort svar i Telegram."""
+    from jbot import ai
+    t = store.get(tid)
+    photos = await _photos(t, 4)
+    d = await run_ai(tid, photos, use_model=use_model)
+    if not d:
+        await send(f"⚠️ AI-vurderingen for #{tid} feilet. Prøv igjen senere.", silent=True)
+        return
+    if store.get(tid).jstate == "done":
+        await _store_pdf(tid, photos)
+    await send(f"#{tid} {esc(t.symbol)} {money(t)}\n" + ai.short_text(d), silent=True)
+
+
+async def finish(tid: int) -> None:
+    from jbot import ai
+    t = store.save(tid, jstate="done", stage="", done_at=store.now_utc())
+    if get_setting(ACTIVE_KEY) == str(tid):
+        set_setting(ACTIVE_KEY, "")
+    await send(f"✅ #{tid} journalført. " + ("Lager AI-vurdering og PDF (ca. 1 min) …" if ai.enabled()
+                                              else "Lager PDF …"), silent=True)
+    photos = await _photos(t, 4)
+    d = await run_ai(tid, photos)
+    got = await _store_pdf(tid, photos)
+    if not got:
+        await send(f"⚠️ PDF-en for #{tid} feilet, men journalen er lagret.")
+    else:
+        name, data, month = got
+        await send_pdf(tid, name, data, caption=f"📄 #{tid} {t.symbol} {t.side} {money(t)} · mappe {month}")
+    if d:
+        await send(ai.short_text(d), silent=True)
 
 
 async def send_pdf(tid: int, name: str, data: bytes, caption: str = "") -> None:
@@ -536,6 +595,18 @@ async def handle_update(update: dict) -> None:
         if get_setting(ACTIVE_KEY) == str(t.id):
             set_setting(ACTIVE_KEY, "")
         await send(f"🗑 #{t.id} {esc(t.symbol)} {money(t)} er slettet fra journalen og alle rapporter.")
+    elif cmd == "/ai":
+        from jbot import ai
+        n = parts[1] if len(parts) > 1 else ""
+        t = store.get(int(n)) if n.isdigit() else None
+        if not ai.enabled():
+            await send("AI er ikke slått på. Legg inn ANTHROPIC_API_KEY i Render (wz-journal → Environment).")
+        elif not t or t.jstate == "deleted":
+            await send("Skriv /ai NR, f.eks. /ai 3, eller /ai 3 fable for en grundigere vurdering.")
+        else:
+            use = ai.FABLE_MODEL if len(parts) > 2 and parts[2].lower() == "fable" else None
+            await send(f"🤖 Vurderer #{t.id} med {'Fable' if use else 'Opus'} …", silent=True)
+            spawn(rerun_ai(t.id, use))
     elif cmd == "/avbryt":
         t = _active()
         set_setting(ACTIVE_KEY, "")

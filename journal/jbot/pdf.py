@@ -332,6 +332,33 @@ def build_pdf(t, photos: dict[str, list[bytes]] | None = None, author: str = "")
         if t.voices:
             story.append(_p(f"Voice notes: {t.voices} (saved in Telegram).", st["cap"]))
 
+    # ---- AI-vurdering
+    d = getattr(t, "ai_review", None)
+    if d:
+        sec += 1
+        story.append(PageBreak())
+        story.append(_Title(cur, "AI review"))
+        who = "Claude Fable" if "fable" in (t.ai_model or "") else "Claude Opus"
+        story += _section(sec, "AI REVIEW", "AI review", f"{who}. Judges the decision, not the result.", st)
+        story.append(_p(d.get("oppsummering", ""), st["bodyb"]))
+        story.append(Spacer(1, 6))
+        plan = {"ja": "Yes", "delvis": "Partly", "nei": "No", "uklart": "Unclear"}.get(d.get("fulgte_plan"), "-")
+
+        def bullets(items):
+            return "\n".join("• " + str(x) for x in items) if items else "-"
+
+        rows = [[_p("Discipline", st["th"]), _p(f"{d.get('disiplin', '-')} / 10 (independent of P/L)", st["body"])],
+                [_p("Followed plan", st["th"]), _p(plan, st["body"])],
+                [_p("Facts", st["th"]), _p(bullets(d.get("fakta")), st["body"])],
+                [_p("My reasoning", st["th"]), _p((d.get("din_forklaring", "-")), st["body"])],
+                [_p("AI view", st["th"]), _p((d.get("ai_vurdering", "-")), st["body"])],
+                [_p("Strengths", st["th"]), _p(bullets(d.get("styrker")), st["body"])],
+                [_p("Mistakes", st["th"]), _p(bullets(d.get("feil")), st["body"])],
+                [_p("Next time", st["th"]), _p((d.get("neste_gang", "-")), st["body"])]]
+        if d.get("mangler"):
+            rows.append([_p("Missing data", st["th"]), _p(bullets(d.get("mangler")), st["body"])])
+        story.append(_table(rows, [cw * .22, cw * .78], st, header=False))
+
     doc.build(story)
     return buf.getvalue()
 

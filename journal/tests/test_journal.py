@@ -292,3 +292,96 @@ def test_website_login_and_pages(journal_env):
         c.get("/logout")
         c.cookies.clear()
         assert c.get("/app/img/big").status_code == 401
+
+
+# ---------------------------------------------------------------- AI-vurdering
+
+AI_JSON = {"oppsummering": "Gikk inn før triggercandle.", "fakta": ["Short US100 1 lot", "Tap -63"],
+           "din_forklaring": "Så LVN over balansen.", "ai_vurdering": "Entry var for tidlig.",
+           "fulgte_plan": "nei", "disiplin": 4, "styrker": ["God kontekst"], "feil": ["Ventet ikke på trigger"],
+           "neste_gang": "Vent på close inni value.", "mangler": ["Bilde av heatmap"]}
+
+
+def fake_claude(monkeypatch, calls, stop="end_turn", text=None):
+    import json as _json
+    from types import SimpleNamespace
+    from jbot import ai
+
+    class Stream:
+        def __init__(self, kw):
+            calls.append(kw)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get_final_message(self):
+            body = text if text is not None else _json.dumps(AI_JSON, ensure_ascii=False)
+            return SimpleNamespace(stop_reason=stop, model=calls[-1]["model"],
+                                   content=[SimpleNamespace(type="thinking", thinking=""),
+                                            SimpleNamespace(type="text", text=body)])
+
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: Stream(kw))))
+    monkeypatch.setattr(ai, "_client", lambda: client)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+
+
+def journal_loser():
+    t, _ = close_trade(-60)
+    for a in ["start", "plan:n", "setup:fa", "emo:fomo", "grade:2", "chk:outside", "chkdone", "full:y"]:
+        run(bot.handle_update(cb(t.id, a)))
+    run(bot.handle_update(msg(photo=[{"file_id": "big"}], caption="15 min")))
+    run(bot.handle_update(msg(text="LVN -> tynt")))
+    for n in range(1, 6):
+        run(bot.handle_update(cb(t.id, f"stepnext:{n}")))
+    run(bot.handle_update(msg(text="Gikk inn før triggercandle")))
+    run(bot.handle_update(cb(t.id, "broke:trigger")))
+    run(bot.handle_update(msg(text="Vent på close inni")))
+    assert store.get(t.id).stage == "notes"
+    return t.id
+
+
+def test_ai_review_on_finish(journal_env, monkeypatch):
+    calls = []
+    fake_claude(monkeypatch, calls)
+    tid = journal_loser()
+    run(bot.handle_update(cb(tid, "finish")))
+    t = store.get(tid)
+    assert t.ai_review["disiplin"] == 4 and t.ai_model == "claude-opus-5-5" and t.ai_at
+    kw = calls[0]
+    assert kw["model"] == "claude-opus-5-5" and kw["thinking"] == {"type": "adaptive"}
+    assert kw["output_config"]["format"]["type"] == "json_schema" and kw["fallbacks"] == "default"
+    content = kw["messages"][0]["content"]
+    assert any(c["type"] == "image" for c in content)
+    assert "LVN -> tynt" in content[-1]["text"] and "Setup: Failed auction" in content[-1]["text"]
+    assert any("AI-vurdering" in x and "disiplin 4/10" in x for x in texts(journal_env))
+    assert store.pdf_bytes(tid)[1][:4] == b"%PDF"
+
+
+def test_ai_skipped_without_key_and_refusal(journal_env, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    tid = journal_loser()
+    run(bot.handle_update(cb(tid, "finish")))
+    assert store.get(tid).ai_review is None and store.get(tid).pdf_name
+    calls = []
+    fake_claude(monkeypatch, calls, stop="refusal", text="")
+    run(bot.rerun_ai(tid))
+    assert store.get(tid).ai_review is None and any("feilet" in x for x in texts(journal_env))
+
+
+def test_ai_fable_from_command_and_website(journal_env, monkeypatch):
+    from fastapi.testclient import TestClient
+    from jbot import ai, main
+    calls = []
+    fake_claude(monkeypatch, calls)
+    tid = journal_loser()
+    run(bot.rerun_ai(tid, ai.FABLE_MODEL))
+    assert calls[-1]["model"] == "claude-fable-5-2" and store.get(tid).ai_model == "claude-fable-5-2"
+    with TestClient(main.app) as c:
+        c.post("/login", content="password=jkey&next=/app", follow_redirects=False)
+        r = c.get(f"/app/trade/{tid}")
+        assert "AI-VURDERING · Fable" in r.text and "Ventet ikke på trigger" in r.text and "Få Fable sin vurdering" in r.text
+        r = c.post(f"/app/trade/{tid}/ai", content="m=opus", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].endswith("?ai=started")
