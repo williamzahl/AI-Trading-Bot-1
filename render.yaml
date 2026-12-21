@@ -35,6 +35,22 @@ services:
         sync: false
       - key: DAILY_SUMMARY_TIME
         value: "23:00"
+      # Trade-journal (mt5/WZ_TradeJournal.mq5): felles nøkkel for alle terminaler (InpKey i EA-en)
+      - key: JOURNAL_KEY
+        generateValue: true
+      # Setup-knappene i journalen, kommaseparert
+      - key: JOURNAL_SETUPS
+        value: "SMT,NY-OD,Manuell,Annet"
+      # Norsk tid: liste over trades uten journal (man-fre), ukesrapport (søndag), stilletid uten mas
+      - key: JOURNAL_LIST_TIME
+        value: "22:00"
+      - key: JOURNAL_WEEKLY_TIME
+        value: "18:00"
+      - key: JOURNAL_QUIET
+        value: "23:00-07:00"
+      # Tapere mases på nytt så ofte (minutter) etter 15 min- og 1 t-påminnelsen, til de er journalført
+      - key: JOURNAL_LOSER_REPEAT_MIN
+        value: "120"
       # Fundamental Intelligence (/intel): nyheter, kalender og bias for NAS100/US500
       - key: INTEL_ENABLED
         value: "on"

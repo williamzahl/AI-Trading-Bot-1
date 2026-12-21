@@ -45,12 +45,15 @@ HELP = ("Kommandoer:\n"
         "/nullstill <konto> – start dagens tall og stopp på nytt (ny konto eller endret strategi)\n"
         "/nystart <konto> – start kontoen helt på nytt fra i dag (resultat, mål og /stats fra nå)\n"
         "/innskudd <konto> <beløp> – innskudd (minus = uttak), teller ikke som gevinst\n"
+        "/journal – dagens trades med journal\n"
+        "/journal uke – ukesrapport nå · /journal mangler – trades uten journal · /journal J12 – én trade\n"
         "/nyod [dager] – NY-OD-monitor: åpningsrange og brudd før og etter 23/5-handelen (7.12.2026)")
 
 
 # Kommandomenyen i Telegram («/»-knappen)
 COMMANDS = [
     {"command": "status", "description": "Alle kontoer og strategier nå"},
+    {"command": "journal", "description": "Dagens trades og journal (uke / mangler / J12)"},
     {"command": "stats", "description": "Statistikk per strategi"},
     {"command": "accounts", "description": "Alle kontoer noen gang, også fjernede"},
     {"command": "trades", "description": "Alle handler noen gang"},
@@ -1133,12 +1136,20 @@ async def _handle_message(msg: dict) -> None:
     if owner != chat_id:
         return
 
+    if not text.startswith("/"):
+        from app import journal
+        await journal.handle_note(msg)  # tekst, talemelding eller skjermbilde til journalen
+        return
+
     if cmd in ("/hjelp", "/help"):
         await _reply(chat_id, HELP)
     elif cmd == "/status":
         await _reply(chat_id, status_text(arg or None), True)
     elif cmd == "/pnl":
         await _reply(chat_id, pnl_text(), True)
+    elif cmd == "/journal":
+        from app import journal
+        await journal.command(chat_id, parts)
     elif cmd == "/nyod":
         from app import nyodmon
         days = int(arg) if arg.isdigit() else None
@@ -1254,6 +1265,10 @@ async def _handle_callback(cq: dict) -> None:
         await call("answerCallbackQuery", callback_query_id=cq["id"], text="Ingen tilgang")
         return
     data = cq.get("data", "")
+    if data.startswith("jr:"):
+        from app import journal
+        await journal.handle_callback(cq)
+        return
     if data.startswith("nv:"):
         kind = data[3:]
         if kind in NOTIFY:

@@ -9,7 +9,7 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Requ
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import text
 
-from app import config, ea_bridge, nyodmon, registry, telegram_bot
+from app import config, ea_bridge, journal, nyodmon, registry, telegram_bot
 from app.db import engine, init_db
 from app.intel import newsbot, service as intel
 from app.intel.web import router as intel_router
@@ -45,7 +45,9 @@ async def lifespan(_: FastAPI):
     watchdog = asyncio.create_task(ea_bridge.ea_watchdog_loop())
     intel_task = asyncio.create_task(intel.intel_loop())
     nyod_task = asyncio.create_task(nyodmon.monitor_loop())
+    journal_task = asyncio.create_task(journal.loop())
     yield
+    journal_task.cancel()
     nyod_task.cancel()
     summary.cancel()
     watchdog.cancel()
@@ -302,3 +304,26 @@ async def mt5_event(key: str = Query(...), strategy: str = Query(""), text: str 
     acc = ea_account(key)
     await ea_bridge.record_event(acc, strategy=strategy, text=text[:800])
     return "OK"
+
+
+# ---------------- trade-journal (mt5/WZ_TradeJournal.mq5) ----------------
+
+@app.post("/mt5/journal")
+async def mt5_journal(request: Request, key: str = Query(""),
+                      x_journal_key: str | None = Header(default=None)):
+    """Hver åpnet og lukket posisjon fra WZ_TradeJournal.mq5 (JSON). Nøkkel: JOURNAL_KEY eller en EA-nøkkel."""
+    ok = journal.check_key(x_journal_key or key)
+    if not ok:
+        raise HTTPException(status_code=401, detail="Feil journal-noekkel")
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError
+        trade, newly_closed = journal.ingest(data, ok if ok is not True else None)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e) or "Ugyldig JSON")
+    log.info("JOURNAL %s %s pos %s %s %s P/L %s", data.get("event"), trade.login, trade.position_id,
+             trade.symbol, trade.side, trade.profit)
+    if newly_closed:
+        journal.schedule_alert(trade.id)
+    return {"ok": True, "id": trade.id, "status": trade.status, "journal": trade.journal_status}

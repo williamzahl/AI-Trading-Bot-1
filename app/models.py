@@ -1,7 +1,7 @@
 """Databasetabeller."""
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String
+from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -221,3 +221,59 @@ class AccountRun(Base):
     min_equity: Mapped[float | None] = mapped_column(Float)
     worst_day_loss: Mapped[float | None] = mapped_column(Float)   # USD, positivt tall (equity mot dagsstart)
     target_hit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# ---------------- trade-journal (app/journal.py) ----------------
+
+class JournalTrade(Base):
+    """Én posisjon i MT5, meldt av WZ_TradeJournal.mq5 (OnTradeTransaction) når den åpnes og lukkes.
+    Nøkkel: (login, position_id) = MT5 sin posisjons-ID, den samme i alle deals for posisjonen."""
+    __tablename__ = "journal_trade"
+    __table_args__ = (UniqueConstraint("login", "position_id", name="uq_journal_login_pos"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    login: Mapped[str] = mapped_column(String(32), index=True)
+    position_id: Mapped[str] = mapped_column(String(32))
+    account_id: Mapped[str | None] = mapped_column(String(32))     # fra strategies.yaml, hvis kjent
+    account_name: Mapped[str | None] = mapped_column(String(64))
+    server: Mapped[str | None] = mapped_column(String(64))
+    symbol: Mapped[str | None] = mapped_column(String(32))
+    side: Mapped[str | None] = mapped_column(String(4))             # BUY | SELL
+    volume: Mapped[float | None] = mapped_column(Float)
+    entry_price: Mapped[float | None] = mapped_column(Float)
+    exit_price: Mapped[float | None] = mapped_column(Float)
+    sl: Mapped[float | None] = mapped_column(Float)
+    tp: Mapped[float | None] = mapped_column(Float)
+    profit: Mapped[float | None] = mapped_column(Float)              # netto: profit + provisjon + swap
+    commission: Mapped[float | None] = mapped_column(Float)
+    swap: Mapped[float | None] = mapped_column(Float)
+    magic: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str | None] = mapped_column(String(8))            # EA | MANUAL
+    strategy_name: Mapped[str | None] = mapped_column(String(64))    # EA-navn fra magic, hvis kjent
+    comment: Mapped[str | None] = mapped_column(String(64))
+    close_reason: Mapped[str | None] = mapped_column(String(16))     # SL | TP | MANUAL | SO | EA
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    status: Mapped[str] = mapped_column(String(8), default="open", index=True)          # open | closed
+    journal_status: Mapped[str] = mapped_column(String(8), default="none", index=True)  # none | pending | done | skipped
+    alert_message_id: Mapped[int | None] = mapped_column(Integer)
+    reminders_sent: Mapped[int] = mapped_column(Integer, default=0)
+    last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    raw: Mapped[dict | None] = mapped_column(JSON)
+
+
+class JournalEntry(Base):
+    """Journalen for én trade (1:1 med JournalTrade)."""
+    __tablename__ = "journal_entry"
+
+    trade_id: Mapped[int] = mapped_column(Integer, primary_key=True)  # JournalTrade.id
+    followed_plan: Mapped[bool | None] = mapped_column(Boolean)
+    setup: Mapped[str | None] = mapped_column(String(32))
+    emotion: Mapped[str | None] = mapped_column(String(16))
+    grade: Mapped[int | None] = mapped_column(Integer)                # 1-5, utførelse
+    note: Mapped[str | None] = mapped_column(Text)
+    voice_file_ids: Mapped[list | None] = mapped_column(JSON)         # Telegram file_id (talemeldinger)
+    photo_file_ids: Mapped[list | None] = mapped_column(JSON)         # Telegram file_id (skjermbilder)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

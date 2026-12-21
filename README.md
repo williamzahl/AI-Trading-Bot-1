@@ -54,6 +54,14 @@ Exit-, flytt-SL- og ukjente varsler lagres som info og blir aldri nye ordre.
 | `/lukk <konto> ja` | Lukk alle posisjoner på kontoen |
 | `/nyod [dager]` | NY-OD-monitor: åpningsrange, brudd og NY-OD-3-resultat før og etter 23/5-handelen (7.12.2026). Sendes også fredag 22:35 |
 
+## Trade-journal (`/journal`)
+`mt5/WZ_TradeJournal.mq5` på hver MT5-terminal melder hver åpnet/lukket posisjon (EA og manuell) til
+`POST /mt5/journal`. Når en trade lukkes ber boten om journal med knapper: plan ja/nei, setup, følelse,
+karakter 1–5, og valgfritt tekst/talemelding/skjermbilde. Påminnelse etter 15 min og 1 time, tapere
+mases til de er journalført, liste over manglende kl. 22:00, ingen varsler i helgen, ukesrapport søndag 18:00.
+`/journal` (i dag), `/journal uke`, `/journal mangler`, `/journal J12`.
+Oppsett: `mt5/TRADE_JOURNAL_OPPSETT.md`. Plan og datamodell: `docs/TRADE_JOURNAL.md`.
+
 Dagsrapport sendes kl. `DAILY_SUMMARY_TIME` (norsk tid, standard 23:00), bare mandag–fredag.
 
 I helga (fredag 17:00 til søndag 18:00 NY-tid) kommer ingen EA/MT5-varsler (OFFLINE, MT5 lukket, Algo av, megler borte, «Startet på nytt»), med mindre det har vart i over `WEEKEND_ALERT_SECONDS` (standard 1 døgn). Er noe fortsatt galt når markedet åpner, kommer varselet da.
@@ -66,6 +74,8 @@ I helga (fredag 17:00 til søndag 18:00 NY-tid) kommer ingen EA/MT5-varsler (OFF
 | `EA_KEY_FTMO1` (osv.) | Én nøkkel per konto, samme som `InpKey` i EA-en på den kontoen |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram |
 | `DAILY_SUMMARY_TIME` | `HH:MM`, tom = ingen dagsrapport |
+| `JOURNAL_KEY` | Nøkkel for `WZ_TradeJournal.mq5` (InpKey), samme for alle terminaler |
+| `JOURNAL_SETUPS`, `JOURNAL_LIST_TIME`, `JOURNAL_WEEKLY_TIME`, `JOURNAL_QUIET`, `JOURNAL_LOSER_REPEAT_MIN` | Journal: setup-knapper, 22:00-liste, søndagsrapport, stilletid, mas for tapere |
 | `WEEKEND_ALERT_SECONDS` | Helg: EA/MT5-varsel bare etter så lang stillhet (standard 86400 = 1 døgn) |
 
 ## Oppsett av en ny konto i MT5 (f.eks. FTMO)
