@@ -278,3 +278,85 @@ async def read_pdf(data: bytes) -> dict | None:
         return None
     d["review"]["_model"] = getattr(msg, "model", None) or model()
     return d
+
+
+# ---------------------------------------------------------------- automatisk trade-case
+
+CASE_SYSTEM = """Du lager William sin trade-case ut fra skjermbildene og teksten han sender (trade-idé, hvorfor han
+tok traden, hva han så). Han vil IKKE fylle ut noe selv: du fordeler bildene på de 5 stegene og skriver tekstene.
+
+Stegene (WZ Trade Case):
+1 = 15 min kontekst (value area, VAH/VAL, POC, LVN, volumprofil, siste move)
+2 = 5 min struktur (footprint, imbalances, delta, range, forsøk, zero prints)
+3 = 1 min MES/ES vs MNQ/NQ (SMT, divergens, om indeksene er enige)
+4 = Heatmap (likviditet, vegger, resting orders)
+5 = Entry, stop, target og exit (entry-bilde, MT5/ATAS-chart med entry og SL/TP)
+
+Regler:
+- Skriv ALT på engelsk, kort og konkret, i Williams egne ord der han har gitt dem. Ikke finn på ting som ikke står i
+  teksten eller synes på bildene. Er du usikker på hva et bilde viser, beskriv bare det du ser.
+- Hvert bilde får nøyaktig ett steg og en caption (1-2 setninger under bildet). Hvis han har tegnet sirkler, piler
+  eller linjer, si hva de markerer.
+- points: 1-4 punkter per steg på formen «What I saw -> What it means». Tomme steg får tom liste.
+- title: kort, f.eks. «VAH rejection short MNQ».
+- notes: 2-4 setninger: hvorfor traden ble tatt og hvordan den ble styrt.
+- checklist: bare punkter du faktisk kan se eller han nevner."""
+
+CASE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["title", "setup", "notes", "images", "steps", "checklist"],
+    "properties": {
+        "title": {"type": "string"},
+        "setup": {"type": "string", "enum": [k for k, _ in T.SETUPS] + [""]},
+        "notes": {"type": "string"},
+        "images": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["index", "step", "caption"],
+            "properties": {"index": {"type": "integer"}, "step": {"type": "integer", "enum": [1, 2, 3, 4, 5]},
+                           "caption": {"type": "string"}}}},
+        "steps": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["step", "points"],
+            "properties": {"step": {"type": "integer", "enum": [1, 2, 3, 4, 5]},
+                           "points": {"type": "array", "items": {"type": "string"}}}}},
+        "checklist": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["key", "value"],
+            "properties": {"key": {"type": "string", "enum": [k for k, _, _ in T.CHECKLIST]},
+                           "value": {"type": "boolean"}}}},
+    },
+}
+
+MAX_CASE_IMAGES = 16
+
+
+async def auto_case(t, text: str, images: list[tuple[bytes, str]]) -> dict | None:
+    """images = [(bytes, hint)]. Returnerer {"title", "setup", "notes", "images", "steps", "checklist"} eller None."""
+    if not enabled():
+        _err("ANTHROPIC_API_KEY mangler")
+        return None
+    content: list = []
+    for i, (b, hint) in enumerate(images[:MAX_CASE_IMAGES]):
+        content.append({"type": "text", "text": f"Bilde {i}" + (f" (hans tekst: {hint})" if hint else "")})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": _media_type(b),
+                                                    "data": base64.b64encode(b).decode()}})
+    content.append({"type": "text", "text": trade_text(t) + "\n\nWILLIAMS TEKST OM TRADEN\n" + (text or "-")
+                    + "\n\nLag casen etter skjemaet. Bilde-indeks = nummeret over."})
+    try:
+        async with _client().beta.messages.stream(
+            model=model(), max_tokens=16000, system=CASE_SYSTEM, thinking={"type": "adaptive"},
+            output_config={"effort": effort(), "format": {"type": "json_schema", "schema": CASE_SCHEMA}},
+            messages=[{"role": "user", "content": content}],
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+        ) as stream:
+            msg = await stream.get_final_message()
+    except Exception as e:
+        log.exception("Auto-case feilet for #%s", t.id)
+        _err(e)
+        return None
+    if msg.stop_reason == "refusal":
+        _err("Claude avslo forespørselen (refusal)")
+        return None
+    raw = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        _err(f"ugyldig JSON (stop_reason={msg.stop_reason})")
+        return None

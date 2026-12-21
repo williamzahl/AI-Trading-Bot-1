@@ -137,6 +137,14 @@ def ingest_deal(p: dict) -> tuple[JournalTrade | None, bool]:
         return t, just_closed
 
 
+def just_opened(t: JournalTrade, p: dict, just_closed: bool) -> bool:
+    """Første inn-deal på en ny posisjon, nylig (ikke gamle deals hentet inn etter omstart)."""
+    if just_closed or t.status != "open" or str(p.get("entry") or "").lower() != "in" or len(t.deals or []) != 1:
+        return False
+    opened = aware(t.opened_at)
+    return bool(opened) and now_utc() - opened < timedelta(minutes=15)
+
+
 def update_sltp(account: str, position: str, sl: float | None, tp: float | None) -> JournalTrade | None:
     if not account or not position:
         return None
@@ -232,15 +240,28 @@ def claim_notify(trade_id: int) -> bool:
         return res.rowcount == 1
 
 
+def reset_before(cutoff: datetime) -> int:
+    """Skjul (myk sletting) alle trades fra før cutoff. Kan angres i databasen (jstate)."""
+    n = 0
+    with SessionLocal() as s:
+        for t in s.execute(select(JournalTrade).where(JournalTrade.jstate != "deleted")).scalars():
+            when = aware(t.closed_at or t.opened_at or t.created_at)
+            if when and when < cutoff:
+                t.jstate, t.stage, t.notified = "deleted", "", True
+                n += 1
+        s.commit()
+    return n
+
+
 def pdfs_for_month(month: str) -> list[JournalTrade]:
     with SessionLocal() as s:
-        return list(s.execute(select(JournalTrade).where(JournalTrade.pdf_month == month)
+        return list(s.execute(select(JournalTrade).where(JournalTrade.pdf_month == month, JournalTrade.jstate != "deleted")
                               .order_by(JournalTrade.closed_at)).scalars())
 
 
 def pdf_months() -> list[str]:
     with SessionLocal() as s:
-        rows = s.execute(select(JournalTrade.pdf_month).where(JournalTrade.pdf_month != "").distinct()).scalars()
+        rows = s.execute(select(JournalTrade.pdf_month).where(JournalTrade.pdf_month != "", JournalTrade.jstate != "deleted").distinct()).scalars()
         return sorted(rows)
 
 
