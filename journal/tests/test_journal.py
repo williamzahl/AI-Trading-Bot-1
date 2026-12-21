@@ -26,6 +26,8 @@ def journal_env(monkeypatch):
         s.commit()
     set_setting(bot.ACTIVE_KEY, "")
     set_setting(bot.ENTRY_KEY, "")
+    from jbot.main import RESET_KEY
+    set_setting(RESET_KEY, "1")  # engangs-nullstillingen ved oppstart skal ikke skjule testtrades
     monkeypatch.setenv("JOURNAL_TELEGRAM_BOT_TOKEN", "jt")
     monkeypatch.setenv("JOURNAL_TELEGRAM_CHAT_ID", CHAT)
     monkeypatch.setenv("JOURNAL_KEY", "jkey")
@@ -584,8 +586,7 @@ def test_reset_hides_trades_before_today(journal_env):
     old, _ = close_trade(-30, pos="501")
     store.save(old.id, closed_at=datetime(2026, 12, 20, 22, 0, tzinfo=timezone.utc))  # 23:00 Oslo søndag
     new, _ = close_trade(-30, pos="502")
-    from jbot.main import RESET_FROM
-    assert store.reset_before(RESET_FROM) == 1
+    assert store.reset_before(datetime(2026, 12, 21, tzinfo=store.OSLO)) == 1
     assert store.get(old.id).jstate == "deleted" and store.get(new.id).jstate != "deleted"
     assert [t.id for t in store.missing()] == [new.id]
 
@@ -651,3 +652,11 @@ def test_auto_case_from_website(journal_env, monkeypatch):
     t = store.get(t.id)
     assert t.steps["4"]["photos"][0].startswith("db:") and t.steps["4"]["captions"] == ["Wall"]
     assert any(x["text"] == "heatmap vegg" for x in t.thoughts)
+
+
+def test_reset_by_created_hides_everything_already_in(journal_env):
+    a, _ = close_trade(-30, pos="601")
+    b, _ = close_trade(+30, pos="602")
+    store.save(b.id, created_at=store.now_utc() + timedelta(minutes=5))  # lagt inn etter nullstillingen
+    assert store.reset_before(store.now_utc() + timedelta(minutes=1), created=True) == 1
+    assert store.get(a.id).jstate == "deleted" and store.get(b.id).jstate != "deleted"

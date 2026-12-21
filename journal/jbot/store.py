@@ -240,12 +240,13 @@ def claim_notify(trade_id: int) -> bool:
         return res.rowcount == 1
 
 
-def reset_before(cutoff: datetime) -> int:
-    """Skjul (myk sletting) alle trades fra før cutoff. Kan angres i databasen (jstate)."""
+def reset_before(cutoff: datetime, created: bool = False) -> int:
+    """Skjul (myk sletting) alle trades fra før cutoff (lukketid, eller lagt inn-tid med created=True).
+    Kan angres i databasen (jstate)."""
     n = 0
     with SessionLocal() as s:
         for t in s.execute(select(JournalTrade).where(JournalTrade.jstate != "deleted")).scalars():
-            when = aware(t.closed_at or t.opened_at or t.created_at)
+            when = aware(t.created_at) if created else aware(t.closed_at or t.opened_at or t.created_at)
             if when and when < cutoff:
                 t.jstate, t.stage, t.notified = "deleted", "", True
                 n += 1
