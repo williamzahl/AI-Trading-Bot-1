@@ -121,9 +121,13 @@ async def journal_pdf(request: Request, x_journal_key: str | None = Header(None)
     tid, status = await importer.import_pdf(data, unquote(x_filename or ""))
     if status in ("matched", "created"):
         await bot.notify_import(tid, status)
-    code = {"not_pdf": 400, "no_ai": 503, "failed": 502}.get(status, 200)
-    return Response(f'{{"status": "{status}", "trade": {tid if tid else "null"}}}', status_code=code,
-                    media_type="application/json")
+    code = {"not_pdf": 400, "no_ai": 503, "failed": 422}.get(status, 200)
+    from fastapi.responses import JSONResponse
+    from jbot import ai
+    body = {"status": status, "trade": tid}
+    if status == "failed":
+        body["error"] = ai.last_error or "ukjent feil"
+    return JSONResponse(body, status_code=code)
 
 
 @router.get("/journal/reset")

@@ -582,7 +582,8 @@ async def import_save(request: Request):
             if status in ("matched", "created"):
                 await bot.notify_import(tid, status)
             elif status != "duplicate":
-                await bot.send(f"⚠️ Klarte ikke å lese {bot.esc(name)} ({status}).", silent=True)
+                from jbot import ai
+                await bot.send(f"⚠️ Klarte ikke å lese {bot.esc(name)} ({status}). {bot.esc(ai.last_error if status == 'failed' else '')}", silent=True)
         bot.spawn(job())
         n += 1
     return RedirectResponse(f"/app/import?started={n}", status_code=303)

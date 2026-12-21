@@ -505,3 +505,17 @@ def test_pc_scripts_download(journal_env):
         assert r.status_code == 200 and b"X-Journal-Key" in r.content and "attachment" in r.headers["content-disposition"]
         assert c.get("/app/pc/..%2Fjbot%2Fbot.py").status_code == 404
         assert "/app/pc/Install-JournalSync.ps1" in c.get("/app/import").text
+
+
+def test_pdf_import_failure_shows_reason(journal_env, monkeypatch):
+    from fastapi.testclient import TestClient
+    from jbot import ai, main
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+
+    async def boom(data):
+        ai._err(RuntimeError("credit balance is too low"))
+        return None
+    monkeypatch.setattr(ai, "read_pdf", boom)
+    with TestClient(main.app) as c:
+        r = c.post("/journal/pdf", content=b"%PDF-1.4 x", headers={"X-Journal-Key": "jkey"})
+    assert r.status_code == 422 and "credit balance" in r.json()["error"]
