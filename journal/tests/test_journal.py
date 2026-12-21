@@ -493,3 +493,15 @@ def test_bot_pdf_is_not_reimported(journal_env, monkeypatch):
         run(bot.handle_update(cb(t.id, a)))
     data = store.pdf_bytes(t.id)[1]
     assert run(importer.import_pdf(data, "x.pdf")) == (t.id, "duplicate")
+
+
+def test_pc_scripts_download(journal_env):
+    from fastapi.testclient import TestClient
+    from jbot import main
+    with TestClient(main.app) as c:
+        assert c.get("/app/pc/Sync-Journal.ps1", follow_redirects=False).status_code == 303
+        _login(c)
+        r = c.get("/app/pc/Sync-Journal.ps1")
+        assert r.status_code == 200 and b"X-Journal-Key" in r.content and "attachment" in r.headers["content-disposition"]
+        assert c.get("/app/pc/..%2Fjbot%2Fbot.py").status_code == 404
+        assert "/app/pc/Install-JournalSync.ps1" in c.get("/app/import").text

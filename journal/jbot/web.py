@@ -554,7 +554,12 @@ def import_page(request: Request, started: int = 0):
 (samme retning, lukket innen 30 min), og legger den inn i statistikken med AI-vurdering. Samme PDF to ganger blir ignorert.</p>
 <form method="post" enctype="multipart/form-data" class="card"><input type="file" name="files" accept="application/pdf" multiple>
 <p><button>Last opp</button></p></form>
-<p class="muted small">Automatisk fra PC-en: se journal/pc/OPPSETT-SYNC.md (skriptet laster opp nye PDF-er i Trading Journal-mappen).</p>"""
+<div class="card"><h3>Automatisk fra Trading Journal-mappen</h3>
+<p>1. Last ned begge og legg dem i <code>Dokumenter\\Trading\\Trading Journal\\sync</code>:
+<a class="btn" href="/app/pc/Install-JournalSync.ps1">Install-JournalSync.ps1</a>
+<a class="btn" href="/app/pc/Sync-Journal.ps1">Sync-Journal.ps1</a></p>
+<p>2. Høyreklikk Install-JournalSync.ps1 → Kjør med PowerShell, og lim inn JOURNAL_KEY fra Render.</p>
+<p class="muted small">Nye PDF-er i mappen lastes opp hvert 10. minutt. Se sync.log i sync-mappen.</p></div>"""
     return page("Last opp PDF", body)
 
 
@@ -581,6 +586,21 @@ async def import_save(request: Request):
         bot.spawn(job())
         n += 1
     return RedirectResponse(f"/app/import?started={n}", status_code=303)
+
+
+PC_FILES = ("Install-JournalSync.ps1", "Sync-Journal.ps1", "OPPSETT-SYNC.md")
+
+
+@router.get("/app/pc/{name}")
+def pc_file(request: Request, name: str):
+    if not logged_in(request):
+        return _login_redirect(request)
+    if name not in PC_FILES:
+        return Response(status_code=404)
+    from pathlib import Path
+    data = (Path(__file__).resolve().parent.parent / "pc" / name).read_bytes()
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/app/img/{file_id}")
@@ -656,7 +676,7 @@ textarea{width:100%;background:#111418;color:#e8eaed;border:1px solid #2f3742;bo
 
 def page(title: str, body: str, nav: bool = True) -> HTMLResponse:
     menu = ('<nav><b>WZ TRADE JOURNAL</b><a href="/app">Dashboard</a><a href="/app/trades">Trades</a>'
-            '<a href="/app/trades?journal=missing">Mangler journal</a><a href="/app/new">+ Ny trade</a><a href="/app/import">Last opp PDF</a><span class="sp"></span>'
+            '<a href="/app/trades?journal=missing">Mangler journal</a><a href="/app/new">+ Ny trade</a><a href="/app/import">Last opp PDF / sync</a><span class="sp"></span>'
             '<a href="/logout">Logg ut</a></nav>') if nav else ""
     return HTMLResponse(f"""<!DOCTYPE html><html lang="no"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
