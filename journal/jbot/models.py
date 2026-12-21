@@ -58,6 +58,9 @@ class JournalTrade(Base):
     notes: Mapped[str] = mapped_column(Text, default="")
     voices: Mapped[int] = mapped_column(Integer, default=0)                  # antall talemeldinger (frie notater)
     done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ai_review: Mapped[dict | None] = mapped_column(JSON)                    # AI-vurdering (se jbot/ai.py)
+    ai_model: Mapped[str] = mapped_column(String(48), default="")
+    ai_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     pdf: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     pdf_name: Mapped[str] = mapped_column(String(120), default="")
     pdf_month: Mapped[str] = mapped_column(String(7), default="", index=True)  # "2026-12" = mappe per måned

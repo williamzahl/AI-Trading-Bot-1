@@ -28,6 +28,9 @@ services:
         generateValue: true
       - key: JOURNAL_AUTHOR
         value: "William C. Zahl"
+      # AI-vurdering per trade (valgfri). Uten nøkkel hoppes AI over.
+      - key: ANTHROPIC_API_KEY
+        sync: false
 
 databases:
   - name: wz-journal-db

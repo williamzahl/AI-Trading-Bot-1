@@ -60,6 +60,17 @@ Ikke velg *free*: den sover etter 15 minutter uten trafikk, og da kommer ingen p
 alle trades med filter, og én side per trade med skjermbilder, svarene dine og PDF.
 Passord = `JOURNAL_KEY`. Vil du ha et eget passord, legg til `JOURNAL_WEB_PASSWORD` under Environment i Render.
 
+## AI-vurdering
+
+Legg inn `ANTHROPIC_API_KEY` i Render (wz-journal → Environment). Da vurderer Claude Opus 5.5 hver trade
+når du trykker Ferdig: fakta, din forklaring og AI-ens vurdering holdes adskilt, og disiplin-scoren (1-10)
+ser bort fra P/L. Vurderingen kommer i Telegram, på trade-siden og som egen side i PDF-en.
+
+- `/ai NR` lager en ny vurdering. `/ai NR fable` bruker Claude Fable 5.2 (grundigere, dobbel pris).
+- Knappen «Få Fable sin vurdering» på trade-siden gjør det samme.
+- Valgfritt: `JOURNAL_AI_MODEL` bytter standardmodell, `JOURNAL_AI_EFFORT` (low/medium/high/xhigh/max, standard high).
+- Kostnad: grovt 1 kr per trade med Opus, 2 kr med Fable.
+
 ## PDF-ene
 Sendes i Telegram når journalen er ferdig, og lagres i databasen i én mappe per måned.
 - `/pdfer 2026-12` sender alle for desember, `/pdf 12` sender én på nytt.
