@@ -81,6 +81,16 @@ def msg(**kw):
     return {"message": {"chat": {"id": int(CHAT)}, **kw}}
 
 
+def walk(tid, plan="n", emo="usikker", setup="fa", wrong="Gikk inn før triggercandle"):
+    """Ny, forenklet flyt: plan -> følelse -> (taper: hva gikk galt) -> bilder/tekst. Setup settes som AI ville."""
+    for a in ["start", f"plan:{plan}", f"emo:{emo}"]:
+        run(bot.handle_update(cb(tid, a)))
+    if store.get(tid).stage == "wrong":
+        run(bot.handle_update(msg(text=wrong)))
+    store.save(tid, setup=setup, grade=2, checklist={"outside": True})
+    assert store.get(tid).stage == "notes"
+
+
 def test_ingest_partial_close_and_dedupe():
     t0 = datetime(2026, 12, 21, 14, 30, tzinfo=timezone.utc).timestamp()
     store.ingest_deal(deal(deal="1", entry="in", type="buy", volume="2", price="100", profit="-2", time=str(t0)))
@@ -114,8 +124,9 @@ def test_close_notification_loser_has_no_skip(journal_env):
     run(bot.notify_closed(t.id))
     run(bot.notify_closed(t.id))  # bare ett varsel
     msgs = [p for m, p, _ in journal_env if m == "sendMessage"]
-    assert len(msgs) == 1 and "Taper" in msgs[0]["text"] and "manuell i MT5" in msgs[0]["text"]
-    labels = [b["text"] for b in msgs[0]["reply_markup"]["inline_keyboard"][0]]
+    assert len(msgs) == 1 and "TRADE LUKKET" in msgs[0]["text"] and "Resultat: -63.00" in msgs[0]["text"]
+    labels = [b["text"] for row in msgs[0]["reply_markup"]["inline_keyboard"] for b in row]
+    assert "📝 Reflekter" in labels and "⚡ Lag case automatisk" in labels
     assert "⏭ Hopp over" not in labels
     run(bot.handle_update(cb(t.id, "skip")))
     assert store.get(t.id).jstate == "pending"
@@ -130,32 +141,24 @@ def test_winner_can_be_skipped(journal_env):
 def test_full_flow_loser_to_pdf(journal_env):
     t, _ = close_trade(-60)
     tid = t.id
-    for a in ["start", "plan:n", "setup:fa", "emo:fomo", "grade:2", "chk:outside", "chk:tries", "chk:tries",
-              "chkdone", "full:y"]:
+    for a in ["start", "plan:n", "emo:revenge"]:
         run(bot.handle_update(cb(tid, a)))
     t = store.get(tid)
-    assert t.stage == "step1" and t.followed_plan is False and t.setup == "fa" and t.emotion == "fomo"
-    assert t.grade == 2 and t.checklist["outside"] is True and t.checklist["tries"] is False
-    run(bot.handle_update(msg(photo=[{"file_id": "small"}, {"file_id": "big"}], caption="MNQ 15 min")))
-    run(bot.handle_update(msg(text="LVN over balansen -> tynt område\nPush opp -> ekte kjøpere")))
-    run(bot.handle_update(msg(voice={"file_id": "v1"})))
-    s1 = store.get(tid).steps["1"]
-    assert s1["photos"] == ["big"] and s1["captions"] == ["MNQ 15 min"] and len(s1["texts"]) == 1 and s1["voices"] == 1
-    for n in range(1, 6):
-        run(bot.handle_update(cb(tid, f"stepnext:{n}")))
-    assert store.get(tid).stage == "wrong"
+    assert t.stage == "wrong" and t.followed_plan is False and t.emotion == "revenge"
     run(bot.handle_update(msg(text="Gikk inn før triggercandle")))
-    run(bot.handle_update(cb(tid, "broke:trigger")))
-    run(bot.handle_update(msg(text="Vent på close inni")))
+    assert store.get(tid).stage == "notes"
+    run(bot.handle_update(msg(photo=[{"file_id": "small"}, {"file_id": "big"}], caption="MNQ 15 min")))
     run(bot.handle_update(msg(text="Ny sesjon, for tidlig")))
     run(bot.handle_update(cb(tid, "finish")))
     t = store.get(tid)
-    assert t.jstate == "done" and t.wrong.startswith("Gikk") and t.broke == "trigger" and t.notes
+    assert t.jstate == "done" and t.wrong.startswith("Gikk") and t.notes == "Ny sesjon, for tidlig"
+    assert t.steps["5"]["photos"] == ["big"]
     assert t.pdf_month == "2026-12" and t.pdf_name.endswith(".pdf")
     docs = [f for m, _, f in journal_env if m == "sendDocument"]
     assert docs and docs[0]["document"][1][:4] == b"%PDF"
     name, data = store.pdf_bytes(tid)
     assert data[:4] == b"%PDF"
+    assert any("2/3" in x for x in texts(journal_env)) and any("3/3" in x for x in texts(journal_env))
 
 
 def test_short_flow_winner(journal_env):
@@ -245,12 +248,10 @@ def test_manual_trade_command(journal_env):
 
 def test_weekly_report(journal_env):
     t, _ = close_trade(-60)
-    for a in ["start", "plan:n", "setup:fa", "emo:hevn", "grade:1", "chkdone", "full:n"]:
-        run(bot.handle_update(cb(t.id, a)))
-    run(bot.handle_update(msg(text="Hevntrade etter tap")))
+    walk(t.id, emo="revenge", wrong="Hevntrade etter tap")
     t2, _ = close_trade(+90, pos="555")
     text = reports.weekly_text(datetime(2026, 12, 27, 17, 0, tzinfo=timezone.utc))
-    assert "Fulgte planen" in text and "P/L per følelse" in text and "😤 hevn" in text
+    assert "Fulgte planen" in text and "P/L per følelse" in text and "😤 Revenge trade" in text
     assert "Failed auction" in text and "Verste trades" in text and "Hevntrade" in text
 
 
@@ -279,8 +280,7 @@ def test_website_login_and_pages(journal_env):
     from fastapi.testclient import TestClient
     from jbot import main
     t, _ = close_trade(-60)
-    for a in ["start", "plan:n", "setup:fa", "emo:fomo", "grade:2", "chk:outside", "chkdone", "full:y"]:
-        run(bot.handle_update(cb(t.id, a)))
+    walk(t.id)
     run(bot.handle_update(msg(photo=[{"file_id": "big"}], caption="15 min <b>")))
     run(bot.handle_update(msg(text="LVN -> tynt")))
     close_trade(+90, pos="555")
@@ -339,16 +339,9 @@ def fake_claude(monkeypatch, calls, stop="end_turn", text=None):
 
 def journal_loser():
     t, _ = close_trade(-60)
-    for a in ["start", "plan:n", "setup:fa", "emo:fomo", "grade:2", "chk:outside", "chkdone", "full:y"]:
-        run(bot.handle_update(cb(t.id, a)))
+    walk(t.id)
     run(bot.handle_update(msg(photo=[{"file_id": "big"}], caption="15 min")))
     run(bot.handle_update(msg(text="LVN -> tynt")))
-    for n in range(1, 6):
-        run(bot.handle_update(cb(t.id, f"stepnext:{n}")))
-    run(bot.handle_update(msg(text="Gikk inn før triggercandle")))
-    run(bot.handle_update(cb(t.id, "broke:trigger")))
-    run(bot.handle_update(msg(text="Vent på close inni")))
-    assert store.get(t.id).stage == "notes"
     return t.id
 
 
@@ -401,15 +394,18 @@ def test_ai_fable_from_command_and_website(journal_env, monkeypatch):
 
 def test_free_thoughts_between_buttons(journal_env):
     t, _ = close_trade(+80)
-    for a in ["start", "plan:y", "setup:abs", "emo:littrolig"]:
+    for a in ["start", "plan:y"]:
         run(bot.handle_update(cb(t.id, a)))
     run(bot.handle_update(msg(text="Litt stressa før entry, men holdt planen")))
     t = store.get(t.id)
-    assert t.stage == "grade" and t.emotion == "littrolig"
-    assert t.thoughts[0]["about"] == "Følelse" and "stressa" in t.thoughts[0]["text"]
-    assert any("Notert (følelse)" in x for x in texts(journal_env))
+    assert t.stage == "emotion" and t.followed_plan is True
+    assert t.thoughts[0]["about"] == "Fulgte planen" and "stressa" in t.thoughts[0]["text"]
+    assert any("Notert (fulgte planen)" in x for x in texts(journal_env))
+    run(bot.handle_update(cb(t.id, "emo:littsikker")))
+    t = store.get(t.id)
+    assert t.emotion == "littsikker" and t.stage == "notes"
     from jbot import ai
-    assert "Tanke (Følelse): Litt stressa" in ai.trade_text(t)
+    assert "Tanke (Fulgte planen): Litt stressa" in ai.trade_text(t) and "Litt selvsikker" in ai.trade_text(t)
 
 
 def _login(c):
@@ -553,7 +549,7 @@ def test_open_asks_why_then_close_reflects(journal_env, monkeypatch):
         assert c.post("/journal/mt5", content=body,
                       headers={"content-type": "application/x-www-form-urlencoded"}).text == "OK"
         c.post("/journal/mt5", content=body, headers={"content-type": "application/x-www-form-urlencoded"})
-    opened = [x for x in texts(journal_env) if "Trade åpnet" in x]
+    opened = [x for x in texts(journal_env) if "TRADE ÅPNET" in x]
     assert len(opened) == 1 and "Hvorfor tok du traden" in opened[0]
     from jbot.db import SessionLocal
     from sqlalchemy import select
@@ -569,7 +565,7 @@ def test_open_asks_why_then_close_reflects(journal_env, monkeypatch):
                                        price="21480", profit="40", time=str(now + 300), final="1"))
     run(bot.notify_closed(tid))
     last = texts(journal_env)[-1]
-    assert "reflekter" in last and "VAH rejection" in last
+    assert "TRADE LUKKET" in last and "Reflekter" in last and "VAH rejection" in last
     run(bot.handle_update(msg(text="target var imbalance under")))
     th = store.get(tid).thoughts
     assert len(th) == 3 and th[-1]["about"] == "Trade-idé"  # etter lukking: materiale til auto-case
@@ -616,7 +612,11 @@ def test_auto_case_from_images_and_text(journal_env, monkeypatch):
                 "steps": [{"step": 1, "points": ["Price at VAH -> sellers"]}],
                 "checklist": [{"key": "absorb", "value": True}]}
     monkeypatch.setattr(ai, "auto_case", fake_case)
-    monkeypatch.setattr(ai, "enabled", lambda: False)
+    monkeypatch.setattr(ai, "enabled", lambda: True)
+
+    async def no_review(*a, **k):
+        return None
+    monkeypatch.setattr(ai, "review", no_review)
     monkeypatch.setattr(bot, "spawn", lambda coro: coro.close())  # knappen starter jobben i bakgrunnen
     run(bot.handle_update(cb(t.id, "auto")))
     assert run(autocase.run(t.id))
@@ -640,6 +640,11 @@ def test_auto_case_from_website(journal_env, monkeypatch):
         return {"title": "T", "setup": "", "notes": "", "images": [{"index": 0, "step": 4, "caption": "Wall"}],
                 "steps": [], "checklist": []}
     monkeypatch.setattr(ai, "auto_case", fake_case)
+    monkeypatch.setattr(ai, "enabled", lambda: True)
+
+    async def no_review(*a, **k):
+        return None
+    monkeypatch.setattr(ai, "review", no_review)
     png = io.BytesIO()
     Image.new("RGB", (64, 64), (9, 9, 9)).save(png, "PNG")
     with TestClient(app) as c:

@@ -2,9 +2,11 @@
 
 SETUPS = [("smt", "SMT"), ("nyod", "NY-OD"), ("fa", "Failed auction"), ("abs", "Absorpsjon"),
           ("man", "Manuell"), ("annet", "Annet")]
-EMOTIONS = [("rolig", "😌 rolig"), ("littrolig", "🙂 litt rolig"), ("fomo", "😬 FOMO"), ("hevn", "😤 hevn"), ("redd", "😨 redd"),
-            ("gradig", "🤑 grådig")]
-EMOTION_EN = {"rolig": "Calm", "littrolig": "Fairly calm", "fomo": "FOMO", "hevn": "Revenge", "redd": "Fear", "gradig": "Greed"}
+EMOTIONS = [("sikker", "💪 Selvsikker"), ("littsikker", "🙂 Litt selvsikker"), ("usikker", "😕 Usikker"),
+            ("revenge", "😤 Revenge trade")]
+EMOTION_EN = {"sikker": "Confident", "littsikker": "Fairly confident", "usikker": "Unsure", "revenge": "Revenge trade",
+              # eldre valg (før 21.12.2026)
+              "rolig": "Calm", "littrolig": "Fairly calm", "fomo": "FOMO", "hevn": "Revenge", "redd": "Fear", "gradig": "Greed"}
 
 # (nøkkel, norsk tekst i Telegram, engelsk tekst i PDF)
 CHECKLIST = [
@@ -65,7 +67,7 @@ def split_point(line: str) -> tuple[str, str]:
 
 # Hva en fri melding handler om, ut fra spørsmålet som står åpent (svaret på forrige knapp)
 ENTRY_ABOUT = "Hvorfor jeg tok traden"
-THOUGHT_ABOUT = {"plan": "Generelt", "setup": "Fulgte planen", "emotion": "Setup", "grade": "Følelse",
+THOUGHT_ABOUT = {"plan": "Generelt", "setup": "Fulgte planen", "emotion": "Fulgte planen", "grade": "Følelse",
                  "checklist": "Utførelse", "full": "Sjekkliste", "broke": "Hva gikk galt"}
 THOUGHT_ABOUT_EN = {"Generelt": "General", "Fulgte planen": "Followed plan", "Setup": "Setup", "Følelse": "Emotion",
                     "Utførelse": "Execution", "Sjekkliste": "Checklist", "Hva gikk galt": "What went wrong",

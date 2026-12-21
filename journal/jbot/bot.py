@@ -163,27 +163,43 @@ def who(t) -> str:
     return "manuell i MT5"
 
 
+LINE = "━━━━━━━━━━━━━━"
+
+
+def _hm(dt) -> str:
+    d = store.oslo(dt)
+    return d.strftime("%H:%M") if d else "-"
+
+
 def trade_card(t) -> str:
+    """Kort trade-kort med korte linjer, laget for mobil."""
     icon = "🔴" if t.loser else "🟢" if (t.pnl or 0) > 0 else "⚪"
-    when = store.oslo(t.closed_at)
     dur = ""
     if t.opened_at and t.closed_at:
         m = int((store.aware(t.closed_at) - store.aware(t.opened_at)).total_seconds() // 60)
-        dur = f" · {m // 60} t {m % 60} min" if m >= 60 else f" · {m} min"
-    acc = f"Konto {esc(t.account)} · " if t.source == "mt5" else ""
-    return (f"{icon} <b>#{t.id} {esc(t.symbol)} {esc(t.side)}</b> {money(t)}\n"
-            f"{acc}{who(t)}\n"
-            f"Lot {num(t.lot, 2)} · entry {num(t.entry)} → exit {num(t.exit)}\n"
-            f"SL {num(t.sl)} · TP {num(t.tp)}\n"
-            f"Lukket {when.strftime('%d.%m %H:%M') if when else '-'}{dur}")
+        dur = f" ({m // 60} t {m % 60} min)" if m >= 60 else f" ({m} min)"
+    return (f"{icon} <b>#{t.id} · {esc(t.symbol)} · {esc(t.side)}</b>\n"
+            f"<b>Resultat: {money(t)}</b>\n"
+            f"{LINE}\n"
+            f"Entry: {num(t.entry)}\n"
+            f"Exit: {num(t.exit)}\n"
+            f"SL: {num(t.sl)}\n"
+            f"TP: {num(t.tp)}\n"
+            f"Lot: {num(t.lot, 2)}\n"
+            f"Tid: {_hm(t.opened_at)}–{_hm(t.closed_at)}{dur}")
 
 
 def close_buttons(t) -> list:
-    row = [{"text": "📝 Journal nå", "callback_data": f"j:{t.id}:start"},
-           {"text": "🕒 Senere", "callback_data": f"j:{t.id}:later"}]
+    rows = [[{"text": "📝 Reflekter", "callback_data": f"j:{t.id}:start"}],
+            [{"text": "⚡ Lag case automatisk", "callback_data": f"j:{t.id}:auto"}]]
     if not t.loser:
-        row.append({"text": "⏭ Hopp over", "callback_data": f"j:{t.id}:skip"})
-    return [[{"text": "⚡ Lag case automatisk (send bilder + tekst først)", "callback_data": f"j:{t.id}:auto"}], row]
+        rows.append([{"text": "⏭ Hopp over", "callback_data": f"j:{t.id}:skip"}])
+    return rows
+
+
+def notes_buttons(tid: int) -> list:
+    return [[{"text": "⚡ Ferdig, lag case og PDF", "callback_data": f"j:{tid}:auto"}],
+            [{"text": "✅ Ferdig uten bilder", "callback_data": f"j:{tid}:finish"}]]
 
 
 def auto_button(tid: int) -> list:
@@ -205,7 +221,13 @@ def _grid(items, prefix, per_row=3):
 # ---------------------------------------------------------------- flyt
 
 def _next_stage(t, after: str) -> str:
-    order = ["plan", "setup", "emotion", "grade", "checklist", "full"]
+    # Forenklet flyt (21.12.2026): plan -> følelse -> (taper: hva gikk galt) -> bilder/tekst -> ferdig.
+    # Setup, sjekkliste og stegene fylles ut av AI (⚡). Gamle steg under beholdes for journaler som er i gang.
+    if after == "plan":
+        return "emotion"
+    if after == "emotion":
+        return "wrong" if t.loser else "notes"
+    order = ["setup", "grade", "checklist", "full"]
     if after in order[:-1]:
         return order[order.index(after) + 1]
     if after == "full_yes":
@@ -215,7 +237,7 @@ def _next_stage(t, after: str) -> str:
     if after in ("full_no", "step5"):
         return "wrong" if t.loser else "notes"
     if after == "wrong":
-        return "broke"
+        return "notes"
     if after == "broke":
         return "differently"
     if after == "differently":
@@ -240,12 +262,12 @@ async def ask(t) -> None:
     """Send spørsmålet for t.stage."""
     tid, stg, head = t.id, t.stage, f"#{t.id} {esc(t.symbol)} {esc(t.side)} {money(t)}"
     if stg == "plan":
-        await send(f"📝 {head}\n\n<b>Fulgte du planen?</b>",
+        await send(f"📝 <b>{head}</b>\n{LINE}\n\n<b>1/3 · Fulgte du planen?</b>",
                    [[{"text": "✅ Ja", "callback_data": f"j:{tid}:plan:y"}, {"text": "❌ Nei", "callback_data": f"j:{tid}:plan:n"}]])
     elif stg == "setup":
         await send("<b>Setup?</b>", _grid(T.SETUPS, f"j:{tid}:setup"))
     elif stg == "emotion":
-        await send("<b>Følelse da du gikk inn?</b>", _grid(T.EMOTIONS, f"j:{tid}:emo"))
+        await send("<b>2/3 · Hvordan følte du deg da du gikk inn?</b>", _grid(T.EMOTIONS, f"j:{tid}:emo", per_row=2))
     elif stg == "grade":
         await send("<b>Karakter på utførelsen</b> (1 = dårlig, 5 = perfekt)",
                    _grid([(str(i), str(i)) for i in range(1, 6)], f"j:{tid}:grade", per_row=5))
@@ -264,15 +286,16 @@ async def ask(t) -> None:
                    "én linje per punkt: <i>hva jeg så -&gt; hva det betyr</i>. Talemelding går også.",
                    _step_buttons(t, n))
     elif stg == "wrong":
-        await send("🔴 <b>Hva gikk galt?</b> Skriv kort (eller talemelding).")
+        await send("🔴 <b>Hva gikk galt?</b>\n\nSkriv kort, eller send tale.")
     elif stg == "broke":
         items = [(k, no) for k, no, _ in T.CHECKLIST] + [("none", "Ingen, setupen var gyldig")]
         await send("<b>Hvilket punkt i sjekklisten brøt du?</b>", _grid(items, f"j:{tid}:broke", per_row=1))
     elif stg == "differently":
         await send("<b>Hva gjør du annerledes neste gang?</b>")
     elif stg == "notes":
-        await send("<b>Noe mer?</b> Skriv et notat eller send talemelding/bilde, eller trykk Ferdig.",
-                   [[{"text": "✅ Ferdig, lag PDF", "callback_data": f"j:{tid}:finish"}]])
+        await send("<b>3/3 · Bilder og tanker</b>\n\n"
+                   "Send skjermbildene og skriv fritt hva du så.\n"
+                   "Trykk ⚡ når du er ferdig, så lager jeg casen og PDF-en.", notes_buttons(tid))
 
 
 async def advance(tid: int, after: str, **fields) -> None:
@@ -417,11 +440,16 @@ async def notify_opened(tid: int) -> None:
     if not t or t.status != "open" or not config.notify_account(t.account):
         return
     set_setting(ENTRY_KEY, str(tid))
-    acc = f"Konto {esc(t.account)} · " if t.source == "mt5" else ""
-    await send(f"🟢 <b>Trade åpnet #{t.id} {esc(t.symbol)} {esc(t.side)}</b>\n"
-               f"{acc}{who(t)}\n"
-               f"Lot {num(t.lot, 2)} · entry {num(t.entry)} · SL {num(t.sl)} · TP {num(t.tp)}\n\n"
-               "❓ <b>Hvorfor tok du traden?</b> Skriv kort, send tale eller et bilde av entry.")
+    await send(f"🔔 <b>TRADE ÅPNET</b>\n"
+               f"<b>#{t.id} · {esc(t.symbol)} · {esc(t.side)}</b>\n"
+               f"{LINE}\n"
+               f"Entry: {num(t.entry)}\n"
+               f"SL: {num(t.sl)}\n"
+               f"TP: {num(t.tp)}\n"
+               f"Lot: {num(t.lot, 2)}\n"
+               f"{LINE}\n\n"
+               "❓ <b>Hvorfor tok du traden?</b>\n\n"
+               "Skriv kort, send tale eller bilde.")
 
 
 def _once(key: str) -> bool:
@@ -438,9 +466,12 @@ async def notify_closed(tid: int) -> None:
     if get_setting(ENTRY_KEY) == str(tid):
         set_setting(ENTRY_KEY, "")
     why = entry_reasons(t)
-    extra = ("\n\n<b>Hvorfor du tok den:</b> " + esc(" / ".join(why))[:600]) if why else ""
-    extra += "\n\n⚠️ <b>Taper: kan ikke hoppes over.</b>" if t.loser else ""
-    await send("📒 <b>Trade lukket – reflekter</b>\n" + trade_card(t) + extra, close_buttons(t))
+    extra = (f"\n{LINE}\n💭 <b>Hvorfor du tok den:</b>\n" + esc(" / ".join(why))[:600]) if why else ""
+    extra += (f"\n{LINE}\n\n"
+              "<b>Reflekter nå:</b>\n"
+              "📝 = svar på 3 korte spørsmål\n"
+              "⚡ = send bilder + tekst, så lager jeg casen")
+    await send("🏁 <b>TRADE LUKKET</b>\n" + trade_card(t) + extra, close_buttons(t))
 
 
 def _entry_open():
@@ -484,7 +515,7 @@ async def on_entry_reason(t, msg: dict, about: str = "", after: str = "", button
         await send("Skriv kort tekst, send tale eller et bilde.")
         return
     store.save(t.id, **fields)
-    await send(f"✓ Lagret på #{t.id}. " + (after or "Skriv mer om du vil. Når traden lukkes spør jeg om refleksjon."),
+    await send(f"✓ Lagret på #{t.id}.\n\n" + (after or "Skriv mer om du vil.\nNår traden lukkes, reflekterer vi."),
                buttons, silent=True)
 
 
@@ -583,7 +614,7 @@ async def on_content(msg: dict) -> None:
         it = _inbox()
         if it:
             await on_entry_reason(it, msg, about="Trade-idé", buttons=auto_button(it.id),
-                                  after="Send flere bilder/tekst, eller trykk ⚡ så lager jeg casen.")
+                                  after="Send flere bilder eller tekst.\nTrykk ⚡ når du er ferdig.")
             return
         await send("Ingen journal er åpen nå. /mangler viser hva som venter, /hjelp for kommandoer.")
         return
@@ -630,15 +661,14 @@ async def on_content(msg: dict) -> None:
             s["captions"] = s.get("captions", []) + [text]
             notes = t.notes
         store.save(t.id, notes=notes, steps=steps, voices=t.voices + (1 if voice else 0), last_activity_at=now)
-        await send("✓ Lagt til. Mer, eller trykk Ferdig.",
-                   [[{"text": "✅ Ferdig, lag PDF", "callback_data": f"j:{t.id}:finish"}]], silent=True)
+        await send("✓ Lagt til.\nSend mer, eller trykk ⚡.", notes_buttons(t.id), silent=True)
     elif text or voice:
         # Fri tanke mellom knappene, f.eks. etter «rolig»: lagres og knyttes til forrige svar.
         about = T.THOUGHT_ABOUT.get(stg, "Generelt")
         th = list(t.thoughts or []) + [{"about": about, "text": text or "(talemelding)",
                                          "at": now.isoformat(timespec="seconds")}]
         store.save(t.id, thoughts=th, voices=t.voices + (1 if voice else 0), last_activity_at=now)
-        await send(f"✓ Notert ({about.lower()}). Skriv mer, eller svar med knappene under.", silent=True)
+        await send(f"✓ Notert ({about.lower()}).\nSvar med knappene under.", silent=True)
         await ask(store.get(t.id))
     else:
         await send("Svar med knappene over 👆")
