@@ -166,9 +166,9 @@ def build_pdf(t, photos: dict[str, list[bytes]] | None = None, author: str = "")
         c.drawString(x, H - 60 * mm, title[:40])
         c.setFillColor(MUTED)
         c.setFont(f, 10.5)
-        res = "Winner" if (t.pnl or 0) > 0 else "Loser" if (t.pnl or 0) < 0 else "Break-even"
+        res = "" if t.pnl is None else "Winner" if t.pnl > 0 else "Loser" if t.pnl < 0 else "Break-even"
         plan = {True: "followed the plan", False: "did NOT follow the plan", None: ""}[t.followed_plan]
-        c.drawString(x, H - 68 * mm, f"{res} {_pnl(t)} · {t.side.title() if t.side else ''} {plan}".strip())
+        c.drawString(x, H - 68 * mm, " · ".join(v for v in (f"{res} {_pnl(t)}".strip() if res else "", f"{t.side.title() if t.side else ''} {plan}".strip()) if v))
         box_top, box_h = H - 76 * mm, 92 * mm
         if hero:
             try:
@@ -293,7 +293,7 @@ def build_pdf(t, photos: dict[str, list[bytes]] | None = None, author: str = "")
         story.append(_Title(cur, T.STEPS[i][4]))
         story += _section(sec, T.STEPS[i][3], T.STEPS[i][4], T.STEPS[i][5], st)
         pics = photos.get(str(i), [])[:3]
-        max_h = {1: 140 * mm, 2: 88 * mm}.get(len(pics), 62 * mm)
+        max_h = {1: 130 * mm, 2: 78 * mm}.get(len(pics), 50 * mm)
         imgs = [im for im in (_img(b, cw, max_h) for b in pics) if im]
         for n, im in enumerate(imgs):
             story.append(im)
