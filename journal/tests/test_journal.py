@@ -264,3 +264,31 @@ def test_http_endpoint_and_export(journal_env):
         assert r.status_code == 200
         z = zipfile.ZipFile(io.BytesIO(r.content))
         assert z.namelist() == ["2026-12/a.pdf"]
+
+
+def test_website_login_and_pages(journal_env):
+    from fastapi.testclient import TestClient
+    from jbot import main
+    t, _ = close_trade(-60)
+    for a in ["start", "plan:n", "setup:fa", "emo:fomo", "grade:2", "chk:outside", "chkdone", "full:y"]:
+        run(bot.handle_update(cb(t.id, a)))
+    run(bot.handle_update(msg(photo=[{"file_id": "big"}], caption="15 min <b>")))
+    run(bot.handle_update(msg(text="LVN -> tynt")))
+    close_trade(+90, pos="555")
+    with TestClient(main.app) as c:
+        r = c.get("/app", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].startswith("/login")
+        r = c.post("/login", content="password=feil&next=/app", follow_redirects=False)
+        assert "error=1" in r.headers["location"]
+        r = c.post("/login", content="password=jkey&next=/app", follow_redirects=False)
+        assert r.headers["location"] == "/app"
+        r = c.get("/app")
+        assert r.status_code == 200 and "Oversikt" in r.text and "+24.00" in r.text  # -63 + 87
+        r = c.get("/app/trades?result=loss")
+        assert f"/app/trade/{t.id}" in r.text and "Failed auction" in r.text
+        r = c.get(f"/app/trade/{t.id}")
+        assert "LVN" in r.text and "tynt" in r.text and "/app/img/big" in r.text and "&lt;b&gt;" in r.text
+        assert c.get("/app/img/big").status_code == 200
+        c.get("/logout")
+        c.cookies.clear()
+        assert c.get("/app/img/big").status_code == 401
