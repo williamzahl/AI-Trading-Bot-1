@@ -21,6 +21,8 @@ from jbot.web import router as web_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("journal")
+# httpx logger hele URL-en, og Telegram-URL-er inneholder bot-tokenet: ikke logg dem
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 RESET_KEY = "jr_reset_2026_12_21"
