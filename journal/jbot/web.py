@@ -457,9 +457,34 @@ def case_page(request: Request, tid: int):
         return page("Fant ikke", '<h1>Fant ikke traden</h1>')
     head = (f'<p><a href="/app/trade/{t.id}">← Tilbake til traden</a></p><div class="bar"></div>'
             f'<p class="label">TRADE #{t.id} · {esc(t.symbol)} {esc(t.side)} {money(t.pnl, t.currency)}</p>'
-            f'<h1>Bilder og tekst</h1><p class="muted">Last opp ATAS-skjermbildene fra PC-en, med tekst under hvert bilde. '
-            f'Skriv gjerne på engelsk, slik PDF-en er.</p>')
-    return page(f"#{t.id} case", head + case_form(t))
+            f'<h1>Bilder og tekst</h1>')
+    auto = (f'<form method="post" action="/app/trade/{t.id}/auto" enctype="multipart/form-data" class="card ai">'
+            f'<h3>⚡ Automatisk</h3><p class="muted">Velg alle skjermbildene og skriv trade-idéen med dine ord '
+            f'(norsk går fint). AI fordeler bildene på stegene, skriver tekst under hvert bilde på engelsk, '
+            f'og lager AI-vurdering og PDF.</p>'
+            f'<p><input type="file" name="files" accept="image/*" multiple></p>'
+            f'<textarea name="idea" rows="5" placeholder="Hvorfor tok du traden? Hva så du? Target, stop, styring …"></textarea>'
+            f'<p><button class="alt">⚡ Lag casen</button></p></form>')
+    manual = f'<details><summary class="muted">Fyll ut selv (valgfritt)</summary>{case_form(t)}</details>'
+    return page(f"#{t.id} case", head + auto + manual)
+
+
+@router.post("/app/trade/{tid}/auto")
+async def case_auto(request: Request, tid: int):
+    if not logged_in(request):
+        return _login_redirect(request)
+    t = store.get(tid)
+    if not t or t.jstate == "deleted":
+        return RedirectResponse("/app/trades", status_code=303)
+    from jbot import autocase
+    form = await request.form()
+    imgs = []
+    for up in form.getlist("files"):
+        raw = await up.read() if hasattr(up, "read") else b""
+        if raw:
+            imgs.append((raw, ""))
+    bot.spawn(autocase.run(t.id, str(form.get("idea", "")), imgs))
+    return RedirectResponse(f"/app/trade/{t.id}?ai=started", status_code=303)
 
 
 @router.post("/app/trade/{tid}/case")
@@ -547,8 +572,12 @@ def import_page(request: Request, started: int = 0):
         return _login_redirect(request)
     from jbot import ai
     note = (f'<p class="badge warn">{started} PDF-er leses nå av Claude (ca. 1 min hver). '
-            f'Du får en melding i Telegram for hver, og de dukker opp under Trades.</p>') if started else ""
+            f'De dukker opp under Trades. Feil vises her.</p>') if started else ""
     off = "" if ai.enabled() else '<p class="err">Krever ANTHROPIC_API_KEY i Render.</p>'
+    from jbot.db import get_setting
+    last = get_setting("journal_import_error") or ""
+    if last:
+        off += f'<p class="err">Siste feil: {esc(last)}</p>'
     body = f"""<div class="bar"></div><h1>Last opp trade-case-PDF-er</h1>{note}{off}
 <p class="muted">Claude leser marked, retning, entry, exit, P/L, setup og stegene, kobler PDF-en til MT5-traden hvis den finnes
 (samme retning, lukket innen 30 min), og legger den inn i statistikken med AI-vurdering. Samme PDF to ganger blir ignorert.</p>
@@ -579,11 +608,11 @@ async def import_save(request: Request):
 
         async def job(data=data, name=getattr(up, "filename", "") or ""):
             tid, status = await importer.import_pdf(data, name)
-            if status in ("matched", "created"):
-                await bot.notify_import(tid, status)
-            elif status != "duplicate":
+            if status not in ("matched", "created", "duplicate"):
                 from jbot import ai
-                await bot.send(f"⚠️ Klarte ikke å lese {bot.esc(name)} ({status}). {bot.esc(ai.last_error if status == 'failed' else '')}", silent=True)
+                from jbot.db import set_setting
+                set_setting("journal_import_error",
+                            f"{name}: {status} {ai.last_error if status == 'failed' else ''}"[:500])
         bot.spawn(job())
         n += 1
     return RedirectResponse(f"/app/import?started={n}", status_code=303)
@@ -649,11 +678,11 @@ main{max-width:1180px;margin:0 auto;padding:24px 28px 60px}
 .label{color:#F5A623;font-weight:700;font-size:11px;letter-spacing:.08em;margin:6px 0 2px}
 h1{font-size:26px;margin:2px 0 16px}h3{font-size:14px;margin:0 0 10px;color:#fff}
 .muted{color:#8a919b}.small{font-size:12px}.pos{color:#3ecf8e}.neg{color:#ff6b6b}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px;margin-bottom:14px}
 .tile,.card{background:#1b2027;border-radius:10px;padding:16px 18px;border-top:2px solid #F5A623}
 .tile .big{font-size:24px;font-weight:700;margin:2px 0}.tile p{margin:0}
 .card{margin-bottom:14px;border-top-color:#2a313b}.card.loss{border-top-color:#ff6b6b}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid #2a313b;vertical-align:top}
 th{color:#8a919b;font-weight:600;font-size:12px}table.list tr:hover td{background:#222831;cursor:pointer}
 .badge{font-size:11px;padding:2px 8px;border-radius:10px;background:#2a313b;color:#c9ced6}
@@ -670,8 +699,9 @@ svg circle.pos{fill:#3ecf8e}svg circle.neg{fill:#ff6b6b}svg circle{fill:#8a919b}
 button.alt{background:#8b7cf6;color:#fff}
 .slot{display:flex;gap:10px;align-items:center;margin:6px 0}.slot img{max-height:90px;border-radius:4px}.slot input{flex:1}
 textarea{width:100%;background:#111418;color:#e8eaed;border:1px solid #2f3742;border-radius:6px;padding:8px;font:inherit}
+details{margin-top:10px}summary{cursor:pointer;padding:8px 0}
 .login{max-width:340px;margin:12vh auto}.login form{display:flex;flex-direction:column;gap:10px}.err{color:#ff6b6b}
-@media(max-width:640px){main{padding:16px}nav{padding:10px 16px;gap:12px}table.list td:nth-child(5),table.list th:nth-child(5){display:none}}
+@media(max-width:700px){body{font-size:15px}main{padding:14px 12px 50px}nav{gap:6px;padding:8px 10px;overflow-x:auto;white-space:nowrap;-webkit-overflow-scrolling:touch;position:sticky;top:0;z-index:5}nav b{display:none}nav .sp{display:none}nav a{padding:8px 10px;background:#1b2027;border-radius:16px;font-size:13px}h1{font-size:21px;margin-bottom:12px}.tiles{grid-template-columns:1fr 1fr;gap:8px}.tile{padding:12px}.tile .big{font-size:20px}.card{padding:12px;overflow-x:auto}.grid{gap:10px}th,td{padding:8px 6px}table.list td:nth-child(5),table.list th:nth-child(5),table.list td:nth-child(6),table.list th:nth-child(6){display:none}.filters>*{flex:1 1 45%}select,input,textarea,button,.btn{font-size:16px;min-height:42px}.slot{flex-wrap:wrap}.slot input{flex:1 1 100%}.slot img{max-height:120px}form.inline{display:block;margin:8px 0}form.inline button{width:100%}figure img{width:100%}}
 """
 
 

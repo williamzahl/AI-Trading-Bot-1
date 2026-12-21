@@ -1,9 +1,10 @@
-"""Bakgrunnsløkke: påminnelser, 22:00-liste og søndagsrapport."""
+"""Bakgrunnsløkke: prøver lukkevarsler på nytt. Påminnelser, 22:00-liste og søndagsrapport bare med
+JOURNAL_REMINDERS=1."""
 import asyncio
 import logging
 
 from jbot.db import cas_setting, get_setting
-from jbot.config import weekend
+from jbot.config import reminders_on, weekend
 from jbot import bot, reports, store
 
 log = logging.getLogger("journal")
@@ -22,6 +23,8 @@ async def tick(now=None) -> None:
     now = now or store.now_utc()
     for t in store.unnotified():  # varselet feilet (f.eks. Telegram nede): prøv igjen
         await bot.notify_closed(t.id)
+    if not reminders_on():
+        return
 
     if not weekend(now):
         for t in store.missing():

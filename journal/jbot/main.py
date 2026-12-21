@@ -8,6 +8,7 @@ import zipfile
 from urllib.parse import parse_qsl
 
 from contextlib import asynccontextmanager
+from datetime import datetime
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
@@ -15,16 +16,24 @@ from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from sqlalchemy import text
 
 from jbot import bot, loop, store
-from jbot.db import engine, init_db
+from jbot.db import cas_setting, engine, get_setting, init_db
 from jbot.web import router as web_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("journal")
 
 
+RESET_KEY = "jr_reset_2026_12_21"
+RESET_FROM = datetime(2026, 12, 21, tzinfo=store.OSLO)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    # William 21.12.2026: «nullstill alt, kun trades fra i dag». Kjøres én gang.
+    if get_setting(RESET_KEY) is None and cas_setting(RESET_KEY, None, "1"):
+        n = store.reset_before(RESET_FROM)
+        log.info("Journal nullstilt: %s eldre trades skjult", n)
     try:
         await bot.setup_webhook()
     except Exception:  # Telegram-feil skal ikke stoppe mottaket fra MT5
@@ -72,6 +81,9 @@ async def journal_mt5(request: Request, background: BackgroundTasks):
     t, just_closed = store.ingest_deal(p)
     if not t:
         return "ERR"
+    if store.just_opened(t, p, just_closed):
+        log.info("JOURNAL #%s åpnet %s %s", t.id, t.symbol, t.side)
+        background.add_task(bot.notify_opened, t.id)
     if just_closed:
         log.info("JOURNAL #%s lukket %s %s %s", t.id, t.symbol, t.side, t.pnl)
         background.add_task(bot.notify_closed, t.id)

@@ -18,7 +18,7 @@ from datetime import timedelta
 import httpx
 
 from jbot import config
-from jbot.db import get_setting, set_setting
+from jbot.db import cas_setting, get_setting, set_setting
 from jbot import store, texts as T
 
 log = logging.getLogger("journal")
@@ -27,22 +27,23 @@ FILE_API = "https://api.telegram.org/file/bot{token}/{path}"
 WEBHOOK_PATH = "/telegram/webhook"
 OWNER_KEY = "journal_owner_chat_id"
 ACTIVE_KEY = "journal_active_trade"
+ENTRY_KEY = "journal_entry_trade"  # åpen trade som venter på «hvorfor tok du den»
 
 HELP = ("📒 <b>Trade-journal</b>\n\n"
-        "Når en trade lukkes i MT5 får du en melding med en gang. Trykk <b>📝 Journal nå</b> og svar med knappene.\n"
-        "Tapere kan ikke hoppes over: jeg maser til de er journalført.\n"
-        "Du kan skrive egne tanker når som helst mellom knappene, f.eks. etter «rolig». De lagres med traden.\n\n"
+        "Når du åpner en trade i MT5 spør jeg med en gang: <b>hvorfor tok du den?</b> Skriv kort, send tale "
+        "eller et bilde. Når traden er lukket kommer én melding til: trykk <b>📝 Journal nå</b> og reflekter.\n"
+        "Du kan skrive egne tanker når som helst mellom knappene, f.eks. etter «rolig». De lagres med traden.\n"
+        "Ingen påminnelser eller andre meldinger.\n\n"
         "/journal – dagens trades og status\n"
         "/mangler – alle trades uten journal\n"
         "/trade SYMBOL long|short ENTRY EXIT P/L – manuell trade (ATAS, MNQ, MES …), f.eks.\n"
         "   <code>/trade MNQ short 21512 21480 +64 sl=21525 tp=21440 lot=2</code>\n"
-        "/uke – ukesrapport nå (kommer også søndag 18:00)\n"
+        "/uke – ukesrapport\n"
         "/pdf NR – send PDF-en for en trade på nytt\n"
         "/pdfer [ÅÅÅÅ-MM] – alle PDF-er for en måned\n"
         "/avbryt – sett journalen du holder på med på vent\n"
         "/slett NR – fjern en testtrade fra journalen\n"
-        "/ai NR [fable] – ny AI-vurdering av en trade (Fable = grundigere)\n\n"
-        "Påminnelser: etter 15 min og 1 time, liste kl. 22:00 over det som mangler. Ingen mas i helgen.")
+        "/ai NR [fable] – ny AI-vurdering av en trade (Fable = grundigere)")
 
 
 # ---------------------------------------------------------------- Telegram
@@ -182,7 +183,11 @@ def close_buttons(t) -> list:
            {"text": "🕒 Senere", "callback_data": f"j:{t.id}:later"}]
     if not t.loser:
         row.append({"text": "⏭ Hopp over", "callback_data": f"j:{t.id}:skip"})
-    return [row]
+    return [[{"text": "⚡ Lag case automatisk (send bilder + tekst først)", "callback_data": f"j:{t.id}:auto"}], row]
+
+
+def auto_button(tid: int) -> list:
+    return [[{"text": "⚡ Lag case automatisk nå", "callback_data": f"j:{tid}:auto"}]]
 
 
 def _grid(items, prefix, per_row=3):
@@ -351,8 +356,8 @@ async def rerun_ai(tid: int, use_model: str | None = None) -> None:
     t = store.get(tid)
     photos = await _photos(t, 4)
     d = await run_ai(tid, photos, use_model=use_model)
-    if not d:
-        await send(f"⚠️ AI-vurderingen for #{tid} feilet. Prøv igjen senere.", silent=True)
+    if not d:  # ingen feilmelding i Telegram: feilen vises på nettsiden
+        log.warning("AI-vurdering for #%s feilet: %s", tid, ai.last_error)
         return
     if store.get(tid).jstate == "done":
         await _store_pdf(tid, photos)
@@ -364,18 +369,15 @@ async def finish(tid: int) -> None:
     t = store.save(tid, jstate="done", stage="", done_at=store.now_utc())
     if get_setting(ACTIVE_KEY) == str(tid):
         set_setting(ACTIVE_KEY, "")
-    await send(f"✅ #{tid} journalført. " + ("Lager AI-vurdering og PDF (ca. 1 min) …" if ai.enabled()
-                                              else "Lager PDF …"), silent=True)
     photos = await _photos(t, 4)
     d = await run_ai(tid, photos)
     got = await _store_pdf(tid, photos)
-    if not got:
-        await send(f"⚠️ PDF-en for #{tid} feilet, men journalen er lagret.")
-    else:
-        name, data, month = got
-        await send_pdf(tid, name, data, caption=f"📄 #{tid} {t.symbol} {t.side} {money(t)} · mappe {month}")
-    if d:
-        await send(ai.short_text(d), silent=True)
+    if not got:  # ingen feilmelding i Telegram, journalen er lagret
+        log.warning("PDF for #%s feilet", tid)
+        return
+    name, data, month = got
+    cap = f"📄 #{tid} {esc(t.symbol)} {esc(t.side)} {money(t)}"
+    await send_pdf(tid, name, data, caption=(cap + "\n\n" + ai.short_text(d)) if d else cap)
 
 
 async def send_pdf(tid: int, name: str, data: bytes, caption: str = "") -> None:
@@ -389,7 +391,9 @@ async def send_pdf(tid: int, name: str, data: bytes, caption: str = "") -> None:
 # ---------------------------------------------------------------- hendelser
 
 async def notify_import(tid: int, status: str) -> None:
-    """Kort melding når en PDF fra PC-en er lagt inn."""
+    """PDF fra PC-en er lagt inn. Ingen Telegram-melding (William vil bare ha meldinger når han tar en trade)."""
+    log.info("PDF importert til #%s (%s)", tid, status)
+    return
     from jbot import ai
     t = store.get(tid)
     if not t:
@@ -401,13 +405,87 @@ async def notify_import(tid: int, status: str) -> None:
     await send(text[:4000], silent=True)
 
 
+def entry_reasons(t) -> list[str]:
+    return [x.get("text", "") for x in (t.thoughts or []) if x.get("about") == T.ENTRY_ABOUT]
+
+
+async def notify_opened(tid: int) -> None:
+    """Kalles med en gang en trade åpnes i MT5: spør hvorfor."""
+    if not (enabled() and owner_chat_id()) or not _once(f"jr_open_{tid}"):
+        return
+    t = store.get(tid)
+    if not t or t.status != "open" or not config.notify_account(t.account):
+        return
+    set_setting(ENTRY_KEY, str(tid))
+    acc = f"Konto {esc(t.account)} · " if t.source == "mt5" else ""
+    await send(f"🟢 <b>Trade åpnet #{t.id} {esc(t.symbol)} {esc(t.side)}</b>\n"
+               f"{acc}{who(t)}\n"
+               f"Lot {num(t.lot, 2)} · entry {num(t.entry)} · SL {num(t.sl)} · TP {num(t.tp)}\n\n"
+               "❓ <b>Hvorfor tok du traden?</b> Skriv kort, send tale eller et bilde av entry.")
+
+
+def _once(key: str) -> bool:
+    return get_setting(key) is None and cas_setting(key, None, "1")
+
+
 async def notify_closed(tid: int) -> None:
-    """Kalles når en trade akkurat er lukket."""
+    """Kalles når en trade akkurat er lukket: én melding for refleksjon."""
     if not (enabled() and owner_chat_id()) or not store.claim_notify(tid):
         return
     t = store.get(tid)
-    extra = "\n\n⚠️ <b>Taper: kan ikke hoppes over.</b>" if t.loser else ""
-    await send("📒 <b>Trade lukket</b>\n" + trade_card(t) + extra, close_buttons(t))
+    if t.source == "mt5" and not config.notify_account(t.account):
+        return  # annen konto: stille (markert som varslet)
+    if get_setting(ENTRY_KEY) == str(tid):
+        set_setting(ENTRY_KEY, "")
+    why = entry_reasons(t)
+    extra = ("\n\n<b>Hvorfor du tok den:</b> " + esc(" / ".join(why))[:600]) if why else ""
+    extra += "\n\n⚠️ <b>Taper: kan ikke hoppes over.</b>" if t.loser else ""
+    await send("📒 <b>Trade lukket – reflekter</b>\n" + trade_card(t) + extra, close_buttons(t))
+
+
+def _entry_open():
+    v = get_setting(ENTRY_KEY)
+    if not v or not v.isdigit():
+        return None
+    t = store.get(int(v))
+    return t if t and t.status == "open" and t.jstate not in ("deleted",) else None
+
+
+def _inbox():
+    """Siste lukkede trade uten journal (siste døgn): bilder/tekst sendt uten åpen flyt havner her."""
+    rows = [t for t in store.missing() if t.closed_at
+            and store.now_utc() - store.aware(t.closed_at) < timedelta(hours=24)]
+    return rows[-1] if rows else None
+
+
+async def on_entry_reason(t, msg: dict, about: str = "", after: str = "", buttons: list | None = None) -> None:
+    """Svar på «hvorfor tok du traden» mens traden er åpen (eller fritt materiale til en lukket trade)."""
+    about = about or T.ENTRY_ABOUT
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+    voice = bool(msg.get("voice") or msg.get("audio"))
+    photo = None
+    if msg.get("photo"):
+        photo = msg["photo"][-1]["file_id"]
+    elif (msg.get("document") or {}).get("mime_type", "").startswith("image/"):
+        photo = msg["document"]["file_id"]
+    now = store.now_utc()
+    fields = {}
+    if photo:  # bildet legges på entry-steget (steg 5)
+        steps = {k: dict(v) for k, v in (t.steps or {}).items()}
+        s = steps.setdefault("5", {"texts": [], "captions": [], "photos": [], "voices": 0})
+        s["photos"] = s.get("photos", []) + [photo]
+        s["captions"] = s.get("captions", []) + [text]
+        fields["steps"] = steps
+    if text or voice:
+        fields["thoughts"] = list(t.thoughts or []) + [{"about": about, "text": text or "(talemelding)",
+                                                        "at": now.isoformat(timespec="seconds")}]
+        fields["voices"] = t.voices + (1 if voice else 0)
+    if not fields:
+        await send("Skriv kort tekst, send tale eller et bilde.")
+        return
+    store.save(t.id, **fields)
+    await send(f"✓ Lagret på #{t.id}. " + (after or "Skriv mer om du vil. Når traden lukkes spør jeg om refleksjon."),
+               buttons, silent=True)
 
 
 async def on_callback(cq: dict) -> None:
@@ -430,6 +508,12 @@ async def on_callback(cq: dict) -> None:
 
     if act == "start":
         await start_flow(tid)
+    elif act == "auto":
+        from jbot import autocase
+        if t.jstate == "active" and get_setting(ACTIVE_KEY) == str(tid):
+            set_setting(ACTIVE_KEY, "")
+        await done_q("⚡ Lager casen (ca. 1-2 min) …")
+        spawn(autocase.run(tid))
     elif act == "later":
         await done_q("Senere")
         await send("🕒 OK, jeg minner deg på det.", silent=True)
@@ -490,8 +574,17 @@ def _active():
 
 async def on_content(msg: dict) -> None:
     """Tekst, bilde eller tale som svar i en journal-flyt."""
+    et = _entry_open()
+    if et:  # en åpen trade venter på «hvorfor»: det går foran
+        await on_entry_reason(et, msg)
+        return
     t = _active()
     if not t:
+        it = _inbox()
+        if it:
+            await on_entry_reason(it, msg, about="Trade-idé", buttons=auto_button(it.id),
+                                  after="Send flere bilder/tekst, eller trykk ⚡ så lager jeg casen.")
+            return
         await send("Ingen journal er åpen nå. /mangler viser hva som venter, /hjelp for kommandoer.")
         return
     text = (msg.get("text") or msg.get("caption") or "").strip()

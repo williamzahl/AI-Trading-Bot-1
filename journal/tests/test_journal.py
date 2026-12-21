@@ -25,9 +25,11 @@ def journal_env(monkeypatch):
         s.query(Setting).filter(Setting.key.like("jr_%")).delete(synchronize_session=False)
         s.commit()
     set_setting(bot.ACTIVE_KEY, "")
+    set_setting(bot.ENTRY_KEY, "")
     monkeypatch.setenv("JOURNAL_TELEGRAM_BOT_TOKEN", "jt")
     monkeypatch.setenv("JOURNAL_TELEGRAM_CHAT_ID", CHAT)
     monkeypatch.setenv("JOURNAL_KEY", "jkey")
+    monkeypatch.setenv("JOURNAL_ACCOUNTS", "1515466555")
     sent = []
 
     async def fake_call(method, files=None, **payload):
@@ -163,7 +165,8 @@ def test_short_flow_winner(journal_env):
     assert store.get(t.id).jstate == "done"
 
 
-def test_reminders_schedule(journal_env):
+def test_reminders_schedule(journal_env, monkeypatch):
+    monkeypatch.setenv("JOURNAL_REMINDERS", "1")
     t, _ = close_trade(-60)  # lukket mandag 21.12 14:40 UTC (15:40 Oslo)
     run(bot.notify_closed(t.id))
     closed = store.aware(store.get(t.id).closed_at)
@@ -182,7 +185,8 @@ def test_reminders_schedule(journal_env):
     assert store.get(t.id).reminders == 3
 
 
-def test_old_trade_caught_up_is_not_spammed(journal_env):
+def test_old_trade_caught_up_is_not_spammed(journal_env, monkeypatch):
+    monkeypatch.setenv("JOURNAL_REMINDERS", "1")
     t, _ = close_trade(-60)  # lukket for lenge siden, men hentet inn nå
     found = store.aware(store.get(t.id).created_at)
     store.save(t.id, closed_at=found - timedelta(hours=5))
@@ -203,7 +207,8 @@ def test_delete_test_trade(journal_env):
     assert "Ingen lukkede" in reports.weekly_text(datetime(2026, 12, 27, 17, 0, tzinfo=timezone.utc))
 
 
-def test_winner_stops_after_two_and_weekend_is_quiet(journal_env):
+def test_winner_stops_after_two_and_weekend_is_quiet(journal_env, monkeypatch):
+    monkeypatch.setenv("JOURNAL_REMINDERS", "1")
     t, _ = close_trade(+50)
     run(bot.notify_closed(t.id))
     closed = store.aware(store.get(t.id).closed_at)
@@ -217,7 +222,8 @@ def test_winner_stops_after_two_and_weekend_is_quiet(journal_env):
     assert store.get(t2.id).reminders == 0
 
 
-def test_evening_list_once(journal_env):
+def test_evening_list_once(journal_env, monkeypatch):
+    monkeypatch.setenv("JOURNAL_REMINDERS", "1")
     t, _ = close_trade(-60)
     run(bot.notify_closed(t.id))
     ev = datetime(2026, 12, 21, 21, 1, tzinfo=timezone.utc)  # 22:01 Oslo
@@ -357,7 +363,8 @@ def test_ai_review_on_finish(journal_env, monkeypatch):
     content = kw["messages"][0]["content"]
     assert any(c["type"] == "image" for c in content)
     assert "LVN -> tynt" in content[-1]["text"] and "Setup: Failed auction" in content[-1]["text"]
-    assert any("AI-vurdering" in x and "disiplin 4/10" in x for x in texts(journal_env))
+    caps = [p.get("caption", "") for m, p, _ in journal_env if m == "sendDocument"]
+    assert any("AI-vurdering" in x and "disiplin 4/10" in x for x in caps)
     assert store.pdf_bytes(tid)[1][:4] == b"%PDF"
 
 
@@ -369,7 +376,7 @@ def test_ai_skipped_without_key_and_refusal(journal_env, monkeypatch):
     calls = []
     fake_claude(monkeypatch, calls, stop="refusal", text="")
     run(bot.rerun_ai(tid))
-    assert store.get(tid).ai_review is None and any("feilet" in x for x in texts(journal_env))
+    assert store.get(tid).ai_review is None and not any("feilet" in x for x in texts(journal_env))
 
 
 def test_ai_fable_from_command_and_website(journal_env, monkeypatch):
@@ -483,7 +490,7 @@ def test_pdf_import_matches_mt5_and_dedupes(journal_env, monkeypatch):
         page_ = c.get("/app").text
         assert "Strategiene mine" in page_ and "Absorpsjon" in page_
         assert "PDF-import" in c.get(f"/app/trade/{new.id}").text
-    assert any("PDF importert" in x for x in texts(journal_env))
+    assert not any("PDF importert" in x for x in texts(journal_env))  # ingen støy i Telegram
 
 
 def test_bot_pdf_is_not_reimported(journal_env, monkeypatch):
@@ -519,3 +526,128 @@ def test_pdf_import_failure_shows_reason(journal_env, monkeypatch):
     with TestClient(main.app) as c:
         r = c.post("/journal/pdf", content=b"%PDF-1.4 x", headers={"X-Journal-Key": "jkey"})
     assert r.status_code == 422 and "credit balance" in r.json()["error"]
+
+
+def test_no_reminders_by_default(journal_env):
+    t, _ = close_trade(-60)
+    run(bot.notify_closed(t.id))
+    closed = store.aware(store.get(t.id).closed_at)
+    before = len(texts(journal_env))
+    for m in (16, 61, 185, 60 * 8):
+        run(loop.tick(closed + timedelta(minutes=m)))
+    run(loop.tick(datetime(2026, 12, 27, 17, 30, tzinfo=timezone.utc)))  # søndag 18:30 Oslo
+    assert texts(journal_env)[before:] == []
+    assert store.get(t.id).reminders == 0
+
+
+def test_open_asks_why_then_close_reflects(journal_env, monkeypatch):
+    from fastapi.testclient import TestClient
+    from jbot.main import app
+    now = datetime.now(timezone.utc).timestamp()
+    with TestClient(app) as c:
+        body = "&".join(f"{k}={v}" for k, v in deal(key="jkey", deal="9001", position="900", entry="in",
+                                                       type="sell", volume="1", price="21500", sl="21520",
+                                                       time=str(now)).items())
+        assert c.post("/journal/mt5", content=body,
+                      headers={"content-type": "application/x-www-form-urlencoded"}).text == "OK"
+        c.post("/journal/mt5", content=body, headers={"content-type": "application/x-www-form-urlencoded"})
+    opened = [x for x in texts(journal_env) if "Trade åpnet" in x]
+    assert len(opened) == 1 and "Hvorfor tok du traden" in opened[0]
+    from jbot.db import SessionLocal
+    from sqlalchemy import select
+    with SessionLocal() as s:
+        tid = s.execute(select(JournalTrade.id).where(JournalTrade.position == "900")).scalar_one()
+    run(bot.handle_update(msg(text="VAH rejection + SMT ES/NQ, delta flippet")))
+    run(bot.handle_update(msg(photo=[{"file_id": "p1"}], caption="entry")))
+    t = store.get(tid)
+    assert t.thoughts[0]["about"] == "Hvorfor jeg tok traden" and "VAH" in t.thoughts[0]["text"]
+    assert t.steps["5"]["photos"] == ["p1"]
+    # lukk: refleksjonsmelding viser grunnen, og nye meldinger går ikke lenger til entry
+    t, closed = store.ingest_deal(deal(position="900", deal="9002", entry="out", type="buy", volume="1",
+                                       price="21480", profit="40", time=str(now + 300), final="1"))
+    run(bot.notify_closed(tid))
+    last = texts(journal_env)[-1]
+    assert "reflekter" in last and "VAH rejection" in last
+    run(bot.handle_update(msg(text="target var imbalance under")))
+    th = store.get(tid).thoughts
+    assert len(th) == 3 and th[-1]["about"] == "Trade-idé"  # etter lukking: materiale til auto-case
+
+
+def test_old_open_deal_is_quiet(journal_env):
+    old = datetime(2026, 12, 1, 14, 0, tzinfo=timezone.utc).timestamp()
+    p = deal(deal="7001", position="700", entry="in", type="buy", volume="1", price="21500", time=str(old))
+    t, closed = store.ingest_deal(p)
+    assert not store.just_opened(t, p, closed)
+
+
+def test_reset_hides_trades_before_today(journal_env):
+    old, _ = close_trade(-30, pos="501")
+    store.save(old.id, closed_at=datetime(2026, 12, 20, 22, 0, tzinfo=timezone.utc))  # 23:00 Oslo søndag
+    new, _ = close_trade(-30, pos="502")
+    from jbot.main import RESET_FROM
+    assert store.reset_before(RESET_FROM) == 1
+    assert store.get(old.id).jstate == "deleted" and store.get(new.id).jstate != "deleted"
+    assert [t.id for t in store.missing()] == [new.id]
+
+
+def test_other_account_is_quiet(journal_env):
+    t, _ = close_trade(-60)
+    store.save(t.id, account="62161681")
+    run(bot.notify_closed(t.id))
+    assert texts(journal_env) == [] and store.get(t.id).notified
+
+
+def test_auto_case_from_images_and_text(journal_env, monkeypatch):
+    from jbot import ai, autocase
+    t, _ = close_trade(-60)
+    run(bot.notify_closed(t.id))
+    assert f"j:{t.id}:auto" in json.dumps(journal_env[-1][1].get("reply_markup"))
+    run(bot.handle_update(msg(photo=[{"file_id": "a"}], caption="15m VP, short fra VAH")))
+    run(bot.handle_update(msg(photo=[{"file_id": "b"}])))
+    run(bot.handle_update(msg(text="SMT ES/NQ, delta flippet -1168, target imbalance under")))
+    seen = {}
+
+    async def fake_case(tt, text, images):
+        seen["text"], seen["n"] = text, len(images)
+        return {"title": "VAH rejection short", "setup": "fa", "notes": "Short from VAH.",
+                "images": [{"index": 0, "step": 1, "caption": "15m merged VP, VAH"},
+                           {"index": 1, "step": 2, "caption": "Delta flips -1168"}],
+                "steps": [{"step": 1, "points": ["Price at VAH -> sellers"]}],
+                "checklist": [{"key": "absorb", "value": True}]}
+    monkeypatch.setattr(ai, "auto_case", fake_case)
+    monkeypatch.setattr(ai, "enabled", lambda: False)
+    monkeypatch.setattr(bot, "spawn", lambda coro: coro.close())  # knappen starter jobben i bakgrunnen
+    run(bot.handle_update(cb(t.id, "auto")))
+    assert run(autocase.run(t.id))
+    t = store.get(t.id)
+    assert seen["n"] == 2 and "delta flippet" in seen["text"]
+    assert t.steps["1"]["photos"] == ["a"] and t.steps["1"]["captions"] == ["15m merged VP, VAH"]
+    assert t.steps["2"]["photos"] == ["b"] and "5" not in t.steps
+    assert t.title == "VAH rejection short" and t.setup == "fa" and t.checklist == {"absorb": True}
+    assert t.jstate == "done" and t.pdf_name
+
+
+def test_auto_case_from_website(journal_env, monkeypatch):
+    from fastapi.testclient import TestClient
+    from jbot import ai
+    from jbot.main import app
+    t, _ = close_trade(-60)
+    jobs = []
+    monkeypatch.setattr(bot, "spawn", jobs.append)
+
+    async def fake_case(tt, text, images):
+        return {"title": "T", "setup": "", "notes": "", "images": [{"index": 0, "step": 4, "caption": "Wall"}],
+                "steps": [], "checklist": []}
+    monkeypatch.setattr(ai, "auto_case", fake_case)
+    png = io.BytesIO()
+    Image.new("RGB", (64, 64), (9, 9, 9)).save(png, "PNG")
+    with TestClient(app) as c:
+        _login(c)
+        assert "⚡ Lag casen" in c.get(f"/app/trade/{t.id}/case").text
+        r = c.post(f"/app/trade/{t.id}/auto", data={"idea": "heatmap vegg"},
+                   files=[("files", ("a.png", png.getvalue(), "image/png"))], follow_redirects=False)
+        assert r.status_code == 303
+    assert run(jobs[0])
+    t = store.get(t.id)
+    assert t.steps["4"]["photos"][0].startswith("db:") and t.steps["4"]["captions"] == ["Wall"]
+    assert any(x["text"] == "heatmap vegg" for x in t.thoughts)

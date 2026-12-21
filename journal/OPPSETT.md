@@ -95,3 +95,13 @@ Sendes i Telegram når journalen er ferdig, og lagres i databasen i én mappe pe
 
 ## Utvikling
 `cd journal && pip install -r requirements.txt pytest && pytest -q`. Koden importerer ingenting fra `app/` (SMT-boten).
+
+## Meldinger i Telegram (21.12.2026)
+
+- Bare to meldinger per trade, og bare for kontoene i `JOURNAL_ACCOUNTS` (standard `520367299`, FTMO 50k; `*` = alle):
+  1. **Trade åpnet**: «Hvorfor tok du traden?» Svar med tekst, tale eller bilder.
+  2. **Trade lukket – reflekter**: knappene, eller **⚡ Lag case automatisk** (send bilder + tekst først).
+- Ingen påminnelser, 22:00-liste, søndagsrapport, importmeldinger eller feilmeldinger. Feil vises på nettsiden.
+  Påminnelsene kan slås på igjen med `JOURNAL_REMINDERS=1`.
+- Nettsiden: «📷 Bilder og tekst» på en trade har **⚡ Automatisk**: velg alle bildene, skriv idéen, AI lager casen.
+- Ved første oppstart etter denne versjonen skjules alle trades fra før 21.12.2026 (myk sletting).
