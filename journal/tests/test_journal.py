@@ -181,6 +181,27 @@ def test_reminders_schedule(journal_env):
     assert store.get(t.id).reminders == 3
 
 
+def test_old_trade_caught_up_is_not_spammed(journal_env):
+    t, _ = close_trade(-60)  # lukket for lenge siden, men hentet inn nå
+    found = store.aware(store.get(t.id).created_at)
+    store.save(t.id, closed_at=found - timedelta(hours=5))
+    run(bot.notify_closed(t.id))
+    for m in (1, 2, 3):
+        run(loop.tick(found + timedelta(minutes=m)))
+    assert store.get(t.id).reminders == 0
+    run(loop.tick(found + timedelta(minutes=16)))
+    run(loop.tick(found + timedelta(minutes=17)))
+    assert store.get(t.id).reminders == 1
+
+
+def test_delete_test_trade(journal_env):
+    t, _ = close_trade(-0.05)
+    run(bot.handle_update(msg(text=f"/slett {t.id}")))
+    assert store.get(t.id).jstate == "deleted"
+    assert t.id not in [x.id for x in store.missing()]
+    assert "Ingen lukkede" in reports.weekly_text(datetime(2026, 12, 27, 17, 0, tzinfo=timezone.utc))
+
+
 def test_winner_stops_after_two_and_weekend_is_quiet(journal_env):
     t, _ = close_trade(+50)
     run(bot.notify_closed(t.id))
