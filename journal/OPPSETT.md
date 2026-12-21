@@ -60,6 +60,16 @@ Ikke velg *free*: den sover etter 15 minutter uten trafikk, og da kommer ingen p
 alle trades med filter, og én side per trade med skjermbilder, svarene dine og PDF.
 Passord = `JOURNAL_KEY`. Vil du ha et eget passord, legg til `JOURNAL_WEB_PASSWORD` under Environment i Render.
 
+## Fra PC-en
+
+- **Bilder og tekst:** på hver trade-side, knappen «📷 Bilder og tekst». Last opp ATAS-skjermbilder per steg med
+  tekst under hvert bilde. «Ferdig» lager PDF og AI-vurdering (også i Telegram).
+- **Ny trade:** «+ Ny trade» i menyen for ATAS/MNQ/MES-trades som ikke går via MT5.
+- **PDF-er:** «Last opp PDF», eller automatisk fra mappen `Dokumenter\Trading\Trading Journal` med skriptet i
+  `journal/pc/` (se `pc/OPPSETT-SYNC.md`). Claude leser traden ut av PDF-en og legger den i statistikken.
+- **Tanker i Telegram:** skriv en vanlig melding når som helst mellom knappene (f.eks. etter «rolig»). Den lagres
+  med traden, vises på nettsiden og i PDF-en, og AI-en leser den.
+
 ## AI-vurdering
 
 Legg inn `ANTHROPIC_API_KEY` i Render (wz-journal → Environment). Da vurderer Claude Opus 5.5 hver trade

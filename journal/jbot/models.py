@@ -56,11 +56,13 @@ class JournalTrade(Base):
     broke: Mapped[str] = mapped_column(String(32), default="")              # tapere: sjekkpunkt jeg brøt
     differently: Mapped[str] = mapped_column(Text, default="")              # tapere: hva gjør jeg annerledes
     notes: Mapped[str] = mapped_column(Text, default="")
+    thoughts: Mapped[list | None] = mapped_column(JSON)                      # frie tanker skrevet mellom knappene
     voices: Mapped[int] = mapped_column(Integer, default=0)                  # antall talemeldinger (frie notater)
     done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ai_review: Mapped[dict | None] = mapped_column(JSON)                    # AI-vurdering (se jbot/ai.py)
     ai_model: Mapped[str] = mapped_column(String(48), default="")
     ai_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pdf_sha: Mapped[str] = mapped_column(String(64), default="", index=True)  # importert PDF (dedupe)
     pdf: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     pdf_name: Mapped[str] = mapped_column(String(120), default="")
     pdf_month: Mapped[str] = mapped_column(String(7), default="", index=True)  # "2026-12" = mappe per måned
@@ -72,3 +74,14 @@ class JournalTrade(Base):
     @property
     def is_ea(self) -> bool:
         return self.source == "mt5" and bool(self.magic)
+
+
+class JournalImage(Base):
+    """Skjermbilde lastet opp fra nettsiden (Telegram-bilder ligger hos Telegram)."""
+    __tablename__ = "jr_images"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trade_id: Mapped[int] = mapped_column(Integer, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    mime: Mapped[str] = mapped_column(String(32), default="image/jpeg")
+    data: Mapped[bytes] = mapped_column(LargeBinary)

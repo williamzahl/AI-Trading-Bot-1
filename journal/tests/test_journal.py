@@ -1,5 +1,6 @@
 """Trade-journalen: MT5-deals, Telegram-flyt, påminnelser, rapport og PDF."""
 import asyncio
+import json
 import io
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -385,3 +386,110 @@ def test_ai_fable_from_command_and_website(journal_env, monkeypatch):
         assert "AI-VURDERING · Fable" in r.text and "Ventet ikke på trigger" in r.text and "Få Fable sin vurdering" in r.text
         r = c.post(f"/app/trade/{tid}/ai", content="m=opus", follow_redirects=False)
         assert r.status_code == 303 and r.headers["location"].endswith("?ai=started")
+
+
+# ---------------------------------------------------------------- tanker, bilder fra PC, PDF-import
+
+def test_free_thoughts_between_buttons(journal_env):
+    t, _ = close_trade(+80)
+    for a in ["start", "plan:y", "setup:abs", "emo:littrolig"]:
+        run(bot.handle_update(cb(t.id, a)))
+    run(bot.handle_update(msg(text="Litt stressa før entry, men holdt planen")))
+    t = store.get(t.id)
+    assert t.stage == "grade" and t.emotion == "littrolig"
+    assert t.thoughts[0]["about"] == "Følelse" and "stressa" in t.thoughts[0]["text"]
+    assert any("Notert (følelse)" in x for x in texts(journal_env))
+    from jbot import ai
+    assert "Tanke (Følelse): Litt stressa" in ai.trade_text(t)
+
+
+def _login(c):
+    c.post("/login", content="password=jkey&next=/app", follow_redirects=False)
+
+
+def test_case_upload_and_manual_trade_from_website(journal_env, monkeypatch):
+    from fastapi.testclient import TestClient
+    from jbot import main
+    called = []
+
+    async def fake_finish(tid):
+        called.append(tid)
+    monkeypatch.setattr(bot, "finish", fake_finish)
+    png = io.BytesIO()
+    Image.new("RGB", (3000, 1200), (20, 20, 30)).save(png, "PNG")
+    with TestClient(main.app) as c:
+        _login(c)
+        r = c.post("/app/new", content="symbol=mnq&side=short&entry=28250&exit=28210&pnl=160&closed=2026-12-21T04:31",
+                   follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].endswith("/case")
+        tid = int(r.headers["location"].split("/")[3])
+        t = store.get(tid)
+        assert t.symbol == "MNQ" and t.pnl == 160 and store.oslo(t.closed_at).hour == 4
+        assert "Bilder og tekst" in c.get(f"/app/trade/{tid}/case").text
+        r = c.post(f"/app/trade/{tid}/case", data={"title": "VAH rejection short", "setup": "abs",
+                   "newcap_1_0": "15m VAH", "text_1": "VAH hit -> resistance", "finish": "on"},
+                   files={"new_1_0": ("a.png", png.getvalue(), "image/png")}, follow_redirects=False)
+        assert r.status_code == 303
+        t = store.get(tid)
+        ref = t.steps["1"]["photos"][0]
+        assert ref.startswith("db:") and t.steps["1"]["captions"] == ["15m VAH"] and t.title == "VAH rejection short"
+        img = c.get(f"/app/img/{ref}")
+        assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg"
+        assert max(Image.open(io.BytesIO(img.content)).size) <= store.MAX_SIDE
+        assert run(bot.image(ref))[:2] == b"\xff\xd8"
+    assert called == [tid]
+
+
+IMPORT = {"trade": {"symbol": "US100.cash", "side": "SHORT", "entry": 27962.5, "exit": 27928.5, "stop": None,
+                    "target": None, "pnl": 300.0, "currency": "USD", "opened_at": "2026-12-21T15:30:00+01:00",
+                    "closed_at": "2026-12-21T15:42:00+01:00", "setup": "abs", "title": "VAH rejection short",
+                    "followed_plan": True, "notes": "SMT + delta flip",
+                    "steps": [{"step": 2, "lines": ["Delta flips -> sellers take over"]}],
+                    "checklist": {"outside": True, "tries": True, "absorb": True, "mes": True, "wall": None,
+                                  "trigger": False}},
+          "review": dict(AI_JSON, _model="claude-opus-5-5")}
+
+
+def test_pdf_import_matches_mt5_and_dedupes(journal_env, monkeypatch):
+    from fastapi.testclient import TestClient
+    from jbot import ai, main
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    calls = []
+
+    async def fake_read(data):
+        calls.append(len(data))
+        return json.loads(json.dumps(IMPORT))
+    monkeypatch.setattr(ai, "read_pdf", fake_read)
+    t, _ = close_trade(-60)  # MT5-short lukket 14:40 UTC = 15:40 Oslo
+    pdf = b"%PDF-1.4 test case"
+    with TestClient(main.app) as c:
+        assert c.post("/journal/pdf", content=pdf).status_code == 401
+        r = c.post("/journal/pdf", content=pdf, headers={"X-Journal-Key": "jkey", "X-Filename": "VAH%20short.pdf"})
+        assert r.json() == {"status": "matched", "trade": t.id}
+        m = store.get(t.id)
+        assert m.jstate == "done" and m.pnl == -63 and m.title == "VAH rejection short"  # MT5-tall beholdes
+        assert m.pdf_name == "VAH short.pdf" and m.ai_review["disiplin"] == 4 and m.checklist["absorb"] is True
+        assert "Delta flips" in m.steps["2"]["texts"][0]
+        r = c.post("/journal/pdf", content=pdf, headers={"X-Journal-Key": "jkey"})
+        assert r.json()["status"] == "duplicate" and len(calls) == 1
+        # ingen MT5-trade i nærheten -> ny trade
+        IMPORT["trade"]["closed_at"] = "2026-12-22T09:00:00+01:00"
+        r = c.post("/journal/pdf", content=pdf + b"2", headers={"X-Journal-Key": "jkey"})
+        IMPORT["trade"]["closed_at"] = "2026-12-21T15:42:00+01:00"
+        new = store.get(r.json()["trade"])
+        assert r.json()["status"] == "created" and new.source == "pdf" and new.pnl == 300 and new.pdf_month == "2026-12"
+        assert c.post("/journal/pdf", content=b"nope", headers={"X-Journal-Key": "jkey"}).status_code == 400
+        _login(c)
+        page_ = c.get("/app").text
+        assert "Strategiene mine" in page_ and "Absorpsjon" in page_
+        assert "PDF-import" in c.get(f"/app/trade/{new.id}").text
+    assert any("PDF importert" in x for x in texts(journal_env))
+
+
+def test_bot_pdf_is_not_reimported(journal_env, monkeypatch):
+    from jbot import importer
+    t, _ = close_trade(+80)
+    for a in ["start", "plan:y", "setup:smt", "emo:rolig", "grade:5", "chkdone", "full:n", "finish"]:
+        run(bot.handle_update(cb(t.id, a)))
+    data = store.pdf_bytes(t.id)[1]
+    assert run(importer.import_pdf(data, "x.pdf")) == (t.id, "duplicate")

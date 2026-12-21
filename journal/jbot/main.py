@@ -108,6 +108,24 @@ def journal_export(key: str = Query(...), month: str = Query("")):
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+@router.post("/journal/pdf")
+async def journal_pdf(request: Request, x_journal_key: str | None = Header(None), key: str | None = Query(None),
+                      x_filename: str | None = Header(None)):
+    """PDF fra mappen på PC-en (sync-skriptet): les traden med Claude og legg den inn i journalen."""
+    check_key(x_journal_key or key)
+    data = await request.body()
+    if len(data) > 40 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="PDF-en er for stor (maks 40 MB)")
+    from jbot import importer
+    from urllib.parse import unquote
+    tid, status = await importer.import_pdf(data, unquote(x_filename or ""))
+    if status in ("matched", "created"):
+        await bot.notify_import(tid, status)
+    code = {"not_pdf": 400, "no_ai": 503, "failed": 502}.get(status, 200)
+    return Response(f'{{"status": "{status}", "trade": {tid if tid else "null"}}}', status_code=code,
+                    media_type="application/json")
+
+
 @router.get("/journal/reset")
 async def journal_reset(key: str = Query(...)):
     """Setter Telegram-webhooken for journalboten på nytt og viser status."""

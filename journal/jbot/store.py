@@ -180,7 +180,7 @@ def add_manual(d: dict) -> JournalTrade:
     with SessionLocal() as s:
         t = JournalTrade(source="manual", account="manuell", position=f"m{now.timestamp():.6f}",
                          symbol=d["symbol"], side=d["side"], entry=d["entry"], exit=d["exit"], pnl=d["pnl"],
-                         sl=d.get("sl"), tp=d.get("tp"), lot=d.get("lot"), status="closed", closed_at=now,
+                         sl=d.get("sl"), tp=d.get("tp"), lot=d.get("lot"), status="closed", closed_at=d.get("closed_at") or now,
                          opened_at=None, deals=[], checklist={}, steps={}, notified=True)
         s.add(t)
         s.commit()
@@ -250,3 +250,41 @@ def pdf_bytes(trade_id: int) -> tuple[str, bytes] | None:
         if not t or not t.pdf:
             return None
         return t.pdf_name, t.pdf
+
+
+# ---------------------------------------------------------------- bilder fra nettsiden
+
+MAX_SIDE = 2200
+
+
+def shrink_image(raw: bytes) -> tuple[bytes, str]:
+    """Skaler ned store skjermbilder og lagre som JPEG (skarpt nok for grafer, ~5x mindre enn PNG)."""
+    import io
+    from PIL import Image
+    im = Image.open(io.BytesIO(raw))
+    im = im.convert("RGB")
+    if max(im.size) > MAX_SIDE:
+        im.thumbnail((MAX_SIDE, MAX_SIDE))
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=88)
+    return out.getvalue(), "image/jpeg"
+
+
+def add_image(trade_id: int, raw: bytes) -> str:
+    """Lagrer bildet og returnerer en referanse ("db:ID") som brukes i steps[*].photos."""
+    from jbot.models import JournalImage
+    data, mime = shrink_image(raw)
+    with SessionLocal() as s:
+        im = JournalImage(trade_id=trade_id, data=data, mime=mime)
+        s.add(im)
+        s.commit()
+        return f"db:{im.id}"
+
+
+def image_bytes(ref: str) -> tuple[bytes, str] | None:
+    from jbot.models import JournalImage
+    if not ref.startswith("db:") or not ref[3:].isdigit():
+        return None
+    with SessionLocal() as s:
+        im = s.get(JournalImage, int(ref[3:]))
+        return (im.data, im.mime) if im else None

@@ -113,6 +113,8 @@ def trade_text(t) -> str:
         broke = dict((k, no) for k, no, _ in T.CHECKLIST).get(t.broke, t.broke)
         lines += [f"Hva gikk galt: {_v(t.wrong)}", f"Sjekkpunkt brutt: {_v(broke)}",
                   f"Gjør annerledes: {_v(t.differently)}"]
+    for th in t.thoughts or []:
+        lines.append(f"Tanke ({th.get('about', '')}): {th.get('text', '')}")
     if t.notes:
         lines.append(f"Notater: {t.notes}")
     return "\n".join(lines)
@@ -196,3 +198,70 @@ def short_text(d: dict) -> str:
     if d.get("mangler"):
         out += ["", "<i>Mangler: " + e("; ".join(d["mangler"][:3])) + "</i>"]
     return "\n".join(out)[:3900]
+
+
+# ---------------------------------------------------------------- PDF-import
+
+IMPORT_SYSTEM = SYSTEM + """
+Du får en trade-case-PDF som William har laget (ofte på engelsk). Les ut traden og gi samtidig vurderingen.
+Bruk bare det som står i PDF-en. Tall du ikke finner settes til null. Tid oppgis i Oslo-tid som ISO 8601
+(f.eks. 2026-12-21T04:31:00+01:00). Stegene er 1=15 min kontekst, 2=5 min struktur, 3=1 min MES vs MNQ,
+4=heatmap, 5=entry/risiko/target. Hver tekstlinje skrives som «What I saw -> What it means» på språket i PDF-en.
+"""
+
+_NUM = {"type": ["number", "null"]}
+_STR = {"type": ["string", "null"]}
+TRADE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["symbol", "side", "entry", "exit", "stop", "target", "pnl", "currency", "opened_at", "closed_at",
+                 "setup", "title", "followed_plan", "notes", "steps", "checklist"],
+    "properties": {
+        "symbol": {"type": "string"}, "side": {"type": "string", "enum": ["LONG", "SHORT"]},
+        "entry": _NUM, "exit": _NUM, "stop": _NUM, "target": _NUM, "pnl": _NUM, "currency": _STR,
+        "opened_at": _STR, "closed_at": _STR,
+        "setup": {"type": "string", "enum": [k for k, _ in T.SETUPS]},
+        "title": {"type": "string"}, "followed_plan": {"type": ["boolean", "null"]}, "notes": {"type": "string"},
+        "steps": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["step", "lines"],
+            "properties": {"step": {"type": "integer"}, "lines": {"type": "array", "items": {"type": "string"}}}}},
+        "checklist": {"type": "object", "additionalProperties": False,
+                      "required": [k for k, _, _ in T.CHECKLIST],
+                      "properties": {k: {"type": ["boolean", "null"]} for k, _, _ in T.CHECKLIST}},
+    },
+}
+IMPORT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["trade", "review"],
+                 "properties": {"trade": TRADE_SCHEMA, "review": SCHEMA}}
+
+
+async def read_pdf(data: bytes) -> dict | None:
+    """Les en trade-case-PDF: {"trade": {...}, "review": {...}} eller None."""
+    if not enabled():
+        return None
+    try:
+        client = _client()
+        async with client.beta.messages.stream(
+            model=model(),
+            max_tokens=16000,
+            system=IMPORT_SYSTEM,
+            thinking={"type": "adaptive"},
+            output_config={"effort": effort(), "format": {"type": "json_schema", "schema": IMPORT_SCHEMA}},
+            messages=[{"role": "user", "content": [
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                                "data": base64.b64encode(data).decode()}},
+                {"type": "text", "text": "Les ut traden og gi vurderingen etter skjemaet."}]}],
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+        ) as stream:
+            msg = await stream.get_final_message()
+    except Exception:
+        log.exception("PDF-import feilet")
+        return None
+    if msg.stop_reason == "refusal":
+        return None
+    raw = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return None
+    d["review"]["_model"] = getattr(msg, "model", None) or model()
+    return d
