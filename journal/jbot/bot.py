@@ -38,7 +38,8 @@ HELP = ("📒 <b>Trade-journal</b>\n\n"
         "/uke – ukesrapport nå (kommer også søndag 18:00)\n"
         "/pdf NR – send PDF-en for en trade på nytt\n"
         "/pdfer [ÅÅÅÅ-MM] – alle PDF-er for en måned\n"
-        "/avbryt – sett journalen du holder på med på vent\n\n"
+        "/avbryt – sett journalen du holder på med på vent\n"
+        "/slett NR – fjern en testtrade fra journalen\n\n"
         "Påminnelser: etter 15 min og 1 time, liste kl. 22:00 over det som mangler. Ingen mas i helgen.")
 
 
@@ -120,6 +121,7 @@ async def setup_webhook() -> None:
         {"command": "uke", "description": "Ukesrapport"},
         {"command": "pdfer", "description": "PDF-er for en måned"},
         {"command": "avbryt", "description": "Sett journalen på vent"},
+        {"command": "slett", "description": "Fjern en testtrade: /slett NR"},
         {"command": "hjelp", "description": "Hjelp"}])
 
 
@@ -524,6 +526,16 @@ async def handle_update(update: dict) -> None:
             got = store.pdf_bytes(t.id)
             if got:
                 await send_pdf(t.id, got[0], got[1])
+    elif cmd == "/slett":
+        n = parts[1] if len(parts) > 1 else ""
+        t = store.get(int(n)) if n.isdigit() else None
+        if not t or t.jstate == "deleted":
+            await send("Skriv /slett NR, f.eks. /slett 3 (nummeret står i varselet). Bruk det for testtrades.")
+            return
+        store.save(t.id, jstate="deleted", stage="")
+        if get_setting(ACTIVE_KEY) == str(t.id):
+            set_setting(ACTIVE_KEY, "")
+        await send(f"🗑 #{t.id} {esc(t.symbol)} {money(t)} er slettet fra journalen og alle rapporter.")
     elif cmd == "/avbryt":
         t = _active()
         set_setting(ACTIVE_KEY, "")
@@ -544,7 +556,10 @@ def reminder_due(t, now) -> bool:
         return False
     if t.last_activity_at and now - store.aware(t.last_activity_at) < timedelta(minutes=10):
         return False  # du holder på med den akkurat nå
-    age = now - closed
+    if t.last_reminder_at and now - store.aware(t.last_reminder_at) < timedelta(minutes=15):
+        return False  # aldri to påminnelser rett etter hverandre (gamle trades hentet ved oppstart)
+    # regnes fra varselet: en trade som ble hentet inn i ettertid får også 15 min før første mas
+    age = now - max(closed, store.aware(t.created_at) or closed)
     if t.reminders == 0:
         return age >= timedelta(minutes=15)
     if t.reminders == 1:

@@ -196,7 +196,8 @@ def oslo_day_bounds(d: date) -> tuple[datetime, datetime]:
 def closed_between(start: datetime, end: datetime) -> list[JournalTrade]:
     with SessionLocal() as s:
         return list(s.execute(select(JournalTrade).where(
-            JournalTrade.status == "closed", JournalTrade.closed_at >= start, JournalTrade.closed_at < end)
+            JournalTrade.status == "closed", JournalTrade.jstate != "deleted",
+            JournalTrade.closed_at >= start, JournalTrade.closed_at < end)
             .order_by(JournalTrade.closed_at)).scalars())
 
 
