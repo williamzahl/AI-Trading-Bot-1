@@ -240,14 +240,20 @@ def claim_notify(trade_id: int) -> bool:
         return res.rowcount == 1
 
 
-def reset_before(cutoff: datetime, created: bool = False) -> int:
+def reset_before(cutoff: datetime, created: bool = False, keep_pdf: bool = False) -> int:
     """Skjul (myk sletting) alle trades fra før cutoff (lukketid, eller lagt inn-tid med created=True).
-    Kan angres i databasen (jstate)."""
+    keep_pdf: trades som har en importert PDF beholdes (og hentes tilbake hvis de ble skjult). Kan angres (jstate)."""
     n = 0
     with SessionLocal() as s:
-        for t in s.execute(select(JournalTrade).where(JournalTrade.jstate != "deleted")).scalars():
+        for t in s.execute(select(JournalTrade)).scalars():
             when = aware(t.created_at) if created else aware(t.closed_at or t.opened_at or t.created_at)
-            if when and when < cutoff:
+            if not when or when >= cutoff:
+                continue
+            if keep_pdf and t.pdf_sha and t.pdf_name and t.ai_review:
+                if t.jstate == "deleted":
+                    t.jstate = "done"
+                continue
+            if t.jstate != "deleted":
                 t.jstate, t.stage, t.notified = "deleted", "", True
                 n += 1
         s.commit()

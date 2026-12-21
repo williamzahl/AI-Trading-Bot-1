@@ -25,7 +25,7 @@ log = logging.getLogger("journal")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
-RESET_KEY = "jr_reset_2026_12_21b"
+RESET_KEY = "jr_reset_2026_12_21c"
 # William 21.12 05:42: «reset, kun nye trades» -> alt som ligger i journalen nå skjules
 RESET_FROM = datetime(2026, 12, 21, 5, 50, tzinfo=store.OSLO)
 
@@ -33,9 +33,9 @@ RESET_FROM = datetime(2026, 12, 21, 5, 50, tzinfo=store.OSLO)
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    # Nullstilling, kjøres én gang: alt som ble lagt inn før RESET_FROM skjules (nye PDF-importer beholdes).
+    # Nullstilling, kjøres én gang: alt som ble lagt inn før RESET_FROM skjules, unntatt importerte PDF-er.
     if get_setting(RESET_KEY) is None and cas_setting(RESET_KEY, None, "1"):
-        n = store.reset_before(RESET_FROM, created=True)
+        n = store.reset_before(RESET_FROM, created=True, keep_pdf=True)
         log.info("Journal nullstilt: %s eldre trades skjult", n)
     try:
         await bot.setup_webhook()
