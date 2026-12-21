@@ -55,6 +55,11 @@ Ikke velg *free*: den sover etter 15 minutter uten trafikk, og da kommer ingen p
 - **Søndag 18:00**: ukesrapport (vinn-rate med/uten plan, P/L per følelse og setup, verste trades med notatene dine).
 - **Manuelle trades** (ATAS, MNQ/MES): `/trade MNQ short 21512 21480 +64 sl=21525 tp=21440 lot=2`.
 
+## Nettsiden
+`https://<wz-journal-adressen>/app`: dashboard (P/L, vinn-rate, profit factor, kurve, med/uten plan, per setup og følelse),
+alle trades med filter, og én side per trade med skjermbilder, svarene dine og PDF.
+Passord = `JOURNAL_KEY`. Vil du ha et eget passord, legg til `JOURNAL_WEB_PASSWORD` under Environment i Render.
+
 ## PDF-ene
 Sendes i Telegram når journalen er ferdig, og lagres i databasen i én mappe per måned.
 - `/pdfer 2026-12` sender alle for desember, `/pdf 12` sender én på nytt.

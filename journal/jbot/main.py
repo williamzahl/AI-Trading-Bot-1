@@ -10,12 +10,13 @@ from urllib.parse import parse_qsl
 from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
 from sqlalchemy import text
 
 from jbot import bot, loop, store
 from jbot.db import engine, init_db
+from jbot.web import router as web_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("journal")
@@ -35,11 +36,12 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="WZ Trade Journal", lifespan=lifespan)
 router = app
+app.include_router(web_router)
 
 
 @app.get("/")
 def root():
-    return {"service": "wz-journal", "status": "ok"}
+    return RedirectResponse("/app", status_code=303)
 
 
 @app.get("/health")
