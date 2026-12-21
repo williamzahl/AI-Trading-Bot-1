@@ -2,9 +2,9 @@
 
 SETUPS = [("smt", "SMT"), ("nyod", "NY-OD"), ("fa", "Failed auction"), ("abs", "Absorpsjon"),
           ("man", "Manuell"), ("annet", "Annet")]
-EMOTIONS = [("rolig", "😌 rolig"), ("fomo", "😬 FOMO"), ("hevn", "😤 hevn"), ("redd", "😨 redd"),
+EMOTIONS = [("rolig", "😌 rolig"), ("littrolig", "🙂 litt rolig"), ("fomo", "😬 FOMO"), ("hevn", "😤 hevn"), ("redd", "😨 redd"),
             ("gradig", "🤑 grådig")]
-EMOTION_EN = {"rolig": "Calm", "fomo": "FOMO", "hevn": "Revenge", "redd": "Fear", "gradig": "Greed"}
+EMOTION_EN = {"rolig": "Calm", "littrolig": "Fairly calm", "fomo": "FOMO", "hevn": "Revenge", "redd": "Fear", "gradig": "Greed"}
 
 # (nøkkel, norsk tekst i Telegram, engelsk tekst i PDF)
 CHECKLIST = [
