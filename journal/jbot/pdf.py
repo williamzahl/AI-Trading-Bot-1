@@ -323,6 +323,15 @@ def build_pdf(t, photos: dict[str, list[bytes]] | None = None, author: str = "")
                 [_p("What I do differently", st["th"]), _p(t.differently or "-", st["body"])]]
         story.append(_table(rows, [cw * .28, cw * .72], st, header=False))
 
+    if t.thoughts:
+        sec += 1
+        story.append(PageBreak())
+        story.append(_Title(cur, "My thoughts"))
+        story += _section(sec, "THOUGHTS", "My thoughts", "What I wrote while journaling the trade.", st)
+        rows = [[_p(T.THOUGHT_ABOUT_EN.get(x.get("about", ""), x.get("about", "")), st["th"]), _p(x.get("text", ""), st["body"])]
+                for x in t.thoughts]
+        story.append(_table(rows, [cw * .22, cw * .78], st, header=False))
+
     if t.notes:
         sec += 1
         story.append(PageBreak())

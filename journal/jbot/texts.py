@@ -61,3 +61,10 @@ def split_point(line: str) -> tuple[str, str]:
             a, b = line.split(sep, 1)
             return a.strip(), b.strip()
     return line.strip(), ""
+
+
+# Hva en fri melding handler om, ut fra spørsmålet som står åpent (svaret på forrige knapp)
+THOUGHT_ABOUT = {"plan": "Generelt", "setup": "Fulgte planen", "emotion": "Setup", "grade": "Følelse",
+                 "checklist": "Utførelse", "full": "Sjekkliste", "broke": "Hva gikk galt"}
+THOUGHT_ABOUT_EN = {"Generelt": "General", "Fulgte planen": "Followed plan", "Setup": "Setup", "Følelse": "Emotion",
+                    "Utførelse": "Execution", "Sjekkliste": "Checklist", "Hva gikk galt": "What went wrong"}

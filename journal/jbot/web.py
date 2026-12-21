@@ -142,6 +142,39 @@ def equity_svg(trades: list) -> str:
             f'<path d="{path}" class="line"/>{dots}</svg>')
 
 
+def strategy_key(t) -> str:
+    if t.setup:
+        return T.label(T.SETUPS, t.setup)
+    if t.is_ea:
+        return f"EA {t.comment or t.magic}"
+    return "Uten setup"
+
+
+def strategy_table(trades: list) -> str:
+    """Strategiene mot hverandre: alle trades, også EA-er og de som ikke er journalført ennå."""
+    g = defaultdict(list)
+    for t in trades:
+        g[strategy_key(t)].append(t)
+    if not g:
+        return ""
+    rows = ""
+    for p, k, v in sorted(((sum(t.pnl or 0 for t in v), k, v) for k, v in g.items()), reverse=True):
+        st = stats(v)
+        planned = [t for t in v if t.followed_plan is not None]
+        plan = f"{sum(t.followed_plan for t in planned) / len(planned) * 100:.0f} %" if planned else "-"
+        pf = f"{st['pf']:.2f}" if st["pf"] else "-"
+        disc = [t.ai_review.get("disiplin") for t in v if t.ai_review and isinstance(t.ai_review.get("disiplin"), int)]
+        rows += (f"<tr><td>{esc(k)}</td><td>{st['n']}</td><td>{st['wr']:.0f} %</td>"
+                 f"<td class='{cls(p)}'>{money(p)}</td><td class='{cls(p)}'>{money(p / st['n'])}</td>"
+                 f"<td>{pf}</td><td>{plan}</td>"
+                 f"<td>{f'{sum(disc) / len(disc):.1f}' if disc else '-'}</td></tr>")
+    small = '<p class="muted small">Under 20 trades per strategi er for lite til å konkludere.</p>' \
+        if any(len(v) < 20 for v in g.values()) else ""
+    return ("<div class='card'><h3>Strategiene mine</h3><table><tr><th>Strategi</th><th>Trades</th><th>Vinn</th>"
+            "<th>P/L</th><th>Snitt</th><th>PF</th><th>Fulgte plan</th><th>AI-disiplin</th></tr>"
+            f"{rows}</table>{small}</div>")
+
+
 def group_table(trades: list, key: str, labels, title: str) -> str:
     g = defaultdict(list)
     for t in trades:
@@ -199,6 +232,7 @@ def dashboard(request: Request):
     body = f"""<div class="bar"></div><p class="label">01 · DASHBOARD</p><h1>Oversikt</h1>
 <div class="tiles">{tiles}</div>
 <div class="card"><h3>Utvikling (kumulativ P/L)</h3>{equity_svg(trades)}</div>
+{strategy_table(trades)}
 <div class="grid">{plan}{group_table(trades, 'setup', T.SETUPS, 'Per setup')}{group_table(trades, 'emotion', T.EMOTIONS, 'Per følelse')}</div>
 <div class="card"><h3>Siste trades</h3><table class="list">{head_row()}{recent or '<tr><td colspan=8 class=muted>Ingen trades ennå</td></tr>'}</table>
 <p><a href="/app/trades">Alle trades →</a></p></div>"""
@@ -278,7 +312,8 @@ def trade_page(request: Request, tid: int):
     if not t or t.jstate == "deleted":
         return page("Fant ikke", '<h1>Fant ikke traden</h1><p><a href="/app/trades">Tilbake</a></p>')
     opened, closed = store.oslo(t.opened_at), store.oslo(t.closed_at)
-    src = (f"EA (magic {t.magic})" if t.is_ea else "Manuell i MT5" if t.source == "mt5" else "Manuell (/trade)")
+    src = (f"EA (magic {t.magic})" if t.is_ea else "Manuell i MT5" if t.source == "mt5"
+           else "PDF-import" if t.source == "pdf" else "Manuell (/trade)")
     facts = [("Konto", t.account if t.source == "mt5" else "Manuell"), ("Kilde", src), ("Marked", t.symbol),
              ("Retning", t.side), ("Lot", num(t.lot, 2)), ("Entry", num(t.entry)), ("Exit", num(t.exit)),
              ("Stop", num(t.sl)), ("Target", num(t.tp)),
@@ -314,10 +349,14 @@ def trade_page(request: Request, tid: int):
         review = (f'<div class="card loss"><h3>Hva gikk galt</h3><table><tr><th>Hva gikk galt</th><td>{esc(t.wrong) or "-"}</td></tr>'
                   f'<tr><th>Brøt sjekkpunkt</th><td>{esc(broke)}</td></tr>'
                   f'<tr><th>Gjør annerledes</th><td>{esc(t.differently) or "-"}</td></tr></table></div>')
+    thoughts = "".join(f'<tr><th>{esc(x.get("about", ""))}</th><td>{esc(x.get("text", ""))}</td></tr>'
+                       for x in t.thoughts or [])
+    thoughts = f'<div class="card"><h3>Mine tanker</h3><table>{thoughts}</table></div>' if thoughts else ""
     notes = f'<div class="card"><h3>Notater</h3><p>{esc(t.notes).replace(chr(10), "<br>")}</p></div>' if t.notes else ""
     ai_html = ai_card(t, request.query_params.get("ai", ""))
-    pdf = f'<a class="btn" href="/app/pdf/{t.id}">Last ned PDF</a>' if t.pdf_name else \
-        '<span class="muted">PDF lages når journalen er ferdig i Telegram</span>'
+    pdf = (f'<a class="btn" href="/app/pdf/{t.id}">Last ned PDF</a>' if t.pdf_name else
+           '<span class="muted">PDF lages når journalen er ferdig</span>')
+    pdf += f' <a class="btn alt" href="/app/trade/{t.id}/case">📷 Bilder og tekst</a>'
     body = f"""<p><a href="/app/trades">← Alle trades</a></p><div class="bar"></div>
 <p class="label">TRADE #{t.id} · {esc(t.symbol)} · {closed.strftime('%d.%m.%Y') if closed else ''}</p>
 <h1>{esc(T.label(T.SETUPS, t.setup) if t.setup else t.symbol)} {esc((t.side or '').lower())}
@@ -325,7 +364,7 @@ def trade_page(request: Request, tid: int):
 <p>{state_badge(t)} {pdf}</p>
 <div class="grid"><div class="card"><h3>Handelsdata</h3><table>{facts_html}</table></div>
 <div class="card"><h3>Journal</h3><table>{jr_html}</table><h3>Sjekkliste</h3><ul class="check">{cl}</ul></div></div>
-{ai_html}{steps}{review}{notes}"""
+{ai_html}{thoughts}{steps}{review}{notes}"""
     return page(f"#{t.id}", body)
 
 
@@ -374,10 +413,185 @@ async def trade_ai(request: Request, tid: int):
     return RedirectResponse(f"/app/trade/{tid}?ai=started", status_code=303)
 
 
+# ---------------------------------------------------------------- trade-case fra PC
+
+SLOTS = 3
+
+
+def case_form(t) -> str:
+    steps = t.steps or {}
+    setups = "".join(f'<option value="{k}"{" selected" if k == t.setup else ""}>{esc(v)}</option>' for k, v in T.SETUPS)
+    blocks = ""
+    for i in range(1, 6):
+        s = steps.get(str(i)) or {}
+        caps = list(s.get("captions") or [])
+        have = ""
+        for n, ref in enumerate(s.get("photos") or []):
+            cap = caps[n] if n < len(caps) else ""
+            have += (f'<div class="slot"><img src="/app/img/{esc(ref)}"><div>'
+                     f'<input name="cap_{i}_{n}" value="{esc(cap)}" placeholder="Text under the image">'
+                     f'<label class="small muted"><input type="checkbox" name="del_{i}_{n}"> fjern bildet</label></div></div>')
+        new = "".join(f'<div class="slot"><input type="file" name="new_{i}_{k}" accept="image/*">'
+                      f'<input name="newcap_{i}_{k}" placeholder="Text under the image"></div>' for k in range(SLOTS))
+        text = "\n".join(x for x in s.get("texts") or [] if x)
+        blocks += (f'<div class="card"><p class="label">STEG {i} · {esc(T.STEPS[i][3])}</p><h3>{esc(T.STEPS[i][4])}</h3>'
+                   f'<p class="muted small">{esc(T.STEPS[i][5])}</p>{have}{new}'
+                   f'<p class="small muted">Én linje per punkt: <code>What I saw -&gt; What it means</code></p>'
+                   f'<textarea name="text_{i}" rows="4">{esc(text)}</textarea></div>')
+    return f"""<form method="post" enctype="multipart/form-data">
+<div class="card"><h3>Trade</h3>
+<p><label>Tittel<br><input name="title" value="{esc(t.title)}" placeholder="VAH rejection short" size="40"></label>
+<label>Setup<br><select name="setup"><option value="">-</option>{setups}</select></label></p>
+<p><label>Notater / oppsummering<br><textarea name="notes" rows="4">{esc(t.notes)}</textarea></label></p></div>
+{blocks}
+<div class="card"><label><input type="checkbox" name="finish" checked> Ferdig: lag PDF og AI-vurdering nå (sendes også i Telegram)</label>
+<p><button>Lagre</button></p></div></form>"""
+
+
+@router.get("/app/trade/{tid}/case", response_class=HTMLResponse)
+def case_page(request: Request, tid: int):
+    if not logged_in(request):
+        return _login_redirect(request)
+    t = store.get(tid)
+    if not t or t.jstate == "deleted":
+        return page("Fant ikke", '<h1>Fant ikke traden</h1>')
+    head = (f'<p><a href="/app/trade/{t.id}">← Tilbake til traden</a></p><div class="bar"></div>'
+            f'<p class="label">TRADE #{t.id} · {esc(t.symbol)} {esc(t.side)} {money(t.pnl, t.currency)}</p>'
+            f'<h1>Bilder og tekst</h1><p class="muted">Last opp ATAS-skjermbildene fra PC-en, med tekst under hvert bilde. '
+            f'Skriv gjerne på engelsk, slik PDF-en er.</p>')
+    return page(f"#{t.id} case", head + case_form(t))
+
+
+@router.post("/app/trade/{tid}/case")
+async def case_save(request: Request, tid: int):
+    if not logged_in(request):
+        return _login_redirect(request)
+    t = store.get(tid)
+    if not t or t.jstate == "deleted":
+        return RedirectResponse("/app/trades", status_code=303)
+    form = await request.form()
+    steps = {k: dict(v) for k, v in (t.steps or {}).items()}
+    for i in range(1, 6):
+        s = steps.get(str(i)) or {}
+        photos, caps = [], []
+        old_caps = list(s.get("captions") or [])
+        for n, ref in enumerate(s.get("photos") or []):
+            if form.get(f"del_{i}_{n}"):
+                continue
+            photos.append(ref)
+            caps.append(str(form.get(f"cap_{i}_{n}", old_caps[n] if n < len(old_caps) else ""))[:500])
+        for k in range(SLOTS):
+            up = form.get(f"new_{i}_{k}")
+            raw = await up.read() if up is not None and hasattr(up, "read") else b""
+            if not raw:
+                continue
+            try:
+                photos.append(store.add_image(t.id, raw))
+            except Exception:
+                continue
+            caps.append(str(form.get(f"newcap_{i}_{k}", ""))[:500])
+        text = str(form.get(f"text_{i}", "")).strip()
+        if photos or text or s:
+            s.update(photos=photos, captions=caps, texts=[text] if text else [])
+            s.setdefault("voices", 0)
+            steps[str(i)] = s
+    setup = str(form.get("setup", "")).strip()
+    store.save(t.id, steps=steps, title=str(form.get("title", "")).strip()[:120],
+               notes=str(form.get("notes", "")).strip(), last_activity_at=store.now_utc(),
+               **({"setup": setup} if setup else {}))
+    if form.get("finish"):
+        bot.spawn(bot.finish(t.id))
+        return RedirectResponse(f"/app/trade/{t.id}?ai=started", status_code=303)
+    return RedirectResponse(f"/app/trade/{t.id}", status_code=303)
+
+
+@router.get("/app/new", response_class=HTMLResponse)
+def new_page(request: Request, error: str = ""):
+    if not logged_in(request):
+        return _login_redirect(request)
+    err = '<p class="err">Sjekk feltene: entry, exit og P/L må være tall.</p>' if error else ""
+    body = f"""<div class="bar"></div><h1>Ny trade (ATAS / MNQ / MES)</h1>{err}
+<form method="post" class="card"><div class="filters">
+<input name="symbol" placeholder="MNQ" required><select name="side"><option>short</option><option>long</option></select>
+<input name="entry" placeholder="Entry" required><input name="exit" placeholder="Exit" required>
+<input name="pnl" placeholder="P/L $" required><input name="sl" placeholder="Stop"><input name="tp" placeholder="Target">
+<input name="lot" placeholder="Kontrakter"><input type="datetime-local" name="closed"></div>
+<p class="muted small">Tid er norsk tid. Tom = nå. Neste side: bilder og tekst.</p><button>Lagre og legg til bilder</button></form>"""
+    return page("Ny trade", body)
+
+
+@router.post("/app/new")
+async def new_save(request: Request):
+    if not logged_in(request):
+        return _login_redirect(request)
+    f = dict(parse_qsl((await request.body()).decode()))
+    args = [f.get("symbol", ""), f.get("side", ""), f.get("entry", ""), f.get("exit", ""), f.get("pnl", "")]
+    args += [f"{k}={f[k]}" for k in ("sl", "tp", "lot") if f.get(k)]
+    try:
+        d = store.parse_manual(args)
+    except ValueError:
+        return RedirectResponse("/app/new?error=1", status_code=303)
+    if f.get("closed"):
+        from datetime import datetime
+        try:
+            d["closed_at"] = datetime.fromisoformat(f["closed"]).replace(tzinfo=store.OSLO).astimezone(store.timezone.utc)
+        except ValueError:
+            pass
+    t = store.add_manual(d)
+    return RedirectResponse(f"/app/trade/{t.id}/case", status_code=303)
+
+
+@router.get("/app/import", response_class=HTMLResponse)
+def import_page(request: Request, started: int = 0):
+    if not logged_in(request):
+        return _login_redirect(request)
+    from jbot import ai
+    note = (f'<p class="badge warn">{started} PDF-er leses nå av Claude (ca. 1 min hver). '
+            f'Du får en melding i Telegram for hver, og de dukker opp under Trades.</p>') if started else ""
+    off = "" if ai.enabled() else '<p class="err">Krever ANTHROPIC_API_KEY i Render.</p>'
+    body = f"""<div class="bar"></div><h1>Last opp trade-case-PDF-er</h1>{note}{off}
+<p class="muted">Claude leser marked, retning, entry, exit, P/L, setup og stegene, kobler PDF-en til MT5-traden hvis den finnes
+(samme retning, lukket innen 30 min), og legger den inn i statistikken med AI-vurdering. Samme PDF to ganger blir ignorert.</p>
+<form method="post" enctype="multipart/form-data" class="card"><input type="file" name="files" accept="application/pdf" multiple>
+<p><button>Last opp</button></p></form>
+<p class="muted small">Automatisk fra PC-en: se journal/pc/OPPSETT-SYNC.md (skriptet laster opp nye PDF-er i Trading Journal-mappen).</p>"""
+    return page("Last opp PDF", body)
+
+
+@router.post("/app/import")
+async def import_save(request: Request):
+    if not logged_in(request):
+        return _login_redirect(request)
+    from jbot import importer
+    form = await request.form()
+    n = 0
+    for up in form.getlist("files"):
+        if not hasattr(up, "read"):
+            continue
+        data = await up.read()
+        if data[:4] != b"%PDF":
+            continue
+
+        async def job(data=data, name=getattr(up, "filename", "") or ""):
+            tid, status = await importer.import_pdf(data, name)
+            if status in ("matched", "created"):
+                await bot.notify_import(tid, status)
+            elif status != "duplicate":
+                await bot.send(f"⚠️ Klarte ikke å lese {bot.esc(name)} ({status}).", silent=True)
+        bot.spawn(job())
+        n += 1
+    return RedirectResponse(f"/app/import?started={n}", status_code=303)
+
+
 @router.get("/app/img/{file_id}")
 async def image(request: Request, file_id: str):
     if not logged_in(request):
         return Response(status_code=401)
+    if file_id.startswith("db:"):
+        got = store.image_bytes(file_id)
+        if not got:
+            return Response(status_code=404)
+        return Response(got[0], media_type=got[1], headers={"Cache-Control": "private, max-age=604800"})
     data = _img_cache.get(file_id)
     if data is None:
         data = await bot.download(file_id)
@@ -426,13 +640,15 @@ th{color:#8a919b;font-weight:600;font-size:12px}table.list tr:hover td{backgroun
 .filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
 select,input,button{background:#1b2027;color:#e8eaed;border:1px solid #2f3742;border-radius:6px;padding:7px 10px;font:inherit}
 button,.btn{background:#F5A623;color:#111;border:0;font-weight:700;cursor:pointer;padding:7px 14px;border-radius:6px}
-.btn:hover{text-decoration:none;opacity:.9}
+.btn.alt{background:#8b7cf6;color:#fff}.btn:hover{text-decoration:none;opacity:.9}
 figure{margin:0 0 12px}figure img{max-width:100%;border-radius:6px;border:1px solid #2a313b}figcaption{color:#8a919b;font-size:12px;margin-top:4px}
 ul.check{list-style:none;padding:0;margin:0}ul.check li{padding:3px 0}ul.check .yes{color:#3ecf8e}ul.check .no{color:#8a919b}
 svg.eq{width:100%;height:auto}svg .line{fill:none;stroke:#F5A623;stroke-width:2}svg .zero{stroke:#2f3742;stroke-dasharray:4 4}
 svg circle.pos{fill:#3ecf8e}svg circle.neg{fill:#ff6b6b}svg circle{fill:#8a919b}svg .axis{fill:#8a919b;font-size:11px}
 .card.ai{border-top-color:#8b7cf6}.card.ai ul{margin:0;padding-left:18px}form.inline{display:inline;margin-top:8px}
 button.alt{background:#8b7cf6;color:#fff}
+.slot{display:flex;gap:10px;align-items:center;margin:6px 0}.slot img{max-height:90px;border-radius:4px}.slot input{flex:1}
+textarea{width:100%;background:#111418;color:#e8eaed;border:1px solid #2f3742;border-radius:6px;padding:8px;font:inherit}
 .login{max-width:340px;margin:12vh auto}.login form{display:flex;flex-direction:column;gap:10px}.err{color:#ff6b6b}
 @media(max-width:640px){main{padding:16px}nav{padding:10px 16px;gap:12px}table.list td:nth-child(5),table.list th:nth-child(5){display:none}}
 """
@@ -440,7 +656,7 @@ button.alt{background:#8b7cf6;color:#fff}
 
 def page(title: str, body: str, nav: bool = True) -> HTMLResponse:
     menu = ('<nav><b>WZ TRADE JOURNAL</b><a href="/app">Dashboard</a><a href="/app/trades">Trades</a>'
-            '<a href="/app/trades?journal=missing">Mangler journal</a><span class="sp"></span>'
+            '<a href="/app/trades?journal=missing">Mangler journal</a><a href="/app/new">+ Ny trade</a><a href="/app/import">Last opp PDF</a><span class="sp"></span>'
             '<a href="/logout">Logg ut</a></nav>') if nav else ""
     return HTMLResponse(f"""<!DOCTYPE html><html lang="no"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">

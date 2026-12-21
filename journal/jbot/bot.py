@@ -30,7 +30,8 @@ ACTIVE_KEY = "journal_active_trade"
 
 HELP = ("📒 <b>Trade-journal</b>\n\n"
         "Når en trade lukkes i MT5 får du en melding med en gang. Trykk <b>📝 Journal nå</b> og svar med knappene.\n"
-        "Tapere kan ikke hoppes over: jeg maser til de er journalført.\n\n"
+        "Tapere kan ikke hoppes over: jeg maser til de er journalført.\n"
+        "Du kan skrive egne tanker når som helst mellom knappene, f.eks. etter «rolig». De lagres med traden.\n\n"
         "/journal – dagens trades og status\n"
         "/mangler – alle trades uten journal\n"
         "/trade SYMBOL long|short ENTRY EXIT P/L – manuell trade (ATAS, MNQ, MES …), f.eks.\n"
@@ -103,6 +104,14 @@ async def download(file_id: str) -> bytes | None:
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.get(FILE_API.format(token=token(), path=path))
     return r.content if r.status_code == 200 else None
+
+
+async def image(ref: str) -> bytes | None:
+    """Bilde fra databasen (lastet opp på nettsiden) eller fra Telegram."""
+    if ref.startswith("db:"):
+        got = store.image_bytes(ref)
+        return got[0] if got else None
+    return await download(ref)
 
 
 async def setup_webhook() -> None:
@@ -301,7 +310,7 @@ async def _photos(t, per_step: int) -> dict[str, list[bytes]]:
     photos: dict[str, list[bytes]] = {}
     for k, s in (t.steps or {}).items():
         for fid in s.get("photos", [])[:per_step]:
-            b = await download(fid)
+            b = await image(fid)
             if b:
                 photos.setdefault(k, []).append(b)
     return photos
@@ -318,7 +327,7 @@ async def _store_pdf(tid: int, photos: dict[str, list[bytes]]):
         return None
     name = P.file_name(t)
     month = store.oslo(t.closed_at).strftime("%Y-%m") if t.closed_at else store.now_utc().strftime("%Y-%m")
-    store.save(tid, pdf=data, pdf_name=name, pdf_month=month)
+    store.save(tid, pdf=data, pdf_name=name, pdf_month=month, pdf_sha=hashlib.sha256(data).hexdigest())
     return name, data, month
 
 
@@ -378,6 +387,19 @@ async def send_pdf(tid: int, name: str, data: bytes, caption: str = "") -> None:
 
 
 # ---------------------------------------------------------------- hendelser
+
+async def notify_import(tid: int, status: str) -> None:
+    """Kort melding når en PDF fra PC-en er lagt inn."""
+    from jbot import ai
+    t = store.get(tid)
+    if not t:
+        return
+    how = "koblet til MT5-traden" if status == "matched" else "lagt inn som ny trade"
+    text = f"📥 <b>PDF importert</b> ({esc(t.pdf_name)}), {how}\n" + trade_card(t)
+    if t.ai_review:
+        text += "\n\n" + ai.short_text(t.ai_review)
+    await send(text[:4000], silent=True)
+
 
 async def notify_closed(tid: int) -> None:
     """Kalles når en trade akkurat er lukket."""
@@ -517,6 +539,14 @@ async def on_content(msg: dict) -> None:
         store.save(t.id, notes=notes, steps=steps, voices=t.voices + (1 if voice else 0), last_activity_at=now)
         await send("✓ Lagt til. Mer, eller trykk Ferdig.",
                    [[{"text": "✅ Ferdig, lag PDF", "callback_data": f"j:{t.id}:finish"}]], silent=True)
+    elif text or voice:
+        # Fri tanke mellom knappene, f.eks. etter «rolig»: lagres og knyttes til forrige svar.
+        about = T.THOUGHT_ABOUT.get(stg, "Generelt")
+        th = list(t.thoughts or []) + [{"about": about, "text": text or "(talemelding)",
+                                         "at": now.isoformat(timespec="seconds")}]
+        store.save(t.id, thoughts=th, voices=t.voices + (1 if voice else 0), last_activity_at=now)
+        await send(f"✓ Notert ({about.lower()}). Skriv mer, eller svar med knappene under.", silent=True)
+        await ask(store.get(t.id))
     else:
         await send("Svar med knappene over 👆")
         await ask(t)
