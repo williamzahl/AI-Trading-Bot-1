@@ -52,6 +52,14 @@ async def run(tid: int, text: str = "", new_images: list[tuple[bytes, str]] | No
     t = store.get(tid)
     if not t:
         return False
+    if not ai.enabled():  # uten AI: lagre det som er sendt og lag PDF som vanlig
+        if text.strip():
+            th = list(t.thoughts or []) + [{"about": IDEA_ABOUT, "text": text.strip(),
+                                            "at": store.now_utc().isoformat(timespec="seconds")}]
+            store.save(tid, thoughts=th)
+        if finish:
+            await bot.finish(tid)
+        return False
     refs, hints, raws = [], [], []
     for k in sorted((t.steps or {}), key=lambda x: int(x) if str(x).isdigit() else 99):
         s = (t.steps or {})[k]
