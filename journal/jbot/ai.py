@@ -14,6 +14,7 @@ from jbot import texts as T
 log = logging.getLogger("journal")
 
 DEFAULT_MODEL = "claude-opus-5-5"
+last_error = ""  # siste feil fra Claude, vises i svaret til sync-skriptet
 MAX_IMAGES = 10
 
 SYSTEM = """Du er en streng, rettferdig trading-coach som går gjennom én trade i William sin journal.
@@ -51,6 +52,13 @@ SCHEMA = {
 }
 
 PLAN_LABEL = {"ja": "Ja", "delvis": "Delvis", "nei": "Nei", "uklart": "Uklart"}
+
+
+def _err(e) -> None:
+    """Husk en kort, sikker feiltekst (ingen nøkler) så den kan vises til brukeren."""
+    global last_error
+    msg = getattr(e, "message", None) or str(e)
+    last_error = f"{type(e).__name__}: {msg}"[:300] if not isinstance(e, str) else e[:300]
 
 
 def api_key() -> str:
@@ -170,8 +178,9 @@ async def review(t, photos: dict[str, list[bytes]] | None = None, use_model: str
             fallbacks="default",
         ) as stream:
             msg = await stream.get_final_message()
-    except Exception:
+    except Exception as e:
         log.exception("AI-vurdering feilet for #%s", t.id)
+        _err(e)
         return None
     if msg.stop_reason == "refusal":
         log.warning("AI-vurdering avslått for #%s", t.id)
@@ -209,8 +218,9 @@ Bruk bare det som står i PDF-en. Tall du ikke finner settes til null. Tid oppgi
 4=heatmap, 5=entry/risiko/target. Hver tekstlinje skrives som «What I saw -> What it means» på språket i PDF-en.
 """
 
-_NUM = {"type": ["number", "null"]}
-_STR = {"type": ["string", "null"]}
+_NUM = {"anyOf": [{"type": "number"}, {"type": "null"}]}
+_STR = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+_BOOL = {"anyOf": [{"type": "boolean"}, {"type": "null"}]}
 TRADE_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["symbol", "side", "entry", "exit", "stop", "target", "pnl", "currency", "opened_at", "closed_at",
@@ -220,13 +230,13 @@ TRADE_SCHEMA = {
         "entry": _NUM, "exit": _NUM, "stop": _NUM, "target": _NUM, "pnl": _NUM, "currency": _STR,
         "opened_at": _STR, "closed_at": _STR,
         "setup": {"type": "string", "enum": [k for k, _ in T.SETUPS]},
-        "title": {"type": "string"}, "followed_plan": {"type": ["boolean", "null"]}, "notes": {"type": "string"},
+        "title": {"type": "string"}, "followed_plan": _BOOL, "notes": {"type": "string"},
         "steps": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["step", "lines"],
             "properties": {"step": {"type": "integer"}, "lines": {"type": "array", "items": {"type": "string"}}}}},
         "checklist": {"type": "object", "additionalProperties": False,
                       "required": [k for k, _, _ in T.CHECKLIST],
-                      "properties": {k: {"type": ["boolean", "null"]} for k, _, _ in T.CHECKLIST}},
+                      "properties": {k: _BOOL for k, _, _ in T.CHECKLIST}},
     },
 }
 IMPORT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["trade", "review"],
@@ -253,15 +263,18 @@ async def read_pdf(data: bytes) -> dict | None:
             fallbacks="default",
         ) as stream:
             msg = await stream.get_final_message()
-    except Exception:
+    except Exception as e:
         log.exception("PDF-import feilet")
+        _err(e)
         return None
     if msg.stop_reason == "refusal":
+        _err("Claude avslo forespørselen (refusal)")
         return None
     raw = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
     try:
         d = json.loads(raw)
     except ValueError:
+        _err(f"ugyldig JSON (stop_reason={msg.stop_reason})")
         return None
     d["review"]["_model"] = getattr(msg, "model", None) or model()
     return d

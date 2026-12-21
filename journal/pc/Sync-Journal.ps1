@@ -33,6 +33,7 @@ Get-ChildItem -Path $Folder -Filter *.pdf -File -Recurse | Sort-Object LastWrite
     } catch {
         $code = $_.Exception.Response.StatusCode.value__
         if ($code -eq 400) { Add-Content -Path $state -Value $hash; $done[$hash] = $true }  # ikke en PDF: hopp over for godt
-        Log ("FEIL {0}  HTTP {1}  {2}" -f $file.Name, $code, $_.Exception.Message)
+        $detail = if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
+        Log ("FEIL {0}  HTTP {1}  {2}" -f $file.Name, $code, $detail)
     }
 }
