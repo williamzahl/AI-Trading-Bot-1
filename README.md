@@ -58,6 +58,12 @@ Dagsrapport sendes kl. `DAILY_SUMMARY_TIME` (norsk tid, standard 23:00), bare ma
 
 I helga (fredag 17:00 til søndag 18:00 NY-tid) kommer ingen EA/MT5-varsler (OFFLINE, MT5 lukket, Algo av, megler borte, «Startet på nytt»), med mindre det har vart i over `WEEKEND_ALERT_SECONDS` (standard 1 døgn). Er noe fortsatt galt når markedet åpner, kommer varselet da.
 
+## Trade-journal (egen Telegram-bot)
+Ber deg journale hver trade med en gang den lukkes, også de dårlige, og lager en PDF i «WZ Trade Case»-stil.
+`mt5/Trade_Journal.mq5` på hver konto sender alle deals til `/journal/mt5`; manuelle trades (ATAS) med `/trade`.
+Kode i `app/journal/`, egne tabeller `jr_*`. Oppsett: [mt5/TRADE_JOURNAL_OPPSETT.md](mt5/TRADE_JOURNAL_OPPSETT.md).
+Miljøvariabler: `JOURNAL_TELEGRAM_BOT_TOKEN`, `JOURNAL_KEY`, `JOURNAL_AUTHOR`.
+
 ## Miljøvariabler i Render
 | Variabel | |
 |---|---|

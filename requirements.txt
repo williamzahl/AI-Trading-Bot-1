@@ -7,3 +7,5 @@ tzdata==2024.2
 PyYAML==6.0.2
 defusedxml==0.7.1
 anthropic==2.16.0
+reportlab==4.4.10
+pillow==11.3.0
