@@ -15,8 +15,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (BaseDocTemplate, Flowable, Frame, Image, NextPageTemplate,
                                 PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle)
 
-from app.journal import texts as T
-from app.journal.store import oslo
+from jbot import texts as T
+from jbot.store import oslo
 
 W, H = A4
 BG = colors.HexColor("#111418")

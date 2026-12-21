@@ -7,10 +7,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from PIL import Image
 
-from app.db import init_db, set_setting
-from app.journal import bot, loop, reports, store
-from app.journal.models import JournalTrade
-from app.models import Setting
+from jbot.db import init_db, set_setting
+from jbot import bot, loop, reports, store
+from jbot.models import JournalTrade
+from jbot.db import Setting
 
 CHAT = "99"
 
@@ -18,7 +18,7 @@ CHAT = "99"
 @pytest.fixture(autouse=True)
 def journal_env(monkeypatch):
     init_db()
-    from app.db import SessionLocal
+    from jbot.db import SessionLocal
     with SessionLocal() as s:
         s.query(JournalTrade).delete()
         s.query(Setting).filter(Setting.key.like("jr_%")).delete(synchronize_session=False)
@@ -226,7 +226,7 @@ def test_weekly_report(journal_env):
 
 def test_http_endpoint_and_export(journal_env):
     from fastapi.testclient import TestClient
-    from app import main
+    from jbot import main
     with TestClient(main.app) as c:
         r = c.post("/journal/mt5", content="account=1&position=5&deal=51&entry=in&type=buy&volume=1&price=10")
         assert r.status_code == 401

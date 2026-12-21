@@ -2,8 +2,8 @@
 from collections import defaultdict
 from datetime import timedelta
 
-from app.journal import store, texts as T
-from app.journal.bot import esc, money
+from jbot import store, texts as T
+from jbot.bot import esc, money
 
 
 def _line(t) -> str:

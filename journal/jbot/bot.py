@@ -17,14 +17,14 @@ from datetime import timedelta
 
 import httpx
 
-from app import config
-from app.db import get_setting, set_setting
-from app.journal import store, texts as T
+from jbot import config
+from jbot.db import get_setting, set_setting
+from jbot import store, texts as T
 
-log = logging.getLogger("smt-bot")
+log = logging.getLogger("journal")
 API = "https://api.telegram.org/bot{token}/{method}"
 FILE_API = "https://api.telegram.org/file/bot{token}/{path}"
-WEBHOOK_PATH = "/telegram/journal/webhook"
+WEBHOOK_PATH = "/telegram/webhook"
 OWNER_KEY = "journal_owner_chat_id"
 ACTIVE_KEY = "journal_active_trade"
 
@@ -53,7 +53,7 @@ def enabled() -> bool:
 
 
 def webhook_secret() -> str:
-    return hashlib.sha256(("journal:" + config.WEBHOOK_SECRET + token()).encode()).hexdigest()
+    return hashlib.sha256(("journal:" + os.getenv("JOURNAL_KEY", "") + token()).encode()).hexdigest()
 
 
 def owner_chat_id() -> str | None:
@@ -285,7 +285,7 @@ async def start_flow(tid: int) -> None:
 
 
 async def finish(tid: int) -> None:
-    from app.journal import pdf as P
+    from jbot import pdf as P
     t = store.save(tid, jstate="done", stage="", done_at=store.now_utc())
     if get_setting(ACTIVE_KEY) == str(tid):
         set_setting(ACTIVE_KEY, "")
@@ -485,7 +485,7 @@ async def handle_update(update: dict) -> None:
         return
     if not owner or owner != chat_id:
         return
-    from app.journal import reports as R
+    from jbot import reports as R
     if not cmd:
         await on_content(msg)
     elif cmd == "/journal":

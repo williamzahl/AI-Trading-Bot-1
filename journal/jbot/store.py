@@ -5,10 +5,10 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 
-from app.db import SessionLocal
-from app.journal.models import JournalTrade
+from jbot.db import SessionLocal
+from jbot.models import JournalTrade
 
-log = logging.getLogger("smt-bot")
+log = logging.getLogger("journal")
 OSLO = ZoneInfo("Europe/Oslo")
 OPEN_STATES = ("pending", "active")
 

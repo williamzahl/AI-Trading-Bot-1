@@ -13,8 +13,6 @@ from app import config, ea_bridge, nyodmon, registry, telegram_bot
 from app.db import engine, init_db
 from app.intel import newsbot, service as intel
 from app.intel.web import router as intel_router
-from app.journal import bot as journal_bot, loop as journal_loop
-from app.journal.web import router as journal_router
 from app.signals import latest_signals, parse_text, save_signal
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -43,17 +41,11 @@ async def lifespan(_: FastAPI):
         await newsbot.setup_webhook()
     except Exception:
         log.exception("Kunne ikke sette opp nyhetsboten")
-    try:
-        await journal_bot.setup_webhook()
-    except Exception:
-        log.exception("Kunne ikke sette opp journalboten")
-    journal_task = asyncio.create_task(journal_loop.journal_loop())
     summary = asyncio.create_task(telegram_bot.daily_summary_loop())
     watchdog = asyncio.create_task(ea_bridge.ea_watchdog_loop())
     intel_task = asyncio.create_task(intel.intel_loop())
     nyod_task = asyncio.create_task(nyodmon.monitor_loop())
     yield
-    journal_task.cancel()
     nyod_task.cancel()
     summary.cancel()
     watchdog.cancel()
@@ -62,7 +54,6 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="SMT Bot", lifespan=lifespan)
 app.include_router(intel_router)
-app.include_router(journal_router)
 
 
 def client_ip(request: Request) -> str | None:

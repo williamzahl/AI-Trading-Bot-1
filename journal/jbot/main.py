@@ -1,4 +1,5 @@
-"""HTTP-endepunkter for trade-journalen."""
+"""WZ Trade Journal: egen Render-tjeneste. Krasjer den, påvirker det ikke SMT-boten eller EA-ene."""
+import asyncio
 import io
 import logging
 import os
@@ -6,13 +7,46 @@ import secrets
 import zipfile
 from urllib.parse import parse_qsl
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Request
+from contextlib import asynccontextmanager
+
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 
-from app.journal import bot, store
+from sqlalchemy import text
 
-log = logging.getLogger("smt-bot")
-router = APIRouter()
+from jbot import bot, loop, store
+from jbot.db import engine, init_db
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("journal")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    try:
+        await bot.setup_webhook()
+    except Exception:  # Telegram-feil skal ikke stoppe mottaket fra MT5
+        log.exception("Kunne ikke sette opp journalboten")
+    task = asyncio.create_task(loop.journal_loop())
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="WZ Trade Journal", lifespan=lifespan)
+router = app
+
+
+@app.get("/")
+def root():
+    return {"service": "wz-journal", "status": "ok"}
+
+
+@app.get("/health")
+def health():
+    with engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
+    return {"status": "ok"}
 
 
 def journal_key() -> str:

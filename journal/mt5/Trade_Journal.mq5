@@ -1,19 +1,19 @@
 //+------------------------------------------------------------------+
 //| Trade_Journal.mq5                                                |
-//| Sender hver trade på kontoen (EA og manuelle) til journalboten   |
-//| på Render, så Telegram kan be deg journale den med en gang den   |
+//| Sender hver trade på kontoen (EA og manuelle) til journal-       |
+//| tjenesten (egen Render-tjeneste, ikke SMT-boten), så Telegram kan be deg journale den med en gang den   |
 //| lukkes. Handler ALDRI selv. Trygt å kjøre ved siden av andre EA-er|
 //|                                                                  |
 //| Oppsett i MT5: Tools > Options > Expert Advisors                 |
 //|   - huk av "Allow WebRequest for listed URL"                     |
-//|   - legg til https://smt-webhook-4dgq.onrender.com               |
+//|   - legg til adressen til wz-journal-tjenesten på Render         |
 //| Dra EA-en på ETT chart per konto (hvilket symbol som helst).     |
 //+------------------------------------------------------------------+
 #property copyright "WZ Trade Journal"
 #property version   "1.00"
 #property strict
 
-input string InpBaseUrl       = "https://smt-webhook-4dgq.onrender.com"; // Render-adresse
+input string InpBaseUrl       = "";   // Adressen til wz-journal på Render, f.eks. https://wz-journal-xxxx.onrender.com
 input string InpKey           = "";   // JOURNAL_KEY fra Render
 input int    InpCatchUpHours  = 24;   // Ved oppstart: send trades lukket de siste N timene (0 = av)
 
@@ -50,7 +50,10 @@ long ServerOffset()
 //+------------------------------------------------------------------+
 bool Post(const string body)
   {
-   string url = InpBaseUrl + "/journal/mt5?key=" + UrlEncode(InpKey);
+   string base = InpBaseUrl;
+   while(StringLen(base) > 0 && StringSubstr(base, StringLen(base) - 1) == "/")
+      base = StringSubstr(base, 0, StringLen(base) - 1);
+   string url = base + "/journal/mt5?key=" + UrlEncode(InpKey);
    char data[], result[];
    StringToCharArray(body, data, 0, WHOLE_ARRAY, CP_UTF8);
    ArrayResize(data, ArraySize(data) - 1);   // uten avsluttende 0
@@ -229,9 +232,9 @@ void Flush()
 //+------------------------------------------------------------------+
 int OnInit()
   {
-   if(InpKey == "")
+   if(InpKey == "" || InpBaseUrl == "")
      {
-      Alert("Trade_Journal: sett InpKey = JOURNAL_KEY fra Render");
+      Alert("Trade_Journal: sett InpBaseUrl (wz-journal-adressen) og InpKey (JOURNAL_KEY) fra Render");
       return(INIT_PARAMETERS_INCORRECT);
      }
    if(InpCatchUpHours > 0)

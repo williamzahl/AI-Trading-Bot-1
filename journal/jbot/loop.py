@@ -2,11 +2,11 @@
 import asyncio
 import logging
 
-from app.db import cas_setting, get_setting
-from app.guards import weekend
-from app.journal import bot, reports, store
+from jbot.db import cas_setting, get_setting
+from jbot.config import weekend
+from jbot import bot, reports, store
 
-log = logging.getLogger("smt-bot")
+log = logging.getLogger("journal")
 EVENING = (22, 0)       # norsk tid: liste over trades uten journal (man-fre)
 WEEKLY = (6, 18, 0)     # søndag 18:00 norsk tid: ukesrapport
 

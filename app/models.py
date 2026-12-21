@@ -221,5 +221,3 @@ class AccountRun(Base):
     min_equity: Mapped[float | None] = mapped_column(Float)
     worst_day_loss: Mapped[float | None] = mapped_column(Float)   # USD, positivt tall (equity mot dagsstart)
     target_hit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-from app.journal.models import JournalTrade  # noqa: E402,F401  (trade-journalen, egne jr_-tabeller)
