@@ -104,4 +104,4 @@ Sendes i Telegram når journalen er ferdig, og lagres i databasen i én mappe pe
 - Ingen påminnelser, 22:00-liste, søndagsrapport, importmeldinger eller feilmeldinger. Feil vises på nettsiden.
   Påminnelsene kan slås på igjen med `JOURNAL_REMINDERS=1`.
 - Nettsiden: «📷 Bilder og tekst» på en trade har **⚡ Automatisk**: velg alle bildene, skriv idéen, AI lager casen.
-- Ved første oppstart etter denne versjonen skjules alle trades fra før 21.12.2026 (myk sletting).
+- Ved første oppstart etter denne versjonen skjules alle trades lagt inn før 26.12.2026 kl. 06:47 (myk sletting, importerte PDF-er beholdes).

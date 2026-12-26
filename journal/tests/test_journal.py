@@ -670,6 +670,8 @@ def test_reset_by_created_hides_everything_already_in(journal_env):
 def test_reset_keeps_imported_pdfs(journal_env):
     a, _ = close_trade(-30, pos="701")
     b, _ = close_trade(+30, pos="702")
-    store.save(b.id, pdf_sha="x", pdf_name="case.pdf", ai_review={"disiplin": 5}, jstate="deleted")
+    store.save(b.id, pdf_sha="x", pdf_name="case.pdf", ai_review={"disiplin": 5}, jstate="done")
+    store.save(a.id, jstate="done")
     assert store.reset_before(store.now_utc() + timedelta(minutes=1), created=True, keep_pdf=True) == 1
     assert store.get(a.id).jstate == "deleted" and store.get(b.id).jstate == "done"
+    assert store.get(a.id).stage == "var:done"  # så nullstillingen kan angres

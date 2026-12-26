@@ -25,9 +25,9 @@ log = logging.getLogger("journal")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
-RESET_KEY = "jr_reset_2026_12_21c"
-# William 21.12 05:42: «reset, kun nye trades» -> alt som ligger i journalen nå skjules
-RESET_FROM = datetime(2026, 12, 21, 5, 50, tzinfo=store.OSLO)
+RESET_KEY = "jr_reset_2026_12_26"
+# William 26.12 06:46: «reset trade journal» (en uke pause, ny plan) -> alt som ble lagt inn før dette skjules
+RESET_FROM = datetime(2026, 12, 26, 6, 47, tzinfo=store.OSLO)
 
 
 @asynccontextmanager
