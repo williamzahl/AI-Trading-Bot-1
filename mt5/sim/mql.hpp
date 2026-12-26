@@ -19,7 +19,7 @@ struct Pos{ulong t;int type;double v,o,sl,tp;datetime tm;double sw;long mg;};
 struct Deal{ulong t;datetime tm;int type,entry;double v,p,sw;ulong id;long mg;};
 static std::vector<Pos> P; static std::vector<Deal> H; static std::map<std::string,double> GVs;
 static double bid_,ask_,bal=50000,lotMin=0.01,lotStep=0.01,marginRate=0.5,pReject=0; static datetime now_; static ulong tk=1; static Pos*sel=nullptr;
-static bool tester=true,verbose=false; static size_t hFrom=0; static std::mt19937 rng(1); static long nOrders=0,nRej=0;
+static double comm_=0; static bool tester=true,verbose=false; static size_t hFrom=0; static std::mt19937 rng(1); static long nOrders=0,nRej=0;
 static string _Symbol="SIM"; static const double _Point=0.01; static const int _Digits=2;
 inline double pl(const Pos&p){return p.type==0?(bid_-p.o)*p.v:(p.o-ask_)*p.v;}
 inline double SymbolInfoDouble(const string&,int k){return k==SYMBOL_BID?bid_:k==SYMBOL_ASK?ask_:k==SYMBOL_TRADE_TICK_SIZE?0.01:k==SYMBOL_VOLUME_MIN?lotMin:k==SYMBOL_VOLUME_MAX?1e6:lotStep;}
@@ -33,7 +33,7 @@ inline long MQLInfoInteger(int k){return k==MQL_TESTER?tester:1;} inline long Te
 inline int PositionsTotal(){return P.size();} inline ulong PositionGetTicket(int i){if(i<0||i>=(int)P.size())return 0;sel=&P[i];return sel->t;}
 inline string PositionGetString(int){return _Symbol;} inline long PositionGetInteger(int k){return k==POSITION_MAGIC?sel->mg:k==POSITION_TYPE?sel->type:sel->tm;}
 inline double PositionGetDouble(int k){switch(k){case POSITION_VOLUME:return sel->v;case POSITION_PRICE_OPEN:return sel->o;case POSITION_SL:return sel->sl;case POSITION_TP:return sel->tp;case POSITION_PROFIT:return pl(*sel);default:return sel->sw;}}
-inline void closePos(size_t i,double px){Pos p=P[i];double g=(p.type==0?px-p.o:p.o-px)*p.v;bal+=g+p.sw;H.push_back({tk++,now_,1-p.type,DEAL_ENTRY_OUT,p.v,g,p.sw,p.t,p.mg});P.erase(P.begin()+i);}
+inline void closePos(size_t i,double px){Pos p=P[i];double g=(p.type==0?px-p.o:p.o-px)*p.v-comm_*p.v*(px+p.o);bal+=g+p.sw;H.push_back({tk++,now_,1-p.type,DEAL_ENTRY_OUT,p.v,g,p.sw,p.t,p.mg});P.erase(P.begin()+i);}
 struct CTrade{long mg=0;uint rc=0;double px=0;
  void SetExpertMagicNumber(ulong m){mg=m;}void SetDeviationInPoints(int){}void SetAsyncMode(bool){}void SetTypeFilling(int){}bool SetTypeFillingBySymbol(const string&){return true;}
  bool rej(){nOrders++;if(pReject>0&&std::uniform_real_distribution<>(0,1)(rng)<pReject){rc=10021;nRej++;return true;}rc=TRADE_RETCODE_DONE;return false;}
@@ -79,6 +79,9 @@ inline int CopyBuffer(int h,int,int shift,int,double*o){Ind&x=I[h];if(shift!=1)a
  for(;x.done<dC.size();x.done++){size_t i=x.done;if(x.kind==0)x.v=i?x.v+(dC[i]-x.v)*2/(x.n+1):dC[0];
   else if((int)i>=x.n){double s=0;for(size_t j=i-x.n+1;j<=i;j++)s+=std::max(dH[j],dC[j-1])-std::min(dL[j],dC[j-1]);x.v=s/x.n;}}
  o[0]=x.v;return dC.empty()?0:1;}
-inline datetime iTime(const string&,int,int){return curDay*86400;} inline double iClose(const string&,int,int){return dC.empty()?0:dC.back();}
+struct MqlRates{datetime time;double open,high,low,close;}; static std::vector<MqlRates> h1; static MqlRates h1c{-1};
+inline datetime iTime(const string&,int tf,int){return tf==PERIOD_H1?h1c.time:curDay*86400;}
+inline int CopyRates(const string&,int tf,int st,int n,std::vector<MqlRates>&r){if(tf!=PERIOD_H1||st!=1)abort();if((int)h1.size()<n)return -1;r.assign(h1.end()-n,h1.end());return n;}
+inline double iClose(const string&,int,int){return dC.empty()?0:dC.back();}
 struct Reg{static std::map<std::string,std::function<void(const char*)>>&m(){static std::map<std::string,std::function<void(const char*)>>x;return x;}
  template<class T>Reg(const char*n,T*p){m()[n]=[p](const char*v){if constexpr(std::is_same_v<T,string>)*p=v;else *p=(T)atof(v);};}};
