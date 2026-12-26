@@ -1,3 +1,56 @@
+# WZ_DCA v3.10: BTC, +10 % på en uke (27.12.2026)
+
+Mål: nå +10 % innen 7 dager på 50 000, bare trailing, ingen TP. Pepperstone-kostnader (spread 0,025 %, ingen kommisjon, swap ca. -22,5 % per år long). Selve EA-en er kjørt fra 1 159 startdatoer (annenhver dag, juli 2020 til nov. 2026) i `mt5/sim`. Ikke kompilert i MetaEditor.
+
+Oppsett: steg 3 x ATR(100) på M5 (minst 0,3 %), 2 påfyll, stopp ett steg bak, trailing 3 steg, EMA50 D1, 4,4 % risiko per full trapp. Dagsstopp 4,5 %, full stopp 9,5 %.
+
+| | Nådde +10 % | Full stopp først | Verken eller |
+|---|---|---|---|
+| Innen 7 dager | 42 % | 34 % | 24 % |
+| Innen 7 dager, 2020-23 | 41 % | 32 % | 27 % |
+| Innen 7 dager, 2024-26 | 44 % | 37 % | 19 % |
+| Innen 7 dager, siste 12 mnd | 46 % | 36 % | 18 % |
+| Innen 14 dager | 49 % | 45 % | 6 % |
+| Til den er ferdig | 51 % | 49 % | 0 % |
+
+Full stopp teller også når det er mindre enn en kvart runde igjen til -9,5 %, altså fra ca. -8,4 %. Mediantid til målet er 3 dager. FTMO krever minst 4 handelsdager per fase, så der må den fortsette litt etter målet. Verste enkeltrunde var -2 725 (5,5 %), på grunn av hopp i prisen. Det hadde brutt FTMO sin dagsgrense på 5 %.
+
+| Endring (387 startdatoer) | +10 % på 7 dager | Full stopp |
+|---|---|---|
+| Valgt | 43 % | 35 % |
+| Risiko 3,5 % / 2,5 % | 33 / 19 % | 24 / 14 % |
+| Trailing 2 / 4 steg | 35 / 42 % | 36 / 35 % |
+| Steg 4 / 2 ATR | 30 / 46 % | 25 / 46 % |
+| 3 påfyll | 27 % | 24 % |
+| Dobbel spread (0,05 %) | 42 % | 36 % |
+| Krypto-giring 1:5 / 1:2 | 37 / 18 % | 28 / 7 % |
+| FTMO 10k: kommisjon, giring 1:3,3 | 29 % | 21 % |
+
+Oppsettet er valgt blant ca. 100 varianter på de samme dataene. Regn med litt dårligere tall live.
+
+## Utgang, siste 12 måneder mot hele perioden
+Sum i % ved 1 % risiko per runde, BTC, dagstrend på (28.11.2025-27.11.2026 / juli 2020-nov. 2026).
+
+| Utgang | Nytt oppsett: siste år | Hele | v3.00-oppsett: siste år | Hele |
+|---|---|---|---|---|
+| Fast TP 1 steg | 0 | -100 | +3,6 | +3,7 |
+| Fast TP 2 steg | -21 | -51 | +3,0 | +8,7 |
+| Fast TP 3 steg | -3 | +8 | 0,0 | +1,0 |
+| TP 2 + trailing 1 | +3 | +41 | +2,9 | +3,3 |
+| Bare trailing 1 | -10 | +5 | +3,0 | +3,1 |
+| Bare trailing 2 | -15 | +51 | +7,8 | +18,2 |
+| **Bare trailing 3** | **+19** | **+93** | +3,3 | +13,5 |
+| Bare trailing 4 | -1 | +80 | +2,0 | +14,7 |
+
+Ett år er lite å velge etter. Tallene hopper mye mellom nabovalg.
+
+## Tester v3.10
+Omstart ga samme resultat, bortsett fra noen sekunders forskjell i enkelte innganger over 6 år. 30 % avviste ordre ga 43 / 35 %. Mål, dagsstopp og full stopp virket. Feil risiko og feil startkapital blir avvist. For lite margin gir mindre lot og beskjed på charten.
+
+Skript: `dca_uke/`.
+
+---
+
 # WZ_DCA v3.00: DCA/grid med høy risiko på 5 min
 
 EA-koden er kjørt som C++ i `mt5/sim` på 1-minutts Binance-priser, 20.07.2020 til nov. 2026. Kostnader: FTMO-kommisjon 0,0325 % per side, spread 0,04 % BTC og 0,13 % ETH, swap ca. -22,5 % per år long. FTMO sin spread, swap og minste lot (0,01) er antatt. Koden er ikke kompilert i MetaEditor.

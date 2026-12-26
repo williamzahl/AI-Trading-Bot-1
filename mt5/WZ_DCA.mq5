@@ -1,5 +1,5 @@
 ﻿//+------------------------------------------------------------------+
-//| WZ_DCA.mq5  (v3.00)                                              |
+//| WZ_DCA.mq5  (v3.10)                                              |
 //| Ombygget fra SimpleDCA_EA_v7 av Robin Heder (RobinRobot).        |
 //|                                                                  |
 //| Slik handler den (long, short er speilvendt):                    |
@@ -15,7 +15,7 @@
 //| 5. Utgang: fast TP, trailing fra TP, eller bare trailing.        |
 //|    Trailing låser alltid minst InpLockPct over snittprisen.      |
 //| 6. FTMO-vakt: dagsgrensen regnes fra balansen kl. 00:00 CE(S)T,  |
-//|    totalgrensen fra InpInitialBalance. Åpent tap teller med.     |
+//|    mål og totalgrense fra startkapitalen. Åpent tap teller med.  |
 //| 7. Runden huskes i globale variabler, så omstart, ny kompilering |
 //|    og endrede innstillinger verken lukker eller glemmer trades.  |
 //|                                                                  |
@@ -23,7 +23,7 @@
 //+------------------------------------------------------------------+
 #property copyright "Basert på SimpleDCA av Robin Heder, ombygget for William"
 #property description "DCA med fast stopp hos megleren, maks antall ordre og lot fra risiko i prosent."
-#property version   "3.00"
+#property version   "3.10"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -54,16 +54,16 @@ input int             InpTrendEMA         = 50;            // Ny runde bare på 
 input ENUM_TIMEFRAMES InpTrendTF          = PERIOD_D1;     // Tidsramme for EMA-en
 
 input group "Størrelse"
-input double          InpInitialBalance   = 10000;         // Startkapital på kontoen (FTMO 10k = 10000)
+input double          InpInitialBalance   = 0;             // Startkapital (0 = balansen når EA-en settes i gang)
 input ENUM_SIZE_MODE  InpSizeMode         = SIZE_RISK;     // Hvordan lot bestemmes
-input double          InpRiskPercent      = 3.0;           // Tap i % av startkapitalen hvis hele trappen stoppes ut
+input double          InpRiskPercent      = 4.4;           // Tap i % av startkapitalen hvis hele trappen stoppes ut
 input double          InpBaseLotSize      = 0.02;          // Fast lot på første ordre (bare ved fast lot)
 input double          InpLotScaleMult     = 1.0;           // Lot-faktor per påfyll (1 = like store, maks 2)
 
 input group "DCA-trapp"
 input ENUM_TIMEFRAMES InpSignalTF         = PERIOD_M5;     // Tidsramme for ATR, sprett og range (chartet er likegyldig)
-input int             InpMaxDCAOrders     = 5;             // Maks påfyll per runde (0 = ingen)
-input double          InpStepATR          = 8.0;           // Steg mellom ordrene i antall ATR(100)
+input int             InpMaxDCAOrders     = 2;             // Maks påfyll per runde (0 = ingen)
+input double          InpStepATR          = 3.0;           // Steg mellom ordrene i antall ATR(100)
 input double          InpMinStepPct       = 0.3;           // Minste steg, % av pris
 input double          InpSLSteps          = 1.0;           // Stoppen ligger så mange steg bak siste påfyll
 input int             InpCooldownMin      = 5;             // Minst så mange minutter mellom påfyll
@@ -77,16 +77,16 @@ input int             InpMaxHours         = 0;             // Lukk runden etter 
 input group "Utgang"
 input ENUM_EXIT_MODE  InpExitMode         = EXIT_TRAIL;    // Type utgang
 input double          InpTPSteps          = 1.0;           // TP / trailing-start i antall steg over snittprisen
-input double          InpTrailSteps       = 2.0;           // Trailing-avstand fra beste pris i antall steg
+input double          InpTrailSteps       = 3.0;           // Trailing-avstand fra beste pris i antall steg
 input double          InpLockPct          = 0.15;          // Trailing og break-even låser minst så mye over snitt (%), dekker kostnader
 
 input group "Sperrer"
 input int             InpPauseAfterLossMin= 60;            // Pause etter tapsrunde (minutter)
-input double          InpDailyLossPct     = 4.0;           // Lukk og stopp for dagen ved tap % av startkapital (0 = av)
-input double          InpMaxLossPct       = 9.0;           // Lukk og stopp helt ved tap % av startkapital (0 = av)
-input double          InpTargetPct        = 0.0;           // Lukk og stopp når kontoen er opp så mange % (0 = av)
+input double          InpDailyLossPct     = 4.5;           // Lukk og stopp for dagen ved tap % av startkapital (0 = av)
+input double          InpMaxLossPct       = 9.5;           // Lukk og stopp helt ved tap % av startkapital (0 = av)
+input double          InpTargetPct        = 10.0;          // Lukk og stopp når kontoen er opp så mange % (0 = av)
 input int             InpServerMinusCET   = 1;             // Servertid minus norsk tid i timer (FTMO og Pepperstone = 1)
-input bool            InpResetHalt        = false;         // Sett true én gang for å oppheve full stopp
+input bool            InpResetHalt        = false;         // Sett true én gang for nytt forsøk: opphever stoppen, startkapital = balansen nå
 input double          InpMaxSpreadPct     = 0.25;          // Ingen nye ordre ved spread over % av pris (0 = av)
 input int             InpMaxRounds        = 0;             // Maks runder siden oppstart (0 = ubegrenset)
 
@@ -131,6 +131,8 @@ int        g_ema = INVALID_HANDLE;
 bool       g_tester = false;
 bool       g_halt = false;           // full stopp (totaltap eller mål)
 int        g_dayKey = 0;             // serverdag for dagsgrensen
+string     g_note = "";              // vises på charten når margin begrenser lot
+double     g_base = 0;               // startkapital som risiko, mål og tapsgrenser regnes av
 double     g_dayBase = 0;            // balanse kl. 00:00 norsk tid
 bool       g_dayHalt = false;
 int        g_rounds = 0, g_wins = 0;
@@ -280,11 +282,25 @@ double LadderLoss(const int d, const double first, const double step, const doub
    return sum;
   }
 
+// Risiko for en ny runde i kontovaluta. Aldri mer enn det som er igjen til dags- og totalgrensen.
+double RiskMoney()
+  {
+   double full = g_base * InpRiskPercent / 100.0, risk = full, eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(InpDailyLossPct > 0) risk = MathMin(risk, 0.97 * (eq - g_dayBase + g_base * InpDailyLossPct / 100.0));
+   if(risk < 0.25 * full) { g_why = "nesten ved dagsgrensen, venter til neste dag"; return 0; }
+   if(InpMaxLossPct > 0)   risk = MathMin(risk, 0.97 * (eq - g_base * (1.0 - InpMaxLossPct / 100.0)));
+   if(risk <= 0) g_why = "ved totalgrensen";
+   return risk;
+  }
+
 // Lot på første ordre og antall påfyll kontoen har råd til. 0 = ikke handle (g_why sier hvorfor).
 double FirstLot(const int d, const double price, const double step, int &adds)
   {
    ENUM_ORDER_TYPE type = d == 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    double stop = HardStop(d, price, step), free = AccountInfoDouble(ACCOUNT_MARGIN_FREE) * 0.8;
+   double risk = RiskMoney();
+   g_note = "";
+   if(InpSizeMode == SIZE_RISK && risk <= 0) return 0;
    for(adds = InpMaxDCAOrders; adds >= 0; adds--)
      {
       double lot = NormLot(InpBaseLotSize), margin = 0;
@@ -298,7 +314,7 @@ double FirstLot(const int d, const double price, const double step, int &adds)
             unit -= pl * MathPow(InpLotScaleMult, k);
            }
          if(unit <= 0) { g_why = "kan ikke regne ut risiko"; return 0; }
-         lot = NormLot(InpInitialBalance * InpRiskPercent / 100.0 / unit);
+         lot = NormLot(risk / unit);
         }
       if(lot <= 0) continue;
       double loss = LadderLoss(d, price, step, lot, adds, margin);
@@ -306,8 +322,11 @@ double FirstLot(const int d, const double price, const double step, int &adds)
       if(margin > free && margin > 0)
         {
          // For lite margin: mindre lot, aldri større risiko.
+         double want = lot;
          lot = NormLot(lot * free / margin);
          if(lot <= 0) continue;
+         g_note = StringFormat("Marginen er for liten: %.2f lot i stedet for %.2f. Risikoen blir lavere enn valgt.", lot, want);
+         Print("WZ_DCA: ", g_note);
         }
       return lot;
      }
@@ -333,7 +352,7 @@ int OnInit()
    else if(InpTPSteps <= 0)                           err = "InpTPSteps må være over 0.";
    else if(InpLockPct < 0)                            err = "InpLockPct må være 0 eller mer.";
    else if(InpLotScaleMult < 1.0 || InpLotScaleMult > 2.0) err = "InpLotScaleMult må være 1-2.";
-   else if(InpInitialBalance <= 0)                    err = "InpInitialBalance må være over 0.";
+   else if(InpInitialBalance < 0)                     err = "InpInitialBalance må være 0 eller mer.";
    else if(InpSizeMode == SIZE_RISK && (InpRiskPercent <= 0 || InpRiskPercent > 10)) err = "InpRiskPercent må være over 0 og maks 10.";
    else if(InpSizeMode == SIZE_RISK && InpDailyLossPct > 0 && InpRiskPercent >= InpDailyLossPct) err = "InpRiskPercent må være lavere enn InpDailyLossPct.";
    else if(InpExitMode != EXIT_TP && InpTrailSteps <= 0) err = "InpTrailSteps må være over 0.";
@@ -358,10 +377,16 @@ int OnInit()
 
    g_pre = "WZDCA_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "_" + _Symbol + "_" + IntegerToString(InpMagic) + "_";
    if(g_tester) GlobalVariablesDeleteAll(g_pre);
-   if(InpResetHalt)
+   // Virker én gang, også om den blir stående på true gjennom en omstart.
+   if(!InpResetHalt) GlobalVariableDel(g_pre + "reset");
+   else if(GVGet(g_pre + "reset", 0) == 0)
      {
       GlobalVariableDel(g_pre + "halt");
-      Print("WZ_DCA: full stopp er opphevet. Sett InpResetHalt tilbake til false.");
+      GlobalVariableDel(g_pre + "dayhalt");
+      GlobalVariableDel(g_pre + "day");
+      GlobalVariableDel(g_pre + "base");
+      GlobalVariableSet(g_pre + "reset", 1);
+      Print("WZ_DCA: nytt forsøk, stoppen er opphevet. Sett InpResetHalt tilbake til false.");
      }
    g_halt    = GVGet(g_pre + "halt", 0) > 0;
    g_dayKey  = (int)GVGet(g_pre + "day", 0);
@@ -369,13 +394,21 @@ int OnInit()
    g_dayHalt = GVGet(g_pre + "dayhalt", 0) > 0;
    // Bare ved første oppstart: senere kan balansen ha vokst eller falt.
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
-   if(g_dayKey == 0 && MathAbs(bal / InpInitialBalance - 1.0) > 0.25)
+   if(InpInitialBalance > 0 && g_dayKey == 0 && MathAbs(bal / InpInitialBalance - 1.0) > 0.25)
      {
       string warn = StringFormat("Balansen er %.0f, men InpInitialBalance er %.0f. Sett InpInitialBalance til startkapitalen på kontoen.", bal, InpInitialBalance);
       Print("WZ_DCA: ", warn);
       Alert("WZ_DCA: ", warn);
       return(INIT_PARAMETERS_INCORRECT);
      }
+   if(InpInitialBalance > 0) g_base = InpInitialBalance;
+   else
+     {
+      g_base = GVGet(g_pre + "base", 0);
+      if(g_base <= 0) g_base = bal;
+      if(g_base <= 0) { Print("WZ_DCA: kontoen har ingen balanse ennå, prøver igjen ved neste oppstart"); return(INIT_FAILED); }
+     }
+   GlobalVariableSet(g_pre + "base", g_base);
    for(int d = 0; d < 2; d++)
      {
       LoadRound(d);
@@ -385,7 +418,7 @@ int OnInit()
    EventSetTimer(2);
 
    g_bar = 0;
-   Print("WZ_DCA v3.00 startet på ", _Symbol, ", risiko ", DoubleToString(InpRiskPercent, 2), " % av ", DoubleToString(InpInitialBalance, 0), " per runde");
+   Print("WZ_DCA v3.10 startet på ", _Symbol, ", risiko ", DoubleToString(InpRiskPercent, 2), " % av ", DoubleToString(g_base, 0), " per runde");
    return(INIT_SUCCEEDED);
   }
 
@@ -449,7 +482,7 @@ void CheckGuards()
       GlobalVariableSet(g_pre + "daybase", g_dayBase);
       GlobalVariableSet(g_pre + "dayhalt", 0);
      }
-   if(InpDailyLossPct > 0 && !g_dayHalt && eq <= g_dayBase - InpInitialBalance * InpDailyLossPct / 100.0)
+   if(InpDailyLossPct > 0 && !g_dayHalt && eq <= g_dayBase - g_base * InpDailyLossPct / 100.0)
      {
       g_dayHalt = true;
       GlobalVariableSet(g_pre + "dayhalt", 1);
@@ -457,9 +490,12 @@ void CheckGuards()
      }
    if(g_halt) return;
    string msg = "";
-   if(InpMaxLossPct > 0 && eq <= InpInitialBalance * (1.0 - InpMaxLossPct / 100.0))
+   // Uten åpne runder stopper den også når det er for lite igjen til en ny runde.
+   bool   flat = g_r[0].placed == 0 && g_r[1].placed == 0;
+   double rest = flat && InpSizeMode == SIZE_RISK ? 0.25 * g_base * InpRiskPercent / 100.0 : 0;
+   if(InpMaxLossPct > 0 && eq <= g_base * (1.0 - InpMaxLossPct / 100.0) + rest)
       msg = StringFormat("totaltap %.1f %%, stoppet til InpResetHalt = true", InpMaxLossPct);
-   else if(InpTargetPct > 0 && eq >= InpInitialBalance * (1.0 + InpTargetPct / 100.0))
+   else if(InpTargetPct > 0 && eq >= g_base * (1.0 + InpTargetPct / 100.0))
       msg = StringFormat("målet på %.1f %% er nådd, stoppet til InpResetHalt = true", InpTargetPct);
    if(msg == "") return;
    g_halt = true;
@@ -732,10 +768,10 @@ bool TrendOK(const int d)
 void DrawInfo()
   {
    string cur = AccountInfoString(ACCOUNT_CURRENCY);
-   string t = "WZ_DCA v3.00  " + _Symbol + "\n";
-   t += StringFormat("Risiko %.2f %% av %.0f per runde. I dag %+.2f %%, totalt %+.2f %%\n", InpRiskPercent, InpInitialBalance,
-                     (AccountInfoDouble(ACCOUNT_EQUITY) - g_dayBase) / InpInitialBalance * 100.0,
-                     (AccountInfoDouble(ACCOUNT_EQUITY) / InpInitialBalance - 1.0) * 100.0);
+   string t = "WZ_DCA v3.10  " + _Symbol + "\n";
+   t += StringFormat("Risiko %.2f %% av %.0f per runde. I dag %+.2f %%, totalt %+.2f %%\n", InpRiskPercent, g_base,
+                     (AccountInfoDouble(ACCOUNT_EQUITY) - g_dayBase) / g_base * 100.0,
+                     (AccountInfoDouble(ACCOUNT_EQUITY) / g_base - 1.0) * 100.0);
    t += StringFormat("Runder siden oppstart: %d (%d vunnet), sum %.2f %s\n", g_rounds, g_wins, g_sumPL, cur);
    for(int d = 0; d < 2; d++)
      {
@@ -749,6 +785,7 @@ void DrawInfo()
       t += StringFormat("Nå %.2f %s, ved stopp %s: %.2f %s\n", s.profit, cur, DoubleToString(stop, _Digits), risk, cur);
       if(g_r[d].closing) t += "Lukker alt ...\n";
      }
+   if(g_note != "") t += "\n" + g_note + "\n";
    if(g_why != "") t += "\nIngen ny runde: " + g_why + "\n";
    Comment(t);
   }
