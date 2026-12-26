@@ -23,7 +23,7 @@ int main(int ac,char**av){ // main BARFILE [key=value ...]
   if(d!=curDay){if(curDay>=0){dO.push_back(op);dH.push_back(hi);dL.push_back(lo);dC.push_back(pc);
      if(init)for(auto&p:P)p.sw+=p.v*pc*(p.type?swS:swL)/360*(d-curDay);}
     curDay=d;op=b.o;hi=b.h;lo=b.l;} hi=std::max(hi,b.h);lo=std::min(lo,b.l);
-  datetime hb=t/3600*3600;if(hb!=h1c.time){if(h1c.time>=0)h1.push_back(h1c);h1c={hb,b.o,b.h,b.l,b.c};}else{h1c.high=std::max(h1c.high,b.h);h1c.low=std::min(h1c.low,b.l);h1c.close=b.c;}
+  feedTf(t,b.o,b.h,b.l,b.c);
   now_=t;if(b.t<from||b.t>to){pc=b.c;continue;}
   bid_=b.o;ask_=b.o*(1+spp);
   if(!init){init=true;int r=OnInit();if(r){printf("INIT %d\n",r);return 1;}}
