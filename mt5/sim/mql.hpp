@@ -6,7 +6,7 @@ inline string operator+(const string&a,const string&b){return string((const std:
 inline string operator+(const char*a,const string&b){return string(a+(const std::string&)b);}
 inline string operator+(const string&a,const char*b){return string((const std::string&)a+b);}
 enum ENUM_POSITION_TYPE{POSITION_TYPE_BUY,POSITION_TYPE_SELL}; enum ENUM_ORDER_TYPE{ORDER_TYPE_BUY,ORDER_TYPE_SELL};
-enum ENUM_TIMEFRAMES{PERIOD_M5=5,PERIOD_M15=15,PERIOD_M30=30,PERIOD_H1=60,PERIOD_H4=240,PERIOD_D1=1440};
+enum ENUM_TIMEFRAMES{PERIOD_M1=1,PERIOD_M5=5,PERIOD_M15=15,PERIOD_M30=30,PERIOD_H1=60,PERIOD_H4=240,PERIOD_D1=1440};
 enum{SYMBOL_BID,SYMBOL_ASK,SYMBOL_TRADE_TICK_SIZE,SYMBOL_VOLUME_MIN,SYMBOL_VOLUME_MAX,SYMBOL_VOLUME_STEP,SYMBOL_FILLING_MODE,
  POSITION_SYMBOL,POSITION_MAGIC,POSITION_TYPE,POSITION_VOLUME,POSITION_PRICE_OPEN,POSITION_SL,POSITION_TP,POSITION_TIME,POSITION_PROFIT,POSITION_SWAP,
  ACCOUNT_BALANCE,ACCOUNT_EQUITY,ACCOUNT_MARGIN_FREE,ACCOUNT_MARGIN_MODE,ACCOUNT_LOGIN,ACCOUNT_CURRENCY,ACCOUNT_MARGIN_MODE_RETAIL_HEDGING,
@@ -88,9 +88,9 @@ inline int CopyBuffer(int h,int,int shift,int,double*o){Ind&x=I[h];if(shift!=1)a
   else if((int)i>=x.n){double s=0;for(size_t j=i-x.n+1;j<=i;j++)s+=std::max(dH[j],dC[j-1])-std::min(dL[j],dC[j-1]);x.v=s/x.n;}}
  o[0]=x.v;return dC.empty()?0:1;}
 struct MqlRates{datetime time;double open,high,low,close;}; struct Tf{std::vector<MqlRates> b;MqlRates c{-1};};
-static Tf tfs[4]; static const int tfm[4]={5,15,30,60};
-inline Tf&tfOf(int tf){for(int i=0;i<4;i++)if(tfm[i]==tf)return tfs[i];abort();}
-inline void feedTf(datetime t,double o,double h,double l,double c){for(int i=0;i<4;i++){Tf&f=tfs[i];datetime k=t/(tfm[i]*60)*(tfm[i]*60);if(k!=f.c.time){if(f.c.time>=0)f.b.push_back(f.c);f.c={k,o,h,l,c};}else{f.c.high=std::max(f.c.high,h);f.c.low=std::min(f.c.low,l);f.c.close=c;}}}
+static Tf tfs[5]; static const int tfm[5]={1,5,15,30,60};
+inline Tf&tfOf(int tf){for(int i=0;i<5;i++)if(tfm[i]==tf)return tfs[i];abort();}
+inline void feedTf(datetime t,double o,double h,double l,double c){for(int i=0;i<5;i++){Tf&f=tfs[i];datetime k=t/(tfm[i]*60)*(tfm[i]*60);if(k!=f.c.time){if(f.c.time>=0)f.b.push_back(f.c);f.c={k,o,h,l,c};}else{f.c.high=std::max(f.c.high,h);f.c.low=std::min(f.c.low,l);f.c.close=c;}}}
 inline int PeriodSeconds(int tf){return tf*60;}
 inline datetime iTime(const string&,int tf,int){return tf==PERIOD_D1?curDay*86400:tfOf(tf).c.time;}
 inline int CopyRates(const string&,int tf,int st,int n,std::vector<MqlRates>&r){if(st!=1)abort();auto&b=tfOf(tf).b;if((int)b.size()<n)return -1;r.assign(b.end()-n,b.end());return n;}
