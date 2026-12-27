@@ -2,12 +2,12 @@ struct Bar{double t,o,h,l,c;};
 static double spp=0.00025,swL=-0.225,swS=0.075,slip=0.0002; static long restartEvery=0; static FILE*dump=nullptr; static int dumpMin=15;
 void OnTimer();
 static void brokerStops(bool gap){for(int i=(int)P.size()-1;i>=0;i--){Pos&p=P[i];double x=p.type?ask_:bid_;int s=p.type?-1:1;
- if(p.sl>0&&s*(x-p.sl)<=0){double f=(gap?x:p.sl)*(1-s*slip);closePos(i,f);}else if(p.tp>0&&s*(x-p.tp)>=0)closePos(i,gap?x:p.tp);}}
+ if(p.sl>0&&s*(x-p.sl)<=0){double f=(gap?x:p.sl)*(1-s*slip);closePos(i,f);}else if(p.tp>0&&s*(x-p.tp)>=0)closePos(i,gap?x:p.tp,DEAL_REASON_TP);}}
 static void tick(double b,bool gap){bid_=b;ask_=b*(1+spp);brokerStops(gap);
 #ifdef TIMER_EA
  static datetime last=0;if(now_/60==last)return;last=now_/60;OnTimer();
 #else
- OnTick();
+ OnTick();if(!tester){static datetime lt=0;if(now_-lt>=2){lt=now_;OnTimer();}}
 #endif
 }
 static void path(double a,double b){int n=std::max(1,(int)std::ceil(std::fabs(b/a-1)/0.0005));for(int i=1;i<=n;i++)tick(a+(b-a)*i/n,false);}
@@ -16,6 +16,7 @@ int main(int ac,char**av){ // main BARFILE [key=value ...]
  for(int i=2;i<ac;i++){std::string s=av[i];auto e=s.find('=');std::string k=s.substr(0,e);const char*v=av[i]+e+1;double x=atof(v);
   if(k=="spread")spp=x/100;else if(k=="swapL")swL=x/100;else if(k=="swapS")swS=x/100;else if(k=="from")from=x;else if(k=="to")to=x;else if(k=="reject")pReject=x;
   else if(k=="restart")restartEvery=x;else if(k=="comm")comm_=x/100;else if(k=="start")bal=x;else if(k=="dump")dump=fopen(v,"w");else if(k=="dumpmin")dumpMin=x;else if(k=="tester")tester=x;else if(k=="verbose")verbose=x;else if(k=="lotmin")lotMin=lotStep=x;else if(k=="margin")marginRate=x;
+  else if(k=="httplog")httpLog=fopen(v,"w");else if(k=="httpcmd"){std::ifstream q(v);Cmd c;while(q>>c.a>>c.b&&std::getline(q>>std::ws,c.r))httpCmd.push_back(c);}
   else if(Reg::m().count(k))Reg::m()[k](v);else{fprintf(stderr,"ukjent %s\n",k.c_str());return 1;}}
  FILE*F=fopen(f.c_str(),"rb");std::vector<Bar>v;Bar b;while(fread(&b,40,1,F)==1)v.push_back(b);fclose(F);
  const double bal0=bal; double pk=bal,dd=0,ddp=0,pc=0,worst=0;bool init=false;std::map<int,double>yr;int maxPos=0;long nb=0,nb0=0;double hi=0,lo=0,op=0,noSL=0;

@@ -6,10 +6,13 @@ s = open(src, encoding='utf-8-sig').read().replace('\r', '')
 s = re.sub(r'^#(property|include).*$', '', s, flags=re.M)
 s = re.sub(r'^input group.*$', '', s, flags=re.M)
 s = re.sub(r'^input\s+(\w+)\s+(\w+)\s*=\s*([^;]+);', r'\1 \2 = \3; static Reg reg_\2("\2", &\2);', s, flags=re.M)
+s = re.sub(r'^string\s+(\w+)\[\];', r'std::vector<string> \1;', s, flags=re.M)
 s = s.replace('long ids[];', 'std::vector<long> ids;').replace('MqlRates r[];', 'std::vector<MqlRates> r;')
+for f in ('UrlEncode', 'HttpCall'):  # nettkall: erstattet av mql.hpp
+    s = re.sub(r'^\w+ ' + f + r'\([^;{}]*?\)\n  \{.*?^  \}\n', '', s, flags=re.M | re.S)
 if '--timer' in sys.argv:  # originalen: hopp over chart-teksten
     s = re.sub(r'^void DrawInfo\(\)\n\{.*?^\}', 'void DrawInfo() {}', s, flags=re.M | re.S)
-fn = re.compile(r'^((?:int|void|bool|double|string)\s+\w+\([^;{}]*?\))\s*(?=\{)', re.M)
+fn = re.compile(r'^((?:int|long|void|bool|double|string)\s+\w+\([^;{}]*?\))\s*(?=\{)', re.M)
 protos = ';\n'.join(m.group(1) for m in fn.finditer(s)) + ';\n'
 i = fn.search(s).start()
 cpp = f'#include "{here}/mql.hpp"\n' + s[:i] + protos + s[i:] + f'\n#include "{here}/main.hpp"\n'

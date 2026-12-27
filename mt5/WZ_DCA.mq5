@@ -1,5 +1,5 @@
 ﻿//+------------------------------------------------------------------+
-//| WZ_DCA.mq5  (v3.10)                                              |
+//| WZ_DCA.mq5  (v3.20)                                              |
 //| Ombygget fra SimpleDCA_EA_v7 av Robin Heder (RobinRobot).        |
 //|                                                                  |
 //| Slik handler den (long, short er speilvendt):                    |
@@ -19,11 +19,16 @@
 //| 7. Runden huskes i globale variabler, så omstart, ny kompilering |
 //|    og endrede innstillinger verken lukker eller glemmer trades.  |
 //|                                                                  |
-//| Ingen nettkall, ingen DLL, ingen filer. Krever hedging-konto.    |
+//| 8. Telegram (v3.20, valgfritt, InpKey): melder runder og stopp   |
+//|    til Render og følger /pause, /resume og /lukk. Uten svar fra  |
+//|    Render handler den videre som før. Handelsreglene er de samme |
+//|    som i v3.10.                                                  |
+//|                                                                  |
+//| Ingen DLL, ingen filer. Krever hedging-konto.                    |
 //+------------------------------------------------------------------+
 #property copyright "Basert på SimpleDCA av Robin Heder, ombygget for William"
 #property description "DCA med fast stopp hos megleren, maks antall ordre og lot fra risiko i prosent."
-#property version   "3.10"
+#property version   "3.20"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -90,6 +95,11 @@ input bool            InpResetHalt        = false;         // Sett true én gang
 input double          InpMaxSpreadPct     = 0.25;          // Ingen nye ordre ved spread over % av pris (0 = av)
 input int             InpMaxRounds        = 0;             // Maks runder siden oppstart (0 = ubegrenset)
 
+input group "Telegram"
+input string          InpKey              = "";            // EA-nøkkel for kontoen fra Render (tom = av)
+input string          InpStrategyId       = "dca";         // Strategi-id i strategies.yaml
+input string          InpBaseUrl          = "https://smt-webhook-4dgq.onrender.com"; // Render-adresse
+
 input group "Annet"
 input bool            InpCloseOnRemove    = false;         // Lukk alt når EA-en fjernes fra charten
 input int             InpSlippagePts      = 1000;          // Maks slippage (points)
@@ -143,8 +153,21 @@ datetime   g_nextClose[2];
 string     g_why = "";               // hvorfor ingen ny runde (vises på charten)
 string     g_pre = "";
 datetime   g_bar = 0;                // InpSignalTF-candlen tallene under gjelder
+string     g_block = "";             // pause fra Telegram: grunnen (tom = kan handle)
+int        g_rejects = 0;            // avviste ordre på rad
+datetime   g_noSL[2];                // siden når en posisjon har manglet stopp hos megleren
 double     g_atr = 0, g_er = 1;      // ATR(100) i pris, effektivitet siste døgn
 int        g_candle = 0;             // retning på siste lukkede candle
+
+//--- Telegram via Render
+#define CLOSED_SLOTS 10
+string   g_msgs[];                   // meldinger som venter (stopp og feil)
+string   g_sent[2];                  // sist sendte tilstand per retning
+long     g_sentAt[2];
+double   g_sentStop[2];
+long     g_nextNet = 0, g_lastHb = 0, g_netOK = 0;
+int      g_netFails = 0;
+string   g_netErr = "";
 
 //+------------------------------------------------------------------+
 //| Hjelpere                                                         |
@@ -415,10 +438,11 @@ int OnInit()
       g_nextTry[d] = 0; g_nextFix[d] = 0; g_nextClose[d] = 0;
       // En retning som er slått av, får fortsatt stoppen sin fulgt opp, men ingen nye ordre.
      }
+   NetInit();
    EventSetTimer(2);
 
    g_bar = 0;
-   Print("WZ_DCA v3.10 startet på ", _Symbol, ", risiko ", DoubleToString(InpRiskPercent, 2), " % av ", DoubleToString(g_base, 0), " per runde");
+   Print("WZ_DCA v3.20 startet på ", _Symbol, ", risiko ", DoubleToString(InpRiskPercent, 2), " % av ", DoubleToString(g_base, 0), " per runde");
    return(INIT_SUCCEEDED);
   }
 
@@ -429,10 +453,11 @@ void OnDeinit(const int reason)
    Comment("");
    if(InpCloseOnRemove && reason == REASON_REMOVE)
       for(int d = 0; d < 2; d++) CloseAll(d);
+   SendBye(reason);
   }
 
 void OnTick()  { Run(); }
-void OnTimer() { if(!g_tester) Run(); }
+void OnTimer() { if(!g_tester) { Run(); NetPump(); } }
 
 void Run()
   {
@@ -486,25 +511,31 @@ void CheckGuards()
      {
       g_dayHalt = true;
       GlobalVariableSet(g_pre + "dayhalt", 1);
-      CloseForGuard(StringFormat("dagstap %.1f %%, ingen handel før midnatt norsk tid", InpDailyLossPct));
+      CloseForGuard("Dagsstopp: ", StringFormat("dagstap %.1f %%, ingen handel før midnatt norsk tid", InpDailyLossPct));
      }
    if(g_halt) return;
-   string msg = "";
+   string msg = "", head = "Kontostopp: ";
+   int    code = 1;
    // Uten åpne runder stopper den også når det er for lite igjen til en ny runde.
    bool   flat = g_r[0].placed == 0 && g_r[1].placed == 0;
    double rest = flat && InpSizeMode == SIZE_RISK ? 0.25 * g_base * InpRiskPercent / 100.0 : 0;
    if(InpMaxLossPct > 0 && eq <= g_base * (1.0 - InpMaxLossPct / 100.0) + rest)
       msg = StringFormat("totaltap %.1f %%, stoppet til InpResetHalt = true", InpMaxLossPct);
    else if(InpTargetPct > 0 && eq >= g_base * (1.0 + InpTargetPct / 100.0))
+     {
       msg = StringFormat("målet på %.1f %% er nådd, stoppet til InpResetHalt = true", InpTargetPct);
+      head = "Mål nådd: ";
+      code = 2;
+     }
    if(msg == "") return;
    g_halt = true;
-   GlobalVariableSet(g_pre + "halt", 1);
-   CloseForGuard(msg);
+   GlobalVariableSet(g_pre + "halt", code);
+   CloseForGuard(head, msg);
   }
 
-void CloseForGuard(const string why)
+void CloseForGuard(const string head, const string why)
   {
+   Notify(head + why);
    Print("WZ_DCA KONTOVAKT: ", why);
    if(!g_tester) Alert("WZ_DCA ", _Symbol, ": ", why);
    for(int d = 0; d < 2; d++)
@@ -591,6 +622,7 @@ void TryStart(const int d)
   {
    if(g_halt)    { g_why = "full stopp"; return; }
    if(g_dayHalt) { g_why = "dagstap nådd, venter til neste dag"; return; }
+   if(g_block != "") { g_why = g_block; return; }
    if(InpMaxRounds > 0 && g_rounds >= InpMaxRounds) { g_why = "maks antall runder nådd"; return; }
    if(TimeCurrent() < g_r[d].pauseUntil) { g_why = "pause etter tap til " + TimeToString(g_r[d].pauseUntil); return; }
    if(TimeCurrent() < g_nextTry[d]) { g_why = "venter etter avvist ordre"; return; }
@@ -622,7 +654,7 @@ void TryStart(const int d)
 void TryAdd(const int d, const double stop)
   {
    int k = g_r[d].placed;
-   if(k > g_r[d].maxAdd) return;
+   if(k > g_r[d].maxAdd || g_block != "") return;
    if(InpWaitBounce && g_candle != Sign(d)) return;
    if(TimeCurrent() - g_r[d].lastOrder < InpCooldownMin * 60) return;
    if(TimeCurrent() < g_nextTry[d]) return;
@@ -643,12 +675,14 @@ bool SendOrder(const int d, const double lot, const double sl, const int k)
    bool ok = d == 0 ? g_trade.Buy(lot, _Symbol, Ask(), sl, 0, cm) : g_trade.Sell(lot, _Symbol, Bid(), sl, 0, cm);
    if(ok && TradeDone())
      {
+      g_rejects = 0;
       Print("WZ_DCA: ", Name(d), (k == 0 ? " ny runde, " : " påfyll #" + IntegerToString(k) + ", "), DoubleToString(lot, 2),
             " lot, SL ", DoubleToString(sl, _Digits));
       return true;
      }
    Print("WZ_DCA: ordre avvist (", g_trade.ResultRetcode(), " ", g_trade.ResultRetcodeDescription(), "), prøver igjen om 1 min");
    g_nextTry[d] = TimeCurrent() + 60;
+   if(++g_rejects == 5) Notify("Feil: megleren har avvist 5 ordre på rad (" + IntegerToString((int)g_trade.ResultRetcode()) + " " + g_trade.ResultRetcodeDescription() + "). EA-en prøver videre hvert minutt.");
    return false;
   }
 
@@ -694,8 +728,9 @@ void CloseAll(const int d)
 void FinishRound(const int d)
   {
    if(g_r[d].flatSince == 0) g_r[d].flatSince = TimeCurrent();
-   double pl = 0;
-   bool known = RoundPL(d, pl);
+   double pl = 0, lots = 0, avg = 0, exitPrice = 0;
+   long why = -1;
+   bool known = RoundPL(d, pl, lots, avg, exitPrice, why);
    // Historikken kan komme litt etter at posisjonen er borte.
    if(!known && TimeCurrent() - g_r[d].flatSince < 60) return;
    if(known)
@@ -707,14 +742,15 @@ void FinishRound(const int d)
      }
    else Print("WZ_DCA: fant ikke resultatet av runden i historikken, tar pause som etter et tap.");
    if(!known || pl < 0) g_r[d].pauseUntil = TimeCurrent() + InpPauseAfterLossMin * 60;
+   if(known) KeepClosed(d, pl, lots, avg, exitPrice, why);
    ClearRound(d);
    SaveRound(d);
   }
 
 // Summerer alle deals på posisjonene i runden, også de som er lukket for hånd.
-bool RoundPL(const int d, double &pl)
+bool RoundPL(const int d, double &pl, double &lots, double &avg, double &exitPrice, long &why)
   {
-   pl = 0;
+   pl = 0; avg = 0; exitPrice = 0; why = -1;
    if(!HistorySelect(g_r[d].started - 60, TimeCurrent() + 86400)) return false;
    long ids[];
    int n = 0, total = HistoryDealsTotal();
@@ -731,6 +767,7 @@ bool RoundPL(const int d, double &pl)
          ids[n] = HistoryDealGetInteger(t, DEAL_POSITION_ID);
          n++;
          volIn += HistoryDealGetDouble(t, DEAL_VOLUME);
+         avg += HistoryDealGetDouble(t, DEAL_VOLUME) * HistoryDealGetDouble(t, DEAL_PRICE);
         }
       else
         {
@@ -739,9 +776,14 @@ bool RoundPL(const int d, double &pl)
          for(int j = 0; j < n && !mine; j++) mine = ids[j] == id;
          if(!mine) continue;
          volOut += HistoryDealGetDouble(t, DEAL_VOLUME);
+         exitPrice += HistoryDealGetDouble(t, DEAL_VOLUME) * HistoryDealGetDouble(t, DEAL_PRICE);
+         why = HistoryDealGetInteger(t, DEAL_REASON);
         }
       pl += HistoryDealGetDouble(t, DEAL_PROFIT) + HistoryDealGetDouble(t, DEAL_SWAP) + HistoryDealGetDouble(t, DEAL_COMMISSION);
      }
+   if(volIn > 0) avg /= volIn;
+   if(volOut > 0) exitPrice /= volOut;
+   lots = volIn;
    return n > 0 && volOut >= volIn - 1e-8;
   }
 
@@ -768,7 +810,7 @@ bool TrendOK(const int d)
 void DrawInfo()
   {
    string cur = AccountInfoString(ACCOUNT_CURRENCY);
-   string t = "WZ_DCA v3.10  " + _Symbol + "\n";
+   string t = "WZ_DCA v3.20  " + _Symbol + "\n";
    t += StringFormat("Risiko %.2f %% av %.0f per runde. I dag %+.2f %%, totalt %+.2f %%\n", InpRiskPercent, g_base,
                      (AccountInfoDouble(ACCOUNT_EQUITY) - g_dayBase) / g_base * 100.0,
                      (AccountInfoDouble(ACCOUNT_EQUITY) / g_base - 1.0) * 100.0);
@@ -785,8 +827,260 @@ void DrawInfo()
       t += StringFormat("Nå %.2f %s, ved stopp %s: %.2f %s\n", s.profit, cur, DoubleToString(stop, _Digits), risk, cur);
       if(g_r[d].closing) t += "Lukker alt ...\n";
      }
+   if(InpKey != "") t += "\nTelegram: " + (g_netOK > 0 && Secs() - g_netOK < 90 ? "tilkoblet" : (g_netErr != "" ? g_netErr : "kobler til ...")) + "\n";
    if(g_note != "") t += "\n" + g_note + "\n";
    if(g_why != "") t += "\nIngen ny runde: " + g_why + "\n";
    Comment(t);
+  }
+
+//+------------------------------------------------------------------+
+//| Telegram via Render (valgfritt). Sendes bare fra timeren, og     |
+//| handelen venter aldri på svar for å gå videre.                   |
+//| Åpne runder: hele tilstanden sendes når den er endret.           |
+//| Lukkede runder: ligger i globale variabler til Render har svart. |
+//+------------------------------------------------------------------+
+// Sekunder som alltid går framover (klokka på PC-en stilles om til vintertid).
+long Secs()  { return (long)(GetTickCount64() / 1000); }
+bool NetOn() { return InpKey != "" && !g_tester; }
+
+void NetInit()
+  {
+   for(int d = 0; d < 2; d++) { g_sent[d] = ""; g_sentAt[d] = 0; g_sentStop[d] = 0; g_noSL[d] = 0; }
+   g_nextNet = 0; g_lastHb = 0; g_netOK = 0; g_netFails = 0; g_netErr = ""; g_rejects = 0;
+   // En pause fra Telegram gjelder også etter omstart, til Render sier noe annet.
+   if(InpKey == "") GlobalVariableDel(g_pre + "block");
+   g_block = GVGet(g_pre + "block", 0) > 0 ? "pauset fra Telegram" : "";
+   Notify("WZ_DCA v3.20 startet paa konto " + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)));
+  }
+
+void SetBlock(const string why)
+  {
+   if(why == g_block) return;
+   Print("WZ_DCA: ", why == "" ? "kan handle igjen (Telegram)" : "ingen nye ordre: " + why);
+   g_block = why;
+   GlobalVariableSet(g_pre + "block", why == "" ? 0 : 1);
+  }
+
+string UrlEncode(const string s)
+  {
+   string out = "";
+   uchar bytes[];
+   int n = StringToCharArray(s, bytes, 0, WHOLE_ARRAY, CP_UTF8) - 1;
+   for(int i = 0; i < n; i++)
+     {
+      uchar c = bytes[i];
+      if((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_' || c == '.')
+         out += CharToString(c);
+      else
+         out += StringFormat("%%%02X", c);
+     }
+   return out;
+  }
+
+string Url(const string path)
+  { return InpBaseUrl + "/mt5/" + path + "?key=" + UrlEncode(InpKey) + "&strategy=" + UrlEncode(InpStrategyId); }
+
+void Notify(const string text)
+  {
+   if(!NetOn()) return;
+   int n = ArraySize(g_msgs);
+   if(n >= 50) return;
+   ArrayResize(g_msgs, n + 1);
+   g_msgs[n] = text;
+  }
+
+int HttpCall(const string method, const string url, const int timeout, string &body)
+  {
+   char data[], result[];
+   string resHeaders;
+   ResetLastError();
+   int code = WebRequest(method, url, "Content-Type: text/plain\r\n", timeout, data, result, resHeaders);
+   body = code == -1 ? "" : CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8);
+   return code;
+  }
+
+// true = Render har tatt imot (eller avvist for godt). false = prøv igjen senere.
+bool Send(const string method, const string url, string &body)
+  {
+   int code = HttpCall(method, url, 3000, body);
+   if(code == 200) { g_netFails = 0; g_netErr = ""; g_netOK = Secs(); return true; }
+   string err = "får ikke svar, prøver igjen";
+   if(code == -1 && GetLastError() == 4014) err = "legg til " + InpBaseUrl + " under Tools > Options > Expert Advisors";
+   if(code == 401) err = "feil InpKey";
+   if(err != g_netErr) Print("WZ_DCA: Telegram: ", err, " (", code, "). Handelen fortsetter.");
+   g_netErr = err;
+   if(code >= 400 && code < 500 && code != 401 && code != 404 && code != 408 && code != 429) return true;
+   g_netFails++;
+   g_nextNet = Secs() + (int)MathMin(60, 5 * MathPow(2, MathMin(g_netFails - 1, 4)));
+   return false;
+  }
+
+string RoundId(const int d, const datetime started) { return "R" + IntegerToString((long)started) + (d == 0 ? "L" : "S"); }
+
+string RoundUrl(const int d, const datetime started, const string state)
+  { return Url("round") + "&id=" + RoundId(d, started) + "&state=" + state + "&symbol=" + UrlEncode(_Symbol) + "&side=" + (d == 0 ? "BUY" : "SELL"); }
+
+string CV(const int i, const string key) { return g_pre + "C" + IntegerToString(i) + "_" + key; }
+
+// Lagrer en ferdig runde til Render har fått den. Overlever omstart.
+void KeepClosed(const int d, const double pl, const double lots, const double avg, const double exitPrice, const long why)
+  {
+   if(!NetOn()) return;
+   int slot = 0;
+   double oldest = 0;
+   for(int i = 0; i < CLOSED_SLOTS; i++)
+     {
+      double at = GVGet(CV(i, "at"), 0);
+      if(at <= 0) { slot = i; break; }
+      if(oldest == 0 || at < oldest) { oldest = at; slot = i; }
+     }
+   GlobalVariableSet(CV(slot, "d"), d);
+   GlobalVariableSet(CV(slot, "id"), (double)g_r[d].started);
+   GlobalVariableSet(CV(slot, "n"), g_r[d].placed);
+   GlobalVariableSet(CV(slot, "max"), g_r[d].maxAdd + 1);
+   GlobalVariableSet(CV(slot, "lot"), lots);
+   GlobalVariableSet(CV(slot, "avg"), avg);
+   GlobalVariableSet(CV(slot, "pl"), pl);
+   GlobalVariableSet(CV(slot, "px"), exitPrice);
+   GlobalVariableSet(CV(slot, "why"), (double)why);
+   GlobalVariableSet(CV(slot, "eq"), AccountInfoDouble(ACCOUNT_EQUITY));
+   GlobalVariableSet(CV(slot, "at"), (double)TimeCurrent());   // sist: gjør plassen gyldig
+  }
+
+string CloseReason(const long why)
+  {
+   if(why == DEAL_REASON_SL) return "SL";
+   if(why == DEAL_REASON_TP) return "TP";
+   if(why == DEAL_REASON_SO) return "SO";
+   if(why == DEAL_REASON_EXPERT) return "EA";
+   if(why == DEAL_REASON_CLIENT || why == DEAL_REASON_MOBILE || why == DEAL_REASON_WEB) return "MANUAL";
+   return "OTHER";
+  }
+
+string Goal()
+  { return "&base=" + DoubleToString(g_base, 2) + "&target=" + DoubleToString(InpTargetPct, 1); }
+
+// Eldste ferdige runde først. false = nettfeil.
+bool SendClosed()
+  {
+   for(int k = 0; k < 3; k++)
+     {
+      int slot = -1;
+      double oldest = 0;
+      for(int i = 0; i < CLOSED_SLOTS; i++)
+        {
+         double at = GVGet(CV(i, "at"), 0);
+         if(at > 0 && (slot < 0 || at < oldest)) { oldest = at; slot = i; }
+        }
+      if(slot < 0) return true;
+      string body, url = RoundUrl((int)GVGet(CV(slot, "d"), 0), (datetime)(long)GVGet(CV(slot, "id"), 0), "closed") +
+                         "&n=" + IntegerToString((int)GVGet(CV(slot, "n"), 1)) + "&max=" + IntegerToString((int)GVGet(CV(slot, "max"), 1)) +
+                         "&lot=" + DoubleToString(GVGet(CV(slot, "lot"), 0), 2) + "&avg=" + DoubleToString(GVGet(CV(slot, "avg"), 0), _Digits) +
+                         "&profit=" + DoubleToString(GVGet(CV(slot, "pl"), 0), 2) + "&exit=" + DoubleToString(GVGet(CV(slot, "px"), 0), _Digits) +
+                         "&reason=" + CloseReason((long)GVGet(CV(slot, "why"), -1)) + "&equity=" + DoubleToString(GVGet(CV(slot, "eq"), 0), 2) +
+                         "&age=" + IntegerToString((long)(TimeCurrent() - (datetime)(long)GVGet(CV(slot, "id"), 0))) + Goal();
+      if(!Send("POST", url, body)) return false;
+      GlobalVariableDel(CV(slot, "at"));
+     }
+   return true;
+  }
+
+// Melder en åpen runde når antall ordre, lot eller trailing er endret. Flyttet stopp høyst hvert minutt.
+bool SendOpen(const int d)
+  {
+   Stats s;
+   ReadStats(d, s);
+   if(s.count == 0 || g_r[d].placed <= 0 || g_r[d].started <= 0) { g_sent[d] = ""; return true; }
+   double stop = s.tightSL > 0 ? s.tightSL : HardStop(d, g_r[d].first, g_r[d].step), usd = 0, m = 0;
+   string key = RoundId(d, g_r[d].started) + "/" + IntegerToString(s.count) + "/" + DoubleToString(s.volume, 2) + "/" + (g_r[d].best > 0 ? "1" : "0");
+   bool moved = MathAbs(stop - g_sentStop[d]) > _Point;
+   if(key == g_sent[d] && (!moved || Secs() - g_sentAt[d] < 60)) return true;
+   if(!OrderCalcProfit(d == 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, s.volume, s.avg, stop, usd)) usd = 0;
+   double risk = LadderLoss(d, g_r[d].first, g_r[d].step, g_r[d].firstLot, g_r[d].maxAdd, m);
+   string body, url = RoundUrl(d, g_r[d].started, "open") + "&n=" + IntegerToString(g_r[d].placed) + "&max=" + IntegerToString(g_r[d].maxAdd + 1) +
+                      "&lot=" + DoubleToString(s.volume, 2) + "&avg=" + DoubleToString(s.avg, _Digits) +
+                      "&stop=" + DoubleToString(stop, _Digits) + "&stop_usd=" + DoubleToString(usd, 2) +
+                      "&risk=" + DoubleToString(MathMax(0, risk), 2) + "&trail=" + (g_r[d].best > 0 ? "1" : "0") +
+                      "&age=" + IntegerToString((long)(TimeCurrent() - g_r[d].started)) + Goal();
+   if(!Send("POST", url, body)) return false;
+   g_sent[d] = key; g_sentAt[d] = Secs(); g_sentStop[d] = stop;
+   return true;
+  }
+
+// Sier fra hvis stoppen har manglet hos megleren i over ett minutt.
+void Watch(const int d)
+  {
+   Stats s;
+   ReadStats(d, s);
+   if(s.count == 0) { g_noSL[d] = 0; return; }
+   bool missing = false;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = 0;
+      if(PickPosition(i, d, t) && PositionGetDouble(POSITION_SL) <= 0) missing = true;
+     }
+   if(!missing) { g_noSL[d] = 0; return; }
+   if(g_noSL[d] == 0) g_noSL[d] = TimeCurrent();
+   else if(g_noSL[d] > 1 && TimeCurrent() - g_noSL[d] > 60)
+     {
+      g_noSL[d] = 1;   // meldt
+      Notify("Feil: en " + Name(d) + "-ordre mangler stopp hos megleren. EA-en passer nivået selv og prøver igjen.");
+     }
+  }
+
+// /lukk fra Telegram: lukker alt på kontoen, også trades fra andre EA-er og trades tatt for hånd.
+void CloseAccount()
+  {
+   SetBlock("lukk alt fra Telegram");
+   for(int d = 0; d < 2; d++)
+      if(g_r[d].placed > 0 && !g_r[d].closing) { g_r[d].closing = true; SaveRound(d); }
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || (PositionGetString(POSITION_SYMBOL) == _Symbol && PositionGetInteger(POSITION_MAGIC) == InpMagic)) continue;
+      if(!g_trade.PositionClose(t) || !TradeDone()) Print("WZ_DCA: fikk ikke lukket ", t, " (", g_trade.ResultRetcode(), "), prøver igjen");
+     }
+  }
+
+void NetPump()
+  {
+   if(!NetOn()) return;
+   Watch(0);
+   Watch(1);
+   if(Secs() < g_nextNet) return;
+   string body;
+   while(ArraySize(g_msgs) > 0)
+     {
+      if(!Send("POST", Url("event") + "&text=" + UrlEncode(g_msgs[0]), body)) return;
+      int n = ArraySize(g_msgs);
+      for(int i = 1; i < n; i++) g_msgs[i - 1] = g_msgs[i];
+      ArrayResize(g_msgs, n - 1);
+     }
+   if(!SendClosed()) return;
+   for(int d = 0; d < 2; d++) if(!SendOpen(d)) return;
+   if(Secs() - g_lastHb < 10) return;
+   string halt = g_halt ? (GVGet(g_pre + "halt", 1) > 1 ? "target" : "full") : (g_dayHalt ? "day" : "");
+   bool algo = TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED);
+   string url = Url("heartbeat") + "&account=" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "&algo=" + (algo ? "1" : "0") +
+                "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") +
+                "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) + "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
+                "&pos=" + IntegerToString(PositionsTotal()) + "&ver=3.20&halt=" + halt;
+   if(!Send("GET", url, body)) return;
+   g_lastHb = Secs();
+   if(StringFind(body, "cmd=close_all") == 0) CloseAccount();
+   else if(StringFind(body, "block=") == 0)
+     {
+      int e = StringFind(body, ";");
+      SetBlock(e > 6 ? StringSubstr(body, 6, e - 6) : StringSubstr(body, 6));
+     }
+   else if(StringFind(body, "NONE") == 0) SetBlock("");
+  }
+
+// Sier fra hvorfor EA-en stopper (fjernet, MT5 lukket, nye innstillinger ...).
+void SendBye(const int reason)
+  {
+   if(!NetOn()) return;
+   string body;
+   HttpCall("POST", Url("bye") + "&reason=" + IntegerToString(reason), 1500, body);
   }
 //+------------------------------------------------------------------+

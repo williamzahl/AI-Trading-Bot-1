@@ -13,7 +13,7 @@
 #   2b. x1r2 -> konto2  (SMT-EMA-4, Pepperstone 62161676)     AKTIV, kopi av konto 1
 #   3. nyod2 -> ftmo1   (NY-OD-3, samme EA som nyod + InpBias, paa FTMO) AKTIV
 #   4. smt3 + nyod3 -> konto3 (SMT-EMA-4 + NY-OD-3, bare med nyhets-BIAS) fra 07.12.2026
-#   konto4: ingen EA fra 07.12.2026
+#   5. dca -> konto4 (WZ-DCA BTC, krypto-demo) fra 27.12.2026
 #
 # Hver EA melder seg med kontoens noekkel (InpKey) + sin strategi-id
 # (InpStrategyId). Render skiller EA-ene paa samme konto med strategi-id-en.
@@ -95,14 +95,14 @@ accounts:
       flatten_max_pct: 9.5
   konto4:
     name: Pepperstone 3
-    ea_key_env: EA_KEY_KONTO4        # ny tilfeldig noekkel i Render, lim samme inn i X1R-EA-en paa kontoen
+    ea_key_env: EA_KEY_KONTO4        # noekkel i Render, lim samme inn i WZ_DCA (InpKey) paa kontoen
     login: "62161682"                # PepperstoneUK-Demo («Strategi 4»)
     initial_balance: 50000           # startbalanse (P/L per konto = balanse − dette)
     program: pepperstone
     day_tz: Europe/Oslo
-    max_open_positions: 1            # bare SMT-X1R A/B/C paa denne kontoen
-    symbols: {NAS100: NAS100, US500: US500}
-    guards: {}
+    max_open_positions: 3            # WZ-DCA: opptil 3 ordre i samme runde
+    symbols: {NAS100: NAS100, US500: US500, BTCUSD: BTCUSD}
+    guards: {}                       # EA-en har egne grenser (4,5 % dag, 9,5 % totalt, +10 % maal) og melder dem
 
 # ------------------------------------------------------------------
 # PLANLAGT: kontoer som ikke er satt opp ennaa. Vises som egne plasser
@@ -226,7 +226,19 @@ strategies:
     mgmt: "Som NY-OD-3, pluss: ingen handel mot nyhets-BIAS laast 09:00 NY (NEUTRAL = tillatt)"
     # EA-en: NY_OD.mq5 v4.42, InpKey = EA_KEY_KONTO3, InpStrategyId = nyod3, InpBias = true, InpNewsBias = true
 
-  # Konto 4: ingen EA fra 07.12.2026. Gamle handler (x1r3 SMT-EMA-1, x1r4 SMT-EMA-2) ligger fortsatt i /trades.
+  dca:
+    name: WZ-DCA BTC                 # WZ_DCA.mq5 v3.20+, fra 27.12.2026
+    account: konto4
+    rounds: true                     # én handel og én Telegram-melding per runde (app/rounds.py)
+    enabled: true
+    mode: auto
+    magic: 261226                    # InpMagic i EA-en
+    symbols: [BTCUSD]
+    risk_pct: 4.4                    # InpRiskPercent. Marginen (1:2) gir ofte lavere risiko
+    mgmt: "Flere ordre i samme runde, én felles stopp hos megleren, ingen TP: bare trailing, stopper for dagen ved 4,5 % tap, stopper helt ved 9,5 % tap eller +10 %"
+    # EA-en: InpKey = verdien av EA_KEY_KONTO4, InpStrategyId = dca
+
+  # Konto 4 før 27.12.2026: gamle handler (x1r3 SMT-EMA-1, x1r4 SMT-EMA-2) ligger fortsatt i /trades.
 
 # ------------------------------------------------------------------
 # MAL for strategi 2-4. Fjern # foran linjene og fyll inn.

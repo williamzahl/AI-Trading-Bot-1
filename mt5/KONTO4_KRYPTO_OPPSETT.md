@@ -5,7 +5,7 @@ To EA-er, begge skrevet på nytt med fast stopp hos megleren:
 | Fil | Hva | Bruk |
 |---|---|---|
 | `WZ_TREND.mq5` | Følger trenden på BTCUSD og ETHUSD (D1-close mot EMA50, long og short) | **Anbefalt på konto 4** |
-| `WZ_DCA.mq5` | DCA/grid etter Robins idé (v3.10): BTC, 5 min, maks 2 påfyll, fast stopp, bare trailing | For å teste svært høy risk på demo |
+| `WZ_DCA.mq5` | DCA/grid etter Robins idé (v3.20): BTC, 5 min, maks 2 påfyll, fast stopp, bare trailing | For å teste svært høy risk på demo |
 
 ## Sett opp WZ_TREND
 1. **Fjern Simple_DCA fra BTCUSD-charten.** «Close all positions at end of test» står på `true`, så den lukker sine egne trades når du fjerner den. Sjekk i *Trade*-fanen at alle er borte.
@@ -27,7 +27,7 @@ Den åpner en handel med en gang, i retningen trenden har nå. Deretter ser den 
 | InpStopATR | 3.0 | Stopp = 3 x gjennomsnittlig dagsbevegelse |
 | InpMaxDDPct | 20 | Lukker og stopper EA-en ved 20 % fall fra høyeste balanse |
 
-## WZ_DCA v3.10: BTC, DCA uten TP, høy risk
+## WZ_DCA v3.20: BTC, DCA uten TP, høy risk
 Laget for **BTCUSD** på konto 4 (ca. 50 000). Ikke legg den på flere charts: ett tap er 4,4 %.
 
 1. Fjern andre EA-er fra konto 4 og sjekk at ingen gamle trades er åpne. Vakten regner på hele kontoen.
@@ -54,6 +54,26 @@ Laget for **BTCUSD** på konto 4 (ca. 50 000). Ikke legg den på flere charts: e
 Tall: `backtest/krypto_grid/RAPPORT_DCA.md`.
 
 Kontovaktene ser på hele kontoen. Kjører begge EA-ene samtidig, kan tap i den ene stoppe den andre.
+
+## WZ_DCA i Telegram (v3.20)
+Handelsreglene er de samme som i v3.10. Bytt gjerne mens en runde er åpen: EA-en finner den igjen.
+
+1. Render: *smt-webhook > Environment*, kopier verdien av `EA_KEY_KONTO4`. Mangler den, lag en lang tilfeldig nøkkel og lagre.
+2. MT5 på konto 4: *Tools > Options > Expert Advisors*, huk av «Allow WebRequest» og legg til `https://smt-webhook-4dgq.onrender.com`.
+3. Legg den nye `WZ_DCA.mq5` over den gamle i `MQL5\Experts`, åpne den i MetaEditor og trykk **F7** (*0 errors*). **Ikke fjern EA-en fra charten**, da beholder den innstillingene.
+4. På BTCUSD-charten: **F7**, lim nøkkelen inn i `InpKey`. Sjekk at `InpMaxDCAOrders` og `InpSLSteps` står som før. OK.
+5. På charten skal det stå **WZ_DCA v3.20** og **Telegram: tilkoblet**. `/status konto4` viser boten.
+
+| Du får melding om | Du får ikke melding om |
+|---|---|
+| Runde åpnet (oppdateres stille ved flere ordre og trailing) | Hvert påfyll og hver flytting av stoppen |
+| Runde lukket med resultat | Omstart, nye innstillinger, korte brudd |
+| Dagsstopp, full stopp, mål nådd | |
+| Feil: ordre uten stopp i over 1 min, 5 avviste ordre på rad, EA borte i 10 min | |
+
+- `/pause dca`: ingen nye runder og ingen flere ordre i en åpen runde. Stopp og trailing virker som før. `/resume dca` starter igjen.
+- `/lukk konto4 ja`: lukker alt på kontoen og setter boten på pause, ellers ville den åpnet en ny runde med en gang.
+- Pausen huskes i MT5 også hvis Render er nede. Uten kontakt handler boten videre som før.
 
 ## Hva testen viste
 Se `backtest/krypto_grid/RAPPORT.md`.

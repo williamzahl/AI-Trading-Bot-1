@@ -15,7 +15,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from app import config, guards, lifecycle, market, newsbias, registry, telegram_bot
+from app import config, guards, lifecycle, market, newsbias, registry, rounds, telegram_bot
 from app.db import SessionLocal, cas_setting, get_setting, set_setting, update_setting
 from app.executor import Skip, check_all, tag
 from app.models import EAState, Signal
@@ -885,6 +885,8 @@ def _group(s, sig: Signal) -> list[Signal]:
 def _close_text(strat, acc: Account, group: list[Signal]) -> str:
     """Én melding for en lukket handel (med påfyll): kode (TP/SL/tSL/MC/EA), P/L, R og varighet."""
     main, adds = group[0], group[1:]
+    if rounds.is_round(main):
+        return rounds.close_text(strat, acc, main)
     p = sum(r.close_profit or 0 for r in group) if all(r.close_profit is not None for r in group) else None
     out = outcome(main.close_reason, main.close_profit if not adds else p)
     icon = {"TP": "💰", "tSL": "💵", "SL": "❌" if (p or 0) < 0 else "➖", "MC": "✋", "?": "❔"}.get(
@@ -940,7 +942,7 @@ async def _send_close(acc: Account, strat, sig_id: int) -> None:
     text = _close_text(strat, acc, group)
     p = sum(r.close_profit or 0 for r in group)
     lines = [text]
-    prog = lifecycle.progress_line(acc)
+    prog = "" if rounds.is_round(group[0]) else lifecycle.progress_line(acc)
     if strat:
         trades, losses, pnl = guards.strategy_counts(strat, acc)
         outs = guards.strategy_outcomes(strat, acc)
@@ -1122,7 +1124,7 @@ async def record_modified(acc: Account, *, strategy: str, position: str, sl: str
 
 async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: str = "", vps: str = "",
                     balance: str = "", equity: str = "", positions: str = "", version: str = "",
-                    conn: str = "", mgmt: str = "", abc: str = "", nb: str = "") -> str:
+                    conn: str = "", mgmt: str = "", abc: str = "", nb: str = "", halt: str = "") -> str:
     """Svar: "NONE", "cmd=close_all;reason=risk" eller "block=<grunn>" (ingen nye handler).
     Konto med news_bias: filter faar i tillegg ";bias=LONG;only=long" (se app/newsbias.py)."""
     strat = _strat_for(acc, strategy)
@@ -1151,6 +1153,8 @@ async def heartbeat(acc: Account, *, strategy: str = "", login: str = "", algo: 
     await _ea_seen(acc, strat, algo, conn)
     await _note_mgmt(acc, strat, mgmt)
     await _note_abc(acc, strat, abc)
+    if strat and strat.rounds and (get_setting(f"ea_halt:{strat.id}") or "") != halt[:8]:
+        set_setting(f"ea_halt:{strat.id}", halt[:8])
     # Balanse/equity/posisjoner gjelder hele kontoen; alle EA-ene paa kontoen melder det samme
     guards.update_state(acc, login=login, balance=balance, equity=equity, positions=positions,
                         algo=algo, vps=vps, version=version)
@@ -1334,6 +1338,14 @@ async def record_event(acc: Account, *, strategy: str, text: str) -> None:
         icon = "🚨" if stop.group(1).startswith("Lukker") else "🛑"
         await _tell(_risk_event(acc, strat, f"{icon} {stop.group(1).upper()}",
                                 [_e(_norsk(stop.group(2)))]), html_mode=True, kind="risiko")
+        return
+    goal = re.match(r"Mål nådd: (.*)", text, re.S)
+    if goal:
+        await _tell(_risk_event(acc, strat, "🏆 MÅLET ER NÅDD", [_e(goal.group(1))]), html_mode=True, kind="konto")
+        return
+    fault = re.match(r"Feil: (.*)", text, re.S)
+    if fault:
+        await _tell(_risk_event(acc, strat, "⚠️ FEIL I EA-EN", [_e(fault.group(1))]), html_mode=True, kind="ea")
         return
     nd = re.match(r"Ingen [\w-]+-trade i dag: (.*)", text, re.S)
     if nd:
