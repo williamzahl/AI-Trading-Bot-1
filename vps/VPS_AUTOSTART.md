@@ -34,4 +34,4 @@ Vakta finner selv alle snarveier på skrivebordet som peker på en MT5-terminal 
 - **Strøm:** *Strømalternativer* > aldri dvale/hvilemodus.
 
 ## 5. Varsling
-Hvis en EA blir borte i over 30 sekunder (og MT5 ikke rakk å si fra selv), får du 🔴 OFFLINE i Telegram, og 🟢 ONLINE når EA-en sender igjen. Er den fortsatt borte etter 10 minutter, kommer én påminnelse (da har MT5 ofte startet uten EA-en på chartet). Åpne handler har alltid SL/TP liggende hos megleren, så de er beskyttet selv om MT5 er nede.
+Er en EA borte i over 10 minutter mens markedet er åpent, får du 🔴 OFFLINE i Telegram, og 🟢 ONLINE når den er tilbake. Korte brudd, omstarter og stengt marked gir ingen melding. Åpne handler har alltid SL/TP liggende hos megleren, så de er beskyttet selv om MT5 er nede.
