@@ -28,6 +28,18 @@ Full stopp teller også når det er mindre enn en kvart runde igjen til -9,5 %, 
 
 Oppsettet er valgt blant ca. 100 varianter på de samme dataene. Regn med litt dårligere tall live.
 
+## Konto 4 med 1:2 giring på krypto
+Marginen begrenser lot, så færre påfyll gir større ordrer. 1 159 startdatoer, v3.10, 7 dager: nådde +10 % / full stopp først.
+
+| Oppsett | Alle | 2020-23 | 2024-26 | Siste 12 mnd |
+|---|---|---|---|---|
+| Standard (2 påfyll, stopp 1 steg) | 18 / 8 | 21 / 9 | 15 / 6 | 13 / 3 |
+| 1 påfyll, stopp 1 steg | 25 / 14 | 31 / 17 | 19 / 10 | 21 / 4 |
+| **1 påfyll, stopp 2 steg (valgt)** | **25 / 11** | 26 / 13 | 23 / 9 | 22 / 6 |
+| 0 påfyll, steg 5 (ikke DCA) | 32 / 23 | 36 / 25 | 27 / 20 | 25 / 14 |
+
+Videre steg med 2 påfyll ble dårligere (290 startdatoer, 95 % av marginen): steg 3 / 5 / 6 / 8 ga 23 / 12 / 10 / 4 % på en uke. Å bruke 95 % i stedet for 80 % av marginen ga noen prosentpoeng mer, men krever ny kode.
+
 ## Utgang, siste 12 måneder mot hele perioden
 Sum i % ved 1 % risiko per runde, BTC, dagstrend på (28.11.2025-27.11.2026 / juli 2020-nov. 2026).
 

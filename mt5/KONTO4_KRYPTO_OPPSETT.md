@@ -47,6 +47,8 @@ Laget for **BTCUSD** på konto 4 (ca. 50 000). Ikke legg den på flere charts: e
 | InpTargetPct | 10 | Lukker alt og stopper på +10 % |
 | InpDailyLossPct / InpMaxLossPct | 4,5 / 9,5 | Stopper for dagen / helt |
 
+**Konto 4 har ca. 1:2 giring på krypto.** Marginen, ikke `InpRiskPercent`, setter da grensen. Bruk `InpMaxDCAOrders` = 1 og `InpSLSteps` = 2 der. Da blir hver ordre ca. 0,81 lot i stedet for 0,53, og full trapp taper ca. 870 USD i stedet for 680. Resten står.
+
 **Nytt forsøk** etter mål eller full stopp: sett `InpResetHalt` til true, trykk OK, og sett den tilbake til false. Startkapitalen blir da balansen nå (når InpInitialBalance er 0).
 
 Tall: `backtest/krypto_grid/RAPPORT_DCA.md`.
