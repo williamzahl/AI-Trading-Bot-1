@@ -8,3 +8,5 @@
   `tester=0` (oppfører seg som live), `verbose=1`, `lotmin`, `margin`.
 - `--timer` til build.py for EA-er som bare bruker OnTimer (Simple_DCA). Støtter bare D1 for iMA/iATR.
 - Kontraktstørrelse er 1, servertid UTC+2. En ren bygging her er ikke det samme som at MetaEditor godtar filen.
+- Nettkall (WebRequest) går aldri ut: `tester=0 InpKey=x httplog=fil` skriver dem til en fil, og `httpcmd=fil` med linjer `fra til svar`
+  (servertid) styrer svaret på heartbeat, f.eks. `block=pauset`, `cmd=close_all` eller `FAIL` for nettbrudd.

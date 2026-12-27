@@ -25,6 +25,16 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+HALTS = {"day": "dagstap nådd, handler igjen etter midnatt",
+         "target": "målet er nådd (nytt forsøk: InpResetHalt)",
+         "full": "full stopp (nytt forsøk: InpResetHalt)"}
+
+
+def ea_halt(strat: Strategy) -> str | None:
+    """Stopp EA-en har satt selv (meldt i heartbeat), som tekst."""
+    return HALTS.get(get_setting(f"ea_halt:{strat.id}") or "")
+
+
 def aware(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None

@@ -91,6 +91,7 @@ class Strategy:
     notify_info: bool = False
     abc: bool = False  # A/B/C-risiko (SMT-EMA-2): vises som «Risiko: A/B/C» i /status
     atr_risk: bool = False  # ATR-risiko (SMT-EMA-4): x0,5 i rolig marked, x1,25 ellers, vises i /status
+    rounds: bool = False  # EA-en handler i runder med flere ordre (WZ_DCA): én handel og én melding per runde, se app/rounds.py
     bias_locked: bool = False  # nyhets-BIAS: bruk BIAS laast 09:00 NY (NY-OD) i stedet for loepende
     mgmt: str = ""  # risikokontroll i EA-en, vises i /strategier (X1R melder sitt eget valg)
     report_every: int = 0  # milepæl-melding i Telegram etter hver N. lukkede trade (0 = av)
@@ -288,6 +289,8 @@ def _parse_strategy(sid: str, d: dict, accounts: dict) -> Strategy:
         kw["abc"] = bool(d["abc"])
     if d.get("atr_risk"):
         kw["atr_risk"] = bool(d["atr_risk"])
+    if d.get("rounds"):
+        kw["rounds"] = bool(d["rounds"])
     if d.get("bias_locked"):
         kw["bias_locked"] = bool(d["bias_locked"])
     if d.get("report_every"):

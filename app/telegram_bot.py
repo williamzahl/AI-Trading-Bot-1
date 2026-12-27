@@ -345,7 +345,7 @@ def _num(n: int) -> str:
 
 
 def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str]:
-    why = guards.strategy_block(strat, acc)
+    why = guards.strategy_block(strat, acc) or guards.ea_halt(strat)
     ea = _ea_for(strat, acc)
     lines = [f"<b>{html.escape(strat.name)}</b> · <code>{strat.magic}</code>",
              "   " + ("✅ Handel: PÅ" if not why else f"⛔ Handel: {html.escape(why)}"),
@@ -359,6 +359,9 @@ def _strategy_lines(strat: registry.Strategy, acc: registry.Account) -> list[str
                 and (seen is None or off[1] > guards.aware(seen).timestamp())):
         lines.append("   ⚠️ MT5 er ikke logget inn på noen konto" if off[0] == "0"
                      else f"   ⚠️ MT5 er logget inn på feil konto ({html.escape(off[0])})")
+    if strat.rounds:
+        from app import rounds  # lokal import: rounds importerer denne modulen
+        lines += rounds.status_lines(strat)
     risk = _risk_lines(strat)
     if risk:  # egen blokk med luft over og under (bare SMT-EMA-2)
         lines += [""] + risk + [""]
@@ -486,7 +489,7 @@ STATUS_SLOTS = 4  # antall kontoplasser i /status; ledige vises som «ledig plas
 
 
 def _light(strat: registry.Strategy, acc: registry.Account) -> str:
-    if guards.account_block(acc) or guards.strategy_block(strat, acc):
+    if guards.account_block(acc) or guards.strategy_block(strat, acc) or guards.ea_halt(strat):
         return "⛔"
     ea = _ea_for(strat, acc)
     seen = (getattr(ea, "last_seen", None) or getattr(ea, "last_poll", None)) if ea is not None else None
@@ -888,6 +891,9 @@ def trade_text(arg: str) -> str:
         return f"Handel #{sig_id}: kontoen finnes ikke lenger."
     if any(r.closed_at is None for r in group):
         m = group[0]
+        from app import rounds  # lokal import: rounds importerer denne modulen
+        if rounds.is_round(m):
+            return rounds.open_text(strat, acc, m)
         return (f"{html.escape(strat.name if strat else '?')} · {html.escape(acc.name)}\n"
                 f"🟡 Handel #{m.id} er fortsatt åpen\n\n{html.escape(m.signal or '')} {m.exec_lot or 0:g} lot · "
                 f"entry {m.exec_price} · SL {m.cur_sl if m.cur_sl is not None else m.exec_sl} · "
@@ -989,7 +995,7 @@ def strategies_text() -> str:
             on = "✅ PÅ" if st.enabled else "⛔ AV"
             risk = f"{st.risk_pct:g} %" if st.risk_pct is not None else f"{st.risk_usd:g} $"
             lines += ["", f"<b>{html.escape(st.name)}</b> · {st.id} · {on}",
-                      "", f"💰 Risiko: {risk} per handel"]
+                      "", f"💰 Risiko: opptil {risk} per runde" if st.rounds else f"💰 Risiko: {risk} per handel"]
             lines += _abc_lines(st)
             if st.max_losses_per_day:
                 lines += ["", f"🛑 Maks {st.max_losses_per_day} tap per dag", "<i>(stopper dårlige dager)</i>"]
@@ -1231,7 +1237,12 @@ async def _handle_message(msg: dict) -> None:
             await _reply(chat_id, f"Dette lukker ALLE posisjoner på {acc.name}. Skriv /lukk {acc.id} ja for å bekrefte.")
         else:
             guards.request_flatten(acc)
-            await _reply(chat_id, f"🚨 {acc.name}: EA-en lukker alle posisjoner ved neste kontakt (innen sekunder).")
+            res = f"🚨 {acc.name}: EA-en lukker alle posisjoner ved neste kontakt (innen sekunder)."
+            for st in registry.get().strategies_for(acc.id):
+                if st.rounds and st.enabled:  # ville ellers åpnet en ny runde med en gang
+                    guards.set_paused("strat", st.id, True)
+                    res += f"\n⛔ {st.name} er satt på pause. Start igjen med /resume {st.id}"
+            await _reply(chat_id, res)
     elif cmd == "/siste":
         with SessionLocal() as s:
             q = s.query(Signal)

@@ -9,7 +9,7 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Requ
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import text
 
-from app import config, ea_bridge, nyodmon, registry, telegram_bot
+from app import config, ea_bridge, nyodmon, registry, rounds, telegram_bot
 from app.db import engine, init_db
 from app.intel import newsbot, service as intel
 from app.intel.web import router as intel_router
@@ -265,13 +265,13 @@ async def mt5_heartbeat(key: str = Query(...), strategy: str = Query(""), accoun
                         algo: str = Query(""), vps: str = Query(""), balance: str = Query(""),
                         equity: str = Query(""), pos: str = Query(""), ver: str = Query(""),
                         conn: str = Query(""), mgmt: str = Query(""), abc: str = Query(""),
-                        nb: str = Query("")):
+                        nb: str = Query(""), halt: str = Query("")):
     """Status fra en EA som handler selv. Svar: NONE, cmd=close_all;reason=.. eller block=<grunn>,
     pluss ";bias=..;only=long|short" paa kontoer med nyhets-BIAS-filter."""
     acc = ea_account(key)
     return await ea_bridge.heartbeat(acc, strategy=strategy, login=account, algo=algo, vps=vps,
                                      balance=balance, equity=equity, positions=pos, version=ver, conn=conn,
-                                     mgmt=mgmt, abc=abc, nb=nb)
+                                     mgmt=mgmt, abc=abc, nb=nb, halt=halt)
 
 
 @app.post("/mt5/bye", response_class=PlainTextResponse)
@@ -294,6 +294,18 @@ async def mt5_opened(request: Request, key: str = Query(...), strategy: str = Qu
     sig_id = await ea_bridge.record_opened(acc, strategy=strategy, symbol=symbol, side=side, position=position,
                                            price=price, sl=sl, tp=tp, lot=lot, risk=risk, extra=extra)
     return f"id={sig_id}" if sig_id else "IGNORED"
+
+
+@app.post("/mt5/round", response_class=PlainTextResponse)
+async def mt5_round(request: Request, background: BackgroundTasks, key: str = Query(...),
+                    strategy: str = Query(...), id: str = Query(...)):
+    """Hele tilstanden til en runde (WZ_DCA). EA-en sender den på nytt til den får OK, så svaret
+    venter aldri på Telegram."""
+    acc = ea_account(key)
+    job = rounds.record(acc, strategy, id[:64], {k: v[:64] for k, v in request.query_params.items()})
+    if job:
+        background.add_task(*job)
+    return "OK"
 
 
 @app.post("/mt5/event", response_class=PlainTextResponse)
