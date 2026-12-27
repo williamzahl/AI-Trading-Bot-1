@@ -56,7 +56,7 @@ Exit-, flytt-SL- og ukjente varsler lagres som info og blir aldri nye ordre.
 
 Dagsrapport sendes kl. `DAILY_SUMMARY_TIME` (norsk tid, standard 23:00), bare mandag–fredag.
 
-I helga (fredag 17:00 til søndag 18:00 NY-tid) kommer ingen EA/MT5-varsler (OFFLINE, MT5 lukket, Algo av, megler borte, «Startet på nytt»), med mindre det har vart i over `WEEKEND_ALERT_SECONDS` (standard 1 døgn). Er noe fortsatt galt når markedet åpner, kommer varselet da.
+EA/MT5-varsler (`app/market.py`, `app/ea_bridge.py`): 🔴 OFFLINE kommer først når en EA har vært borte, Algo av eller megleren borte i over 10 minutter (`OFFLINE_ALERT_SECONDS`) mens markedet til boten er åpent, og høyst én gang per time per EA. 🟢 ONLINE kommer bare etter et OFFLINE. Korte brudd og omstarter gir ingen melding. NAS100/US500 regnes som stengt i helga, 17–18 NY-tid hver dag og på amerikanske helligdager. Strategier med BTC/ETH i `symbols` er åpne hele døgnet.
 
 ## Miljøvariabler i Render
 | Variabel | |
@@ -66,7 +66,7 @@ I helga (fredag 17:00 til søndag 18:00 NY-tid) kommer ingen EA/MT5-varsler (OFF
 | `EA_KEY_FTMO1` (osv.) | Én nøkkel per konto, samme som `InpKey` i EA-en på den kontoen |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram |
 | `DAILY_SUMMARY_TIME` | `HH:MM`, tom = ingen dagsrapport |
-| `WEEKEND_ALERT_SECONDS` | Helg: EA/MT5-varsel bare etter så lang stillhet (standard 86400 = 1 døgn) |
+| `OFFLINE_ALERT_SECONDS` | Hvor lenge en EA må være borte i åpent marked før OFFLINE sendes (standard 600) |
 
 ## Oppsett av en ny konto i MT5 (f.eks. FTMO)
 1. Installer en **egen** MT5 for kontoen (egen mappe), f.eks. FTMOs MT5-installer, eller kopier

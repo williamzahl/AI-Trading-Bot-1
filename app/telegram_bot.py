@@ -135,7 +135,7 @@ NOTIFY = {
     "hopp": "⏭ Signal ikke tatt / ingen trade i dag",
     "sl": "✋ SL/TP flyttet manuelt",
     "risiko": "🛑 Risikovakter (dagsstopp, kontostopp)",
-    "ea": "🖥 EA/MT5 online, offline og Algo",
+    "ea": "🖥 EA/MT5 borte over 10 min i åpent marked",
     "konto": "🏁 Konto: mål nådd, bestått, stengt",
     "milepael": "🏆 Milepæler",
     "rapport": "🗓 Dagsrapport",

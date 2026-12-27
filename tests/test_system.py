@@ -254,10 +254,7 @@ def test_standalone_ea_strategy_pause_blocks(setup):
     assert c.get("/mt5/heartbeat", params={"key": "feil"}).status_code == 401
 
 
-def test_early_loss_warning_algo_off_and_ea_down(setup):
-    import asyncio as aio
-    from datetime import timedelta
-    from app import ea_bridge, guards
+def test_early_loss_warning(setup):
     c = setup
     hb(c, balance=50000)
     hb(c, balance=50000, equity=48900)            # 2.2 % tap: halvveis mot 4 %
@@ -266,26 +263,6 @@ def test_early_loss_warning_algo_off_and_ea_down(setup):
     assert sum("Dagens tap er" in m for m in SENT) == 1
     hb(c, balance=50000, equity=48400)            # 3.2 %: tre fjerdedeler
     assert any("Dagens tap er 3.20 %" in m for m in SENT)
-    c.get("/mt5/heartbeat", params={"key": "ftmo-key", "strategy": "x1r", "account": "1515466555",
-                                    "algo": "0", "vps": "1", "balance": 50000, "equity": 48400, "pos": 0})
-    assert any("Algo Trading er slått AV i MT5" in m for m in SENT)
-    with SessionLocal() as s:
-        st = s.get(EAState, "x1r")
-        st.last_seen = guards.now_utc() - timedelta(minutes=10)
-        s.commit()
-
-    ea_bridge.WATCHDOG_STARTUP_GRACE = 0
-
-    async def one_round():
-        task = aio.create_task(ea_bridge.ea_watchdog_loop())
-        await aio.sleep(0.2)
-        task.cancel()
-    aio.run(one_round())
-    ea_bridge.WATCHDOG_STARTUP_GRACE = 60
-    assert any("Ingen kontakt på" in m and "🔴 OFFLINE" in m for m in SENT)
-    hb(c, balance=50000, equity=48400)
-    assert any("🟢 ONLINE" in m and "Var borte i" in m for m in SENT)
-    assert any("Algo Trading er på igjen" in m for m in SENT)
 
 
 def test_nyod_trade_message_has_setup_info(setup):
@@ -297,44 +274,6 @@ def test_nyod_trade_message_has_setup_info(setup):
     assert r.text.startswith("id=")
     msg = SENT[-1]
     assert "TRADE TATT" in msg and "Range: 26900.0 – 26990.0" in msg and "+7.2 bp" in msg and "Halvert risiko" in msg
-
-
-def test_ea_bye_reason_and_broker_connection(setup, monkeypatch):
-    from app import config
-    c = setup
-    hb(c)
-    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "5"})  # innstillinger endret
-    assert not any("🔴 OFFLINE" in m for m in SENT)
-    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "1"})
-    assert any("❓ EA-en ble fjernet fra chartet" in m for m in SENT)
-    hb(c)
-    assert any("🟢 ONLINE" in m and "Var borte i" in m for m in SENT)
-    monkeypatch.setattr(config, "CONN_LOST_ALERT_SECONDS", 0)
-    p = {"key": "ftmo-key", "strategy": "x1r", "account": "1515466555", "algo": "1", "vps": "1",
-         "balance": 50000, "equity": 50000, "pos": 0, "conn": "0"}
-    c.get("/mt5/heartbeat", params=p)
-    c.get("/mt5/heartbeat", params=p)
-    assert sum("mistet forbindelsen til megleren" in m for m in SENT) == 1
-    c.get("/mt5/heartbeat", params=dict(p, conn="1"))
-    assert any("Forbindelsen til megleren er tilbake" in m for m in SENT)
-
-
-def test_startup_message_becomes_online_once(setup):
-    from datetime import timedelta
-    from app import guards
-    c = setup
-    hb(c)
-    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
-                                 "text": "X1R v3.01 startet paa konto 1515466555. Leste 5999/6000 1M-bars, siste x. Handler US100.cash."})
-    assert sum("🟢 ONLINE" in m and "Startet på nytt" in m for m in SENT) == 1
-    with SessionLocal() as s:
-        st = s.get(AccountState, "ftmo1")
-        st.last_poll = guards.now_utc() - timedelta(minutes=6)
-        s.commit()
-    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "9"})
-    hb(c)
-    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r", "text": "X1R v3.01 startet paa konto 1."})
-    assert sum("Var borte i" in m for m in SENT) == 1
 
 
 def hb2(c, strategy, key="ftmo-key", login="1515466555", **kw):
@@ -372,7 +311,7 @@ def test_two_eas_on_same_ftmo_account_are_tracked_separately(setup):
     assert "v3.10" in txt and "v4.20" in txt
     # Bare NY-OD-3 forsvinner: OFFLINE gjelder bare den
     with SessionLocal() as s:
-        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(minutes=10)
+        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(minutes=11)
         s.commit()
     SENT.clear()
     aio.run(ea_bridge.check_eas())
@@ -510,35 +449,6 @@ def test_week_and_month_pnl_skip_reset_account(setup):
     assert "P/L siste 7 dager: +0 $" in telegram_bot.status_text()
 
 
-def test_mt5_closed_gives_one_message_per_account(setup):
-    from datetime import timedelta
-    from app import ea_bridge, guards
-    c = setup
-    hb2(c, "x1r", ver="3.10")
-    hb2(c, "nyod2", ver="4.20")
-    SENT.clear()
-    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "9"})
-    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "9"})
-    assert len(SENT) == 1 and "SMT-EMA-4 + NY-OD-3" in SENT[0] and "MT5 ble lukket på VPS-en" in SENT[0]
-    with SessionLocal() as s:
-        for eid in ("x1r", "nyod2"):
-            s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(minutes=5)
-        s.commit()
-    asyncio.run(ea_bridge.check_eas())
-    assert len(SENT) == 1  # alt meldt
-    # Krasj uten bye: watchdog samler begge EA-ene på kontoen i én melding
-    hb2(c, "x1r", ver="3.10")
-    hb2(c, "nyod2", ver="4.20")
-    with SessionLocal() as s:
-        for eid in ("x1r", "nyod2"):
-            s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(minutes=5)
-        s.commit()
-    SENT.clear()
-    asyncio.run(ea_bridge.check_eas())
-    assert len(SENT) == 1 and "🔴 OFFLINE\nSMT-EMA-4 + NY-OD-3" in SENT[0] and "Ingen kontakt på" in SENT[0]
-
-
-
 def test_account_switch_gives_one_clear_message(setup):
     """Begge EA-ene bytter til en annen konto: én FEIL KONTO-melding, ingen ONLINE, ingen falsk OFFLINE."""
     from datetime import timedelta
@@ -557,11 +467,11 @@ def test_account_switch_gives_one_clear_message(setup):
     # 10 min senere: EA-vakta sier ikke «ingen kontakt», fordi EA-ene lever paa feil konto
     with SessionLocal() as s:
         for e in ("x1r", "nyod2"):
-            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(minutes=10)
+            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(minutes=11)
         s.commit()
     from app.db import set_setting
     for e in ("x1r", "nyod2"):  # byttet konto rett etter siste kontakt
-        set_setting(f"offacct_first:{e}", str(int((guards.now_utc() - timedelta(minutes=10)).timestamp())))
+        set_setting(f"offacct_first:{e}", str(int((guards.now_utc() - timedelta(minutes=11)).timestamp())))
     hb2(c, "x1r", login="1515452918"); hb2(c, "nyod2", login="1515452918")
     asyncio.run(ea_bridge.check_eas())
     assert len(SENT) == 1
@@ -670,41 +580,6 @@ def test_pnl_respects_reset_even_without_account_id(setup):
     assert telegram_bot.pnl_rows(now - timedelta(days=7), now)["x1r"][3] == 750.0
     guards.reset_account(registry.get().account("ftmo1"))
     assert "x1r" not in telegram_bot.pnl_rows(now - timedelta(days=7), now + timedelta(seconds=1))
-
-
-def test_restart_after_silent_close_says_how_long(setup):
-    from datetime import timedelta
-    from app import guards
-    from app.models import EAState
-    c = setup
-    hb2(c, "x1r")
-    with SessionLocal() as s:
-        st = s.get(EAState, "x1r")
-        st.last_seen = guards.now_utc() - timedelta(minutes=3)
-        s.commit()
-    SENT.clear()
-    hb2(c, "x1r")   # MT5 er startet igjen uten at «MT5 ble lukket» kom fram
-    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
-                                 "text": "X1R v3.40 startet paa konto 1515466555. Leste 5999/6000 1M-bars, siste x."})
-    m = [x for x in SENT if "🟢 ONLINE" in x]
-    assert len(m) == 1 and "Startet på nytt etter 3 min uten kontakt" in m[0] and "MT5 ble trolig lukket" in m[0]
-
-
-def test_restart_gap_when_startup_message_comes_before_heartbeat(setup):
-    from datetime import timedelta
-    from app import guards
-    from app.models import EAState
-    c = setup
-    hb2(c, "x1r")
-    with SessionLocal() as s:
-        st = s.get(EAState, "x1r")
-        st.last_seen = guards.now_utc() - timedelta(minutes=2)
-        s.commit()
-    SENT.clear()
-    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "x1r",
-                                 "text": "X1R v3.40 startet paa konto 1515466555. Leste 5999/6000 1M-bars, siste x."})
-    m = [x for x in SENT if "🟢 ONLINE" in x]
-    assert len(m) == 1 and "Startet på nytt etter 2 min uten kontakt" in m[0]
 
 
 def _open_close(c, strategy, pos, profit, reason="SL", kind=None, key="ftmo-key"):
@@ -828,28 +703,6 @@ def test_overnight_trade_counts_and_day_start(setup):
     assert guards.get_state("ftmo1").day_start_balance == 50000
 
 
-def test_still_offline_reminder_once(setup):
-    from datetime import timedelta
-    from app import ea_bridge, guards
-    c = setup
-    hb2(c, "x1r", ver="3.10")
-    with SessionLocal() as s:
-        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(minutes=1)
-        s.commit()
-    SENT.clear()
-    asyncio.run(ea_bridge.check_eas())
-    assert len(SENT) == 1 and "🔴 OFFLINE" in SENT[0] and "ONLINE» når EA-en er tilbake" in SENT[0]
-    with SessionLocal() as s:
-        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(minutes=11)
-        s.commit()
-    asyncio.run(ea_bridge.check_eas())
-    asyncio.run(ea_bridge.check_eas())
-    assert len(SENT) == 2 and "FORTSATT OFFLINE" in SENT[1] and "US100-chartet" in SENT[1]
-    SENT.clear()
-    hb2(c, "x1r", ver="3.10")
-    assert any("🟢 ONLINE" in m for m in SENT)
-
-
 def test_wrong_strategy_id_after_readd_gives_clear_alert_and_no_online(setup):
     c = setup
     hb2(c, "x1r", ver="3.52")
@@ -869,8 +722,8 @@ def test_mt5_closed_gives_one_offline_and_one_online_for_two_eas(setup):
     c = setup
     hb2(c, "x1r", ver="3.52"); hb2(c, "nyod2", ver="4.31")
     with SessionLocal() as s:
-        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(seconds=40)
-        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(seconds=25)
+        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(seconds=640)
+        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(seconds=590)
         s.commit()
     SENT.clear()
     asyncio.run(ea_bridge.check_eas())
@@ -886,11 +739,11 @@ def test_mt5_closed_gives_one_offline_and_one_online_for_two_eas(setup):
     assert "v3.52" in on[0] and "v4.31" in on[0] and "Ikke tilbake" not in on[0]
     # Bare én kommer tilbake: etter ventetiden sier meldingen hvem som mangler
     from app.db import set_setting
-    for e in ("x1r", "nyod2"):  # forrige ONLINE var for lenge siden
-        set_setting(f"ea_online_at:{e}", "0")
+    for e in ("x1r", "nyod2"):  # forrige OFFLINE var for lenge siden
+        set_setting(f"offline_told:{e}", "0")
     with SessionLocal() as s:
         for e in ("x1r", "nyod2"):
-            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(minutes=2)
+            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(minutes=12)
         s.commit()
     asyncio.run(ea_bridge.check_eas())
     SENT.clear()
@@ -909,7 +762,7 @@ def test_offline_sent_even_if_mt5_restarts_without_login_first(setup):
     hb2(c, "x1r")
     with SessionLocal() as s:
         st = s.query(EAState).first()
-        st.last_seen = guards.now_utc() - timedelta(minutes=2)
+        st.last_seen = guards.now_utc() - timedelta(minutes=12)
         eid = st.id
         s.commit()
     now = guards.now_utc().timestamp()
@@ -917,7 +770,7 @@ def test_offline_sent_even_if_mt5_restarts_without_login_first(setup):
     set_setting(f"offacct_first:{eid}", str(int(now)))
     SENT.clear()
     asyncio.run(ea_bridge.check_eas())
-    assert any("🔴 OFFLINE" in m for m in SENT)
+    assert any("🔴 OFFLINE" in m and "ikke logget inn" in m for m in SENT)
 
 
 def test_offline_is_retried_if_telegram_send_fails(setup, monkeypatch):
@@ -927,7 +780,7 @@ def test_offline_is_retried_if_telegram_send_fails(setup, monkeypatch):
     c = setup
     hb2(c, "x1r")
     with SessionLocal() as s:
-        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(seconds=40)
+        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(seconds=640)
         s.commit()
 
     async def failing(method, **payload):
@@ -962,11 +815,11 @@ def test_close_all_terminals_in_order_gives_offline_for_each(setup, monkeypatch)
             s.get(EAState, eid).last_seen = guards.now_utc() - timedelta(seconds=sec)
             s.commit()
     SENT.clear()
-    age("x1r", 25); age("nyod2", 25)          # konto 1 lukket først
+    age("x1r", 625); age("nyod2", 625)          # konto 1 lukket først
     asyncio.run(ea_bridge.check_eas())
-    age("nyod", 22)                            # konto 2
+    age("nyod", 622)                            # konto 2
     asyncio.run(ea_bridge.check_eas())
-    age("x1r3", 21)                            # konto 3
+    age("x1r3", 621)                            # konto 3
     asyncio.run(ea_bridge.check_eas())
     asyncio.run(ea_bridge.check_eas())
     off = [m for m in SENT if "🔴 OFFLINE" in m]
@@ -1001,7 +854,7 @@ def test_two_processes_one_offline_and_one_online_per_account(setup, monkeypatch
     monkeypatch.setattr(ea_bridge, "_ME", "B")
 
     with SessionLocal() as s:
-        for e, sec in (("x1r", 30), ("nyod2", 30), ("nyod", 26), ("x1r3", 22)):
+        for e, sec in (("x1r", 630), ("nyod2", 630), ("nyod", 626), ("x1r3", 622)):
             s.get(EAState, e).last_seen = guards.now_utc() - timedelta(seconds=sec)
         s.commit()
     SENT.clear()
@@ -1039,10 +892,12 @@ def test_no_false_offline_right_after_online_from_startup_message(setup, monkeyp
     hb2(c, "x1r", ver="3.54"); hb2(c, "nyod2", ver="4.32")
     c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "1"})
     c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "1"})
-    with SessionLocal() as s:  # fjernet for 2,5 min siden
+    with SessionLocal() as s:  # fjernet for 11 min siden
         for e in ("x1r", "nyod2"):
-            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(seconds=150)
+            s.get(EAState, e).last_seen = guards.now_utc() - timedelta(seconds=660)
         s.commit()
+    asyncio.run(ea_bridge.check_eas())
+    assert sum("🔴 OFFLINE" in m for m in SENT) == 1
     hb2(c, "x1r", ver="3.54")  # SMT-EMA-1 tilbake først (venter på NY-OD-3 i samlet ONLINE)
 
     async def watch_while_sending(method, **payload):
@@ -1143,95 +998,21 @@ def test_manual_trade_reported_as_own_strategy(setup):
     assert "✋ Manuelt" in tb.daily_summary_text() and "✋ Manuelt" in tb.pnl_text()
 
 
-def test_bye_on_process_without_telegram_still_gives_offline(setup, monkeypatch):
-    """EA fjernet fra chartet, men bye-meldingen traff en prosess uten Telegram: EA-vakta skal melde OFFLINE."""
-    from datetime import timedelta
-    from app import ea_bridge, guards
-    c = setup
-    hb2(c, "x1r"); hb2(c, "nyod2")
-    on = telegram_bot.enabled
-    monkeypatch.setattr(telegram_bot, "enabled", lambda: False)
-    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "x1r", "reason": "1"})
-    monkeypatch.setattr(telegram_bot, "enabled", on)
-    assert not any("OFFLINE" in m for m in SENT)
-    with SessionLocal() as s:
-        s.get(EAState, "x1r").last_seen = guards.now_utc() - timedelta(seconds=60)
-        s.commit()
-    hb2(c, "nyod2")
-    asyncio.run(ea_bridge.check_eas())
-    assert sum("🔴 OFFLINE" in m and "SMT-EMA-4" in m for m in SENT) == 1, SENT
-
-
 def test_config_change_after_offline_also_gives_online(setup):
     """EA fjernet (OFFLINE meldt) og lagt på igjen med ny risiko: både «Endring i EA» og ONLINE."""
+    from app import ea_bridge, guards
     c = setup
     hb2(c, "nyod2")
     t = "NY-OD v4.43 startet paa konto 1515466555. Modus CHALLENGE, risiko {} %."
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("0.75")})
     c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "1"})
+    with SessionLocal() as s:
+        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(minutes=11)
+        s.commit()
+    asyncio.run(ea_bridge.check_eas())
     assert any("OFFLINE" in m for m in SENT)
     SENT.clear()
     c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2", "text": t.format("1.00")})
     assert any("Endring i EA" in m for m in SENT) and any("ONLINE" in m for m in SENT), SENT
 
 
-def test_weekend_window():
-    from app import guards
-    ny = __import__("zoneinfo").ZoneInfo("America/New_York")
-    w = lambda *a: guards.weekend(datetime(*a, tzinfo=ny))
-    assert not w(2026, 12, 18, 16, 59)   # fredag før stenging
-    assert w(2026, 12, 18, 17, 0)        # fredag 17:00 NY = 23:00 norsk tid
-    assert w(2026, 12, 19, 12, 0)        # lørdag
-    assert w(2026, 12, 20, 17, 59)       # søndag før åpning
-    assert not w(2026, 12, 20, 18, 0)    # søndag 18:00 NY: markedet åpner
-    assert not w(2026, 12, 21, 3, 0)     # mandag
-
-
-def test_weekend_no_ea_alerts_unless_over_one_day(setup, monkeypatch):
-    from app import ea_bridge, guards
-    c = setup
-    hb2(c, "x1r", ver="3.10")
-    hb2(c, "nyod2", ver="4.20")
-    SENT.clear()
-    monkeypatch.setattr(guards, "weekend", lambda now=None: True)
-    # MT5 lukkes, Algo slås av, megleren borte, EA stille i 10 min: ingen meldinger i helga
-    hb2(c, "x1r", algo="0")
-    hb2(c, "x1r", algo="0", conn="0")
-    c.post("/mt5/bye", params={"key": "ftmo-key", "strategy": "nyod2", "reason": "9"})
-    with SessionLocal() as s:
-        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(minutes=10)
-        s.commit()
-    asyncio.run(ea_bridge.check_eas())
-    # Startet på nytt i helga: ingen «Startet på nytt»
-    c.post("/mt5/event", params={"key": "ftmo-key", "strategy": "nyod2",
-                                 "text": "NY-OD v4.20 startet paa konto 1515466555"})
-    assert SENT == [], SENT
-    # Over 1 døgn uten kontakt: da varsles det, også i helga (én gang, uten påminnelse rett etter)
-    with SessionLocal() as s:
-        s.get(EAState, "nyod2").last_seen = guards.now_utc() - timedelta(hours=25)
-        s.commit()
-    asyncio.run(ea_bridge.check_eas())
-    asyncio.run(ea_bridge.check_eas())
-    off = [m for m in SENT if "OFFLINE" in m]
-    assert len(SENT) == 1 and len(off) == 1 and "NY-OD-3" in off[0] and "Helg" in off[0]
-    SENT.clear()
-    # Markedet åpner med Algo fortsatt av: nå kommer varselet
-    monkeypatch.setattr(guards, "weekend", lambda now=None: False)
-    hb2(c, "x1r", algo="0", conn="1")
-    assert any("Algo Trading er slått AV" in m for m in SENT), SENT
-    SENT.clear()
-    hb2(c, "x1r", algo="1")
-    assert any("Algo Trading er på igjen" in m for m in SENT)
-
-
-def test_weekend_algo_off_and_on_again_is_silent(setup, monkeypatch):
-    from app import guards
-    c = setup
-    hb2(c, "x1r", ver="3.10")
-    SENT.clear()
-    monkeypatch.setattr(guards, "weekend", lambda now=None: True)
-    hb2(c, "x1r", algo="0")
-    monkeypatch.setattr(guards, "weekend", lambda now=None: False)
-    hb2(c, "x1r", algo="1")  # slått på igjen rett etter at markedet åpnet: ingen «på igjen» uten «av»
-    hb2(c, "x1r", algo="1")
-    assert not any("Algo" in m for m in SENT), SENT

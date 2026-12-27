@@ -24,8 +24,9 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _not_weekend(monkeypatch):
-    """Testene skal gi samme svar uansett ukedag: «helg» er av med mindre en test slår den på."""
-    from app import guards
-    real = guards.weekend
-    monkeypatch.setattr(guards, "weekend", lambda now=None: False if now is None else real(now))
+def _market_open(monkeypatch):
+    """Testene skal gi samme svar uansett tid og dag: markedet er åpent med mindre en test sier noe annet."""
+    from app import ea_bridge, market
+    monkeypatch.setattr(ea_bridge, "_STARTED", 0.0)  # som om Render har vært oppe lenge
+    real = market.open_secs
+    monkeypatch.setattr(market, "open_secs", lambda symbols, now=None: real(symbols, now) if now else market.ALWAYS)
