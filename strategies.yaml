@@ -8,7 +8,7 @@
 # miljoevariabelen i Render som holder dem (ea_key_env).
 #
 # Oppsett: flere strategier (EA-er) kan dele én konto.
-#   1. x1r   -> ftmo1   (SMT-EMA-4, FTMO 50k, ny challenge fra 07.12.2026)  AKTIV
+#   1. x1r   -> ftmo1   (SMT-EMA-4, FTMO 10k fra 28.12.2026)  AKTIV
 #   2. nyod  -> konto2  (NY-OD-3, Pepperstone 62161676)       AKTIV, kopi av konto 1 (fra 07.12.2026)
 #   2b. x1r2 -> konto2  (SMT-EMA-4, Pepperstone 62161676)     AKTIV, kopi av konto 1
 #   3. nyod2 -> ftmo1   (NY-OD-3, samme EA som nyod + InpBias, paa FTMO) AKTIV
@@ -28,10 +28,10 @@
 accounts:
 
   ftmo1:
-    name: FTMO 50k
+    name: FTMO 10k
     ea_key_env: EA_KEY_FTMO1         # lag en ny tilfeldig noekkel i Render, lim samme inn i EA-en
     login: "1515466555"              # FTMO-Demo (Free Trial Swing 2-Step, fra 1.12.2026). EA paa feil konto faar ingen ordre
-    initial_balance: 50000           # FTMO Free Trial Swing 2-Step 50k
+    initial_balance: 10000           # FTMO 10k fra 28.12.2026 (50k til da). Samme tall i InpInitialBalance i begge EA-ene
     day_tz: Europe/Prague            # FTMO nullstiller dagen ved midnatt CE(S)T
     # Konto-type for /stats og mål. Ny FTMO-konto: bytt login over og type her (ny periode starter
     # automatisk), eller bruk /fase ftmo1 p1 i Telegram.

@@ -335,3 +335,30 @@ def test_deposit_without_ea_is_not_loss_and_repair(setup, monkeypatch):
     st = guards.get_state("konto3")
     assert get_setting("dep_fix_0712b") == "1"
     assert lifecycle.period_pnl(acc)[0] == 0 and st.balance - st.day_start_balance == 0   # ingen handler: P/L 0
+
+
+def test_new_account_with_other_size_counts_from_new_initial_balance(setup):
+    """Fra 50k til 10k: med ny startbalanse i fila gir den nye kontoen verken kontostopp eller «lukk alt»."""
+    import dataclasses
+    from app.db import set_setting
+    c = setup
+    hb2(c, "x1r", balance=49413, equity=49413)
+    reg = registry.get()
+    old = reg.accounts["ftmo1"]
+    reg.accounts["ftmo1"] = dataclasses.replace(old, initial_balance=10000.0)
+    try:
+        assert hb2(c, "x1r", login="1530000002", balance=10000, equity=10000).text.startswith("block=")
+        lifecycle.new_account("ftmoCP1", "1530000002")
+        for _ in range(2):
+            r = hb2(c, "x1r", login="1530000002", balance=10000, equity=10000)
+            assert not r.text.startswith("block=") and "close_all" not in r.text
+        acc, run = reg.account("ftmo1"), lifecycle.current("ftmo1")
+        assert run.initial_balance == 10000 and run.kind == "ftmo_p1" and run.status == "active"
+        assert guards.account_block(acc) is None
+        assert guards.levels(acc, guards.get_state("ftmo1")).total_loss_pct == 0
+        hb2(c, "x1r", login="1530000002", balance=9550, equity=9550)   # -4,5 % av 10 000
+        assert guards.account_block(acc)
+    finally:
+        reg.accounts["ftmo1"] = old
+        set_setting("login_override:ftmo1", "")
+        set_setting("kind_override:ftmo1", "")
