@@ -40,6 +40,7 @@ accounts:
     program:
       type: ftmo_trial
       start: "2026-12-01"
+      swing: false                   # 540380458 er en vanlig 2-Step, ikke Swing (bare teksten i /status)
       # profit_target_pct: 5         # overstyr målet (% av startbalansen)
       # min_trading_days: 2
     max_open_positions: 3            # X1R (1) + NYSE-OD2 (1 + halv posisjon ved +2R)
