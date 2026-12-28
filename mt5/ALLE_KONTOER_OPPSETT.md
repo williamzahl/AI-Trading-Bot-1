@@ -33,8 +33,8 @@ EA-nøklene (InpKey) finner du i Render under *Environment*. Navnene står i tab
 
 ---
 
-## Konto 1: FTMO 50k, ekte Challenge fase 1 (fra 07.12.2026)
-Erstatter Free Trial-kontoen (1515466555). To EA-er på samme konto, hver på sitt eget US100.cash-chart.
+## Konto 1: FTMO 10k (fra 28.12.2026)
+Erstatter 50k-kontoen (1515559385). To EA-er på samme konto, hver på sitt eget US100.cash-chart.
 
 **Koble på den nye kontoen:** skriv `/new ftmoCP1` i Telegram (eller `/new ftmoCP1 <MT5-nummer>`), og logg MT5 inn på den nye kontoen. Den første EA-en som melder seg fra det nye nummeret kobles på, og målene telles fra da.
 
@@ -49,7 +49,7 @@ Erstatter Free Trial-kontoen (1515466555). To EA-er på samme konto, hver på si
 | InpMgmt | 2) Trail 2R/1,5R (standard) |
 | **InpABC** | **`true`** |
 | **InpATRRisk** | **`true`** (resten av ATR-gruppen: standard 14 / 480 / 1.1 / 0.5 / 1.25 / 1500-1800) |
-| InpInitialBalance | `50000` |
+| InpInitialBalance | `10000` |
 
 Risiko per handel = 0,5 % × A/B/C (1,5 / 1 / 0,5) × ATR (0,5 eller 1,25), altså 0,125–0,94 %.
 
@@ -62,9 +62,16 @@ Risiko per handel = 0,5 % × A/B/C (1,5 / 1 / 0,5) × ATR (0,5 eller 1,25), alts
 | InpStrategyId | **`nyod2`** |
 | InpChallenge | `true` (1,0 %) |
 | **InpBias** | **`true`** (InpSkipCPIFOMC `true`, InpExtraSkip tom) |
-| InpInitialBalance | `50000` |
+| InpInitialBalance | `10000` |
 
 CPI- og FOMC-datoene ligger i koden til og med desember 2027. Datoer for 2028 legges i InpExtraSkip eller i koden.
+
+**Bytte kontostørrelse (f.eks. fra 50k til 10k):**
+1. Sett `InpInitialBalance` til den nye startbalansen i **begge** EA-ene. Gjør dette først.
+2. Kom det «KONTOSTOPP» på den nye kontoen, sett `InpClearMaxHalt` til `true` i én av EA-ene, trykk OK, og sett den tilbake til `false`. Stoppen gjelder begge.
+3. `initial_balance` for `ftmo1` i `strategies.yaml` må ha samme tall. Deretter `/new` i Telegram.
+
+Risikoen er i prosent, så lotene følger kontostørrelsen av seg selv.
 
 ## Konto 2: Pepperstone 1 (62161676), kopi av konto 1 (fra 07.12.2026)
 Helt lik konto 1, for å se hvordan oppsettet går over lang tid uten at kontoen byttes ut. To EA-er, hver på sitt eget NAS100-chart. Begge bruker `EA_KEY_KONTO2`.
