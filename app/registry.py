@@ -247,7 +247,11 @@ def _parse_program(p, where: str) -> dict:
     for k in ("profit_target_pct", "min_trading_days"):
         if p.get(k) is not None:
             out[k] = _opt_float(p[k], f"{where}.program.{k}")
-    unknown = set(p) - {"type", "start", "profit_target_pct", "min_trading_days"}
+    if p.get("swing") is not None:
+        if not isinstance(p["swing"], bool):
+            raise RegistryError(f"{where}.program.swing: må være true eller false")
+        out["swing"] = p["swing"]
+    unknown = set(p) - {"type", "start", "profit_target_pct", "min_trading_days", "swing"}
     if unknown:
         raise RegistryError(f"{where}.program: ukjente felt {sorted(unknown)}")
     return out

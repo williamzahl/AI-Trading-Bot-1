@@ -345,7 +345,8 @@ def test_new_account_with_other_size_counts_from_new_initial_balance(setup):
     hb2(c, "x1r", balance=49413, equity=49413)
     reg = registry.get()
     old = reg.accounts["ftmo1"]
-    reg.accounts["ftmo1"] = dataclasses.replace(old, initial_balance=10000.0)
+    prog = registry._parse_program({"type": "ftmo_trial", "swing": False}, "test")
+    reg.accounts["ftmo1"] = dataclasses.replace(old, initial_balance=10000.0, name="FTMO 10k", program=prog)
     try:
         assert hb2(c, "x1r", login="1530000002", balance=10000, equity=10000).text.startswith("block=")
         lifecycle.new_account("ftmoCP1", "1530000002")
@@ -356,6 +357,19 @@ def test_new_account_with_other_size_counts_from_new_initial_balance(setup):
         assert run.initial_balance == 10000 and run.kind == "ftmo_p1" and run.status == "active"
         assert guards.account_block(acc) is None
         assert guards.levels(acc, guards.get_state("ftmo1")).total_loss_pct == 0
+        # Forsøk telles per størrelse: første 10k er x1, neste 10k x2, og en ny 50k fortsetter 50k-tellingen
+        with SessionLocal() as s:
+            s.query(AccountRun).filter(AccountRun.login == "1515466555").update({AccountRun.kind: "ftmo_p1"})
+            s.commit()
+        assert lifecycle.ordinal(run) == 1
+        assert "🏦 <b>FTMO 10k</b>\n   Challenge, Phase 1 · x1" in telegram_bot.status_text()
+        assert "FTMO Challenge · fase 1 2" not in "\n".join(lifecycle.all_accounts_blocks())
+        with SessionLocal() as s:
+            for bal, want in ((10000, 2), (49413, 2)):
+                n = AccountRun(account_id="gammel", login="x", kind="ftmo_p1", status="ended", initial_balance=bal)
+                s.add(n)
+                s.commit()
+                assert lifecycle.ordinal(n) == want
         hb2(c, "x1r", login="1530000002", balance=9550, equity=9550)   # -4,5 % av 10 000
         assert guards.account_block(acc)
     finally:

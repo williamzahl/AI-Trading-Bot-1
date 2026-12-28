@@ -77,10 +77,31 @@ def _start_of(acc: Account) -> datetime | None:
     return d.replace(tzinfo=acc.tz) if d.tzinfo is None else d
 
 
+SIZES = (10_000, 25_000, 50_000, 100_000, 200_000)   # FTMO sine kontostørrelser
+
+
+def size_of(run: AccountRun) -> int:
+    """Kontostørrelsen perioden hører til. Startbalansen kan avvike litt (/nystart, /innskudd), så nærmeste
+    størrelse brukes. Perioder uten startbalanse er fra da alle kontoene var 50k."""
+    bal = run.initial_balance or 50_000
+    return min(SIZES, key=lambda x: abs(x - bal))
+
+
+def ordinals_of(runs) -> dict[int, int]:
+    """{periode-id: forsøk nr.}. Telles for seg per type OG størrelse: første 10k er 1 selv om det har vært 50k før."""
+    seen: dict[tuple[str, int], int] = {}
+    out: dict[int, int] = {}
+    for r in sorted(runs, key=lambda r: r.id):
+        key = (r.kind, size_of(r))
+        out[r.id] = seen[key] = seen.get(key, 0) + 1
+    return out
+
+
 def ordinal(run: AccountRun) -> int:
-    """Nr. på perioden blant alle av samme type (FTMO Free Trial 1, 2 ...)."""
+    """Nr. på perioden blant alle av samme type og størrelse (FTMO Free Trial 1, 2 ...)."""
     with SessionLocal() as s:
-        return s.query(AccountRun).filter(AccountRun.kind == run.kind, AccountRun.id <= run.id).count()
+        runs = s.query(AccountRun).filter(AccountRun.kind == run.kind, AccountRun.id <= run.id).all()
+        return ordinals_of(runs).get(run.id, 1)
 
 
 def run_name(run: AccountRun) -> str:
@@ -106,7 +127,8 @@ def head_lines(acc: Account) -> tuple[str, str]:
     """(navn, type-linje) til /status: «FTMO 50k Swing Account» + «Challenge, Phase 1 · x1»."""
     run = current(acc.id)
     if run and run.kind in LONG:
-        return f"{acc.name} Swing Account", f"{LONG[run.kind]} · x{ordinal(run)}"
+        swing = (acc.program or {}).get("swing", True)  # program.swing: false i fila = vanlig (Standard) konto
+        return f"{acc.name} Swing Account" if swing else acc.name, f"{LONG[run.kind]} · x{ordinal(run)}"
     return acc.name, ""
 
 
@@ -667,11 +689,7 @@ def all_accounts_blocks() -> list[str]:
     with SessionLocal() as s:
         runs = s.query(AccountRun).order_by(AccountRun.started_at.asc(), AccountRun.id.asc()).all()
         s.expunge_all()
-    seen: dict[str, int] = {}
-    ordinals: dict[int, int] = {}
-    for r in sorted(runs, key=lambda r: r.id):
-        seen[r.kind] = seen.get(r.kind, 0) + 1
-        ordinals[r.id] = seen[r.kind]
+    ordinals = ordinals_of(runs)
     reg = registry.get()
     latest = {r.account_id: r.id for r in sorted(runs, key=lambda r: r.id)}
     # En periode som er erstattet av en nyere (ny login) eller hører til en fjernet konto, er ikke aktiv lenger
