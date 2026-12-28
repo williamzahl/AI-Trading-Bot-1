@@ -1,0 +1,20 @@
+
+InpDumpMode=1 InpDumpPct=5
+InpDumpMode=3 InpDumpPct=3
+InpDumpMode=3 InpDumpPct=5
+InpDumpMode=3 InpDumpPct=8
+InpDumpMode=3 InpDumpPct=12 InpDumpHours=168
+InpDumpMode=2 InpDumpPct=5
+InpDumpMode=2 InpDumpPct=8
+InpDumpMode=3 InpDumpPct=5 InpDipAvg=1
+InpDumpMode=3 InpDumpPct=5 InpDipAdds=1
+InpDumpMode=3 InpDumpPct=5 InpDipAdds=3
+InpDumpMode=3 InpDumpPct=5 InpDipAdds=4 InpDipAvg=1
+InpDumpMode=3 InpDumpPct=5 InpDipAdds=0
+InpDumpMode=3 InpDumpPct=5 InpDipTrail=1
+InpDumpMode=3 InpDumpPct=5 InpDipTrail=4
+InpDumpMode=3 InpDumpPct=5 InpDipSL=1.5
+InpDumpMode=3 InpDumpPct=5 InpDipAdds=1 InpDipSL=1.5
+InpDumpMode=3 InpDumpPct=5 InpDipAdds=1 InpDipTrail=4
+InpDumpMode=3 InpDumpPct=8 InpDipAdds=1
+InpDumpMode=3 InpDumpPct=8 InpDipAdds=1 InpDipTrail=4
