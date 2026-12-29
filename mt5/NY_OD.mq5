@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| NY_OD.mq5  (v4.42)                                               |
+//| NY_OD.mq5  (v4.44)                                               |
 //| NAS100 premarket-range breakout ved NY cash open, med US500-filter|
 //|                                                                  |
 //| Regler (NY-tid, Pepperstone servertid = NY + 7 t):               |
@@ -33,12 +33,14 @@
 //| 4 % dagstap / 9 % totaltap paa equity, lukk ALT ved 4,5 % / 9,5 % |
 //| (FTMO-dag = midnatt Praha-tid). Stoppflaggene deles via globale   |
 //| variabler FTMO_GUARD_*, saa stopper én EA, stopper begge.         |
+//| v4.44 (InpMaxMarginPct > 0, smaa kontoer): loten kuttes naar den  |
+//| trenger mer enn saa mange % av ledig margin. 0 = av = som foer.   |
 //| v4.1: melder status og handler til Render/Telegram (valgfritt,    |
 //| InpKey). Handelen avhenger ikke av at Render svarer.              |
 //+------------------------------------------------------------------+
 #property copyright "NY-OD"
-#property description "NY-OD v4.43 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
-#property version   "4.43"
+#property description "NY-OD v4.44 (tidligere NYSE Opening Drive): NAS100 breakout ved NY open (15:30) med US500-filter. Kun 1 handel per dag. Felles kontovakt med SMT-EMA. Magic 260930."
+#property version   "4.44"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -49,6 +51,7 @@ input bool   InpChallenge     = true;      // Challenge (fase 1/2) = true, funde
 input double InpRiskChallenge = 1.0;       // Risiko per handel i challenge (% av balansen)
 input double InpRiskFunded    = 0.6;       // Risiko per handel naar funded (% av balansen)
 input double InpDDHalvePct    = 5.0;       // Halver risiko når balansen er så mange % under toppen (0 = av)
+input double InpMaxMarginPct  = 0;         // Maks % av ledig margin per ordre, kutter loten (0 = av). Smaa kontoer: 90
 input double InpTP_R          = 10.0;      // Take profit i R
 input double InpTrailStartR   = 5.0;       // Trailing SL: start ved +R (0 = av)
 input double InpTrailDistR    = 3.0;       // Trailing SL: avstand bak beste pris (R)
@@ -140,7 +143,7 @@ int OnInit()
    if(!GlobalVariableCheck(GV_PEAK)) GlobalVariableSet(GV_PEAK, bal);
    RecoverPosition();
    EventSetTimer(1);
-   Say(StringFormat("NY-OD v4.43%s startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t. Symboler: %s mot %s.", InpBias ? " (NY-OD-3: bias + CPI/FOMC)" : "", login,
+   Say(StringFormat("NY-OD v4.44%s startet paa konto %I64d. Modus %s, risiko %.2f %%, NY = server - %d t. Symboler: %s mot %s.", InpBias ? " (NY-OD-3: bias + CPI/FOMC)" : "", login,
                     InpChallenge ? "CHALLENGE" : "FUNDED", RiskPct(), InpServerMinusNY, InpSymNas, InpSymSpx));
    return(INIT_SUCCEEDED);
   }
@@ -336,7 +339,15 @@ void TryEnter(datetime bt, double nasClose)
    if(d > 0) sl = MathMin(sl, e - minD); else sl = MathMax(sl, e + minD);
    double risk = MathAbs(e - sl);
    double lot = LotFor(bal * riskPct / 100.0, risk);
-   if(lot <= 0) { Say("Signal hoppet over: lot for liten/ugyldig"); return; }
+   bool halved = riskPct < RiskPct();
+   double full = lot;
+   lot = CapLot(d, lot, e);
+   if(lot < full && full > 0)
+     {
+      riskPct *= lot / full;
+      Log(StringFormat("Lot kuttet fra %.2f til %.2f pga. margin (risiko %.2f %%).", full, lot, riskPct));
+     }
+   if(lot <= 0) { Say(full > 0 ? "Signal hoppet over: ikke nok ledig margin til minste lot" : "Signal hoppet over: lot for liten/ugyldig"); return; }
    double tp = e + d * InpTP_R * risk;
    int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
    sl = NormalizeDouble(sl, dg); tp = NormalizeDouble(tp, dg);
@@ -350,7 +361,7 @@ void TryEnter(datetime bt, double nasClose)
    Known(g_ticket1, sl, tp);
    GlobalVariableSet("NYSE_OD_risk_" + IntegerToString((long)g_ticket1), g_risk);
    PrintFormat("NY-OD: %s %.2f lot @ %.1f SL %.1f TP %.1f (risiko %.2f %%, RS %.1f bp)", d > 0 ? "LONG" : "SHORT", lot, e, sl, tp, riskPct, rs);
-   ReportOpened(g_ticket1, d, e, sl, tp, lot, LotRisk(lot, g_risk), StringFormat("rs_bp=%.1f&risk_pct=%.2f&halved=%d&range_lo=%.1f&range_hi=%.1f", rs, riskPct, riskPct < RiskPct() ? 1 : 0, g_rL, g_rH));
+   ReportOpened(g_ticket1, d, e, sl, tp, lot, LotRisk(lot, g_risk), StringFormat("rs_bp=%.1f&risk_pct=%.2f&halved=%d&range_lo=%.1f&range_hi=%.1f", rs, riskPct, halved ? 1 : 0, g_rL, g_rH));
   }
 
 double LotFor(double money, double dist)
@@ -366,6 +377,19 @@ double LotFor(double money, double dist)
    lot = MathFloor(lot / step) * step;
    if(lot < mn) return 0;
    return MathMin(lot, mx);
+  }
+
+// v4.44: kutt loten til InpMaxMarginPct av ledig margin. 0 = av (loten er uendret). Gir 0 hvis minste lot ikke faar plass.
+double CapLot(int d, double lot, double price)
+  {
+   if(InpMaxMarginPct <= 0 || lot <= 0) return lot;
+   double perLot = 0;
+   if(!OrderCalcMargin(d > 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, InpSymNas, 1.0, price, perLot) || perLot <= 0) return lot;
+   double maxLot = AccountInfoDouble(ACCOUNT_MARGIN_FREE) * InpMaxMarginPct / 100.0 / perLot;
+   if(lot <= maxLot) return lot;
+   double step = SymbolInfoDouble(InpSymNas, SYMBOL_VOLUME_STEP);
+   maxLot = MathFloor(maxLot / step) * step;
+   return maxLot < SymbolInfoDouble(InpSymNas, SYMBOL_VOLUME_MIN) ? 0 : maxLot;
   }
 
 //+------------------------------------------------------------------+
@@ -418,7 +442,7 @@ void ManagePosition()
    int dg = (int)SymbolInfoInteger(InpSymNas, SYMBOL_DIGITS);
    double be = NormalizeDouble(g_entry, dg);
    double step = SymbolInfoDouble(InpSymNas, SYMBOL_VOLUME_STEP);
-   double addLot = MathFloor(g_lot1 * InpAddSize / step) * step;
+   double addLot = CapLot(g_dir, MathFloor(g_lot1 * InpAddSize / step) * step, g_dir > 0 ? tk.ask : tk.bid);
    g_added = true;
    EAModify(g_ticket1, be, g_tp);
    string gb = GuardBlock();
@@ -727,7 +751,7 @@ void NetPump()
                 "&vps=" + (TerminalInfoInteger(TERMINAL_VPS) ? "1" : "0") +
                 "&balance=" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) +
                 "&equity=" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) +
-                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.43" + (InpBias ? "&bias=1" : "&bias=0") + (InpNewsBias ? "&nb=1" : "&nb=0");
+                "&pos=" + IntegerToString(PositionsTotal()) + "&conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "&ver=4.44" + (InpBias ? "&bias=1" : "&bias=0") + (InpNewsBias ? "&nb=1" : "&nb=0");
    int code = HttpCall("GET", url, body);
    if(code == -1 || code >= 500) { NetFail(); return; }
    g_netFails = 0;
